@@ -58,9 +58,9 @@ This project only replaces the kernel inside the `boot` partition.
 | **Wine — ARM64 native** | ✅ **PASS** | `wine-mali` / Hangover **11.16** |
 | **Wine — 32-bit x86** | ✅ **PASS** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** |
 | **Wine — 64-bit x86_64** | ✅ **PASS** | `wine64-box` / **Box64 v0.4.5** + portable Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** (VRAM **15327 MB**, `D3D_FEATURE_LEVEL_11_0`) |
-| **Anland v5.24 live on-screen** | ⚠️ **PARTIAL** | APK installed & session socket active; **pending final on-device KernelSU Manager root authorization** for `com.anland.consumer` / `com.droidspaces.app` |
+| **Anland live on-screen** | ✅ **PASS** | Mali-patched **`anland-consumer-compat-5.19.apk`** (`stride=0 → width` fix) connected at **3200×2136 @ 120 Hz**, **`pacing queue_fps=117` (`queue_fail=0`)**, zero-copy 3200×2136 DMA-BUF imported into **`Mali-G925-Immortalis`**, `zwp_linux_dmabuf_v1 v3`, live `foot` + `waybar` + `niri-anland` hot-reload `scale 2.0` on `anland-0` |
 
-Legend: ✅ verified end-to-end on hardware · ⚠️ everything done except one manual on-device step.
+Legend: ✅ verified end-to-end on real Xiaomi Pad 7 Ultra hardware.
 
 ---
 
@@ -537,6 +537,24 @@ mknod /dev/dri/card0 c 226 0 && chmod 0666 /dev/dri/card0
 ```
 
 Wired into `xring-card0.service` with `DefaultDependencies=no` / `Before=graphical.target`.
+
+### 11. `xring_gralloc` returns `stride=0` for stock Anland v5.24 (`usage=0x900`)
+
+Stock `Anland-v5.24.apk` connects its `SurfaceView` via `ANW_API_CPU` without setting a producer
+CPU usage flag, so `xring_gralloc` allocates a valid linear `RGBA_8888` buffer
+(`3200×2136×4 = 27,340,800 B`, `afbc header page num 0`) with `usage=0x900` — **but returns
+`anb->stride == 0`**. Stock Anland rejects it with:
+
+```text
+E Anland : buffer format/stride mismatch: requested=1 actual=1 stride=0
+E Anland : only collected 0/4
+```
+
+**Fix:** use **`anland-consumer-compat-5.19.apk`** (from `collegeming/xring-o3-droidspaces-package`
+release `anland-consumer-compat-5.19`, which falls back `stride=0 → width` and preserves
+`SecondaryActivity`), and set `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`
+in [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session).
+Note that `niri-anland` names the virtual output **`anland-0`** (not `Anland-1`).
 
 ---
 

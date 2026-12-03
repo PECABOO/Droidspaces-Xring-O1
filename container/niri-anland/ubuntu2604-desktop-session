@@ -53,6 +53,8 @@ export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
 # XRING O1 exposes only /dev/dri/card0 — there is no renderD*, so both the
 # compositor and Xwayland must be pointed at card0 explicitly.
 export ANLAND=1
+export ANLAND_PRESENT_BACKEND=legacy
+export ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1
 export ANLAND_START_NIRI=YES
 export ANLAND_SOCKET=/run/display.sock
 export ANLAND_DRM_DEVICE=/dev/dri/card0

@@ -4,7 +4,7 @@
 // Install to: /home/ubuntu/.config/niri/config.kdl
 //
 // Notes specific to this device:
-//   * The output is named "Anland-1" — that is the virtual output the Anland
+//   * The output is named "anland-0" — that is the virtual output the Anland
 //     backend creates. There is no physical DRM output to configure.
 //   * scale 2.0 because 3200x2136 at 1.0 gives ~13" of 260 dpi text; 2.0 matches
 //     Android's own density and keeps touch targets usable.
@@ -30,7 +30,7 @@ input {
 
     // The touchscreen is forwarded by the Anland producer as an absolute device.
     touch {
-        map-to-output "Anland-1"
+        map-to-output "anland-0"
     }
 
     // Disable the trackpoint-style middle-emulation on touch, which otherwise
@@ -38,7 +38,7 @@ input {
     disable-power-key-handling
 }
 
-output "Anland-1" {
+output "anland-0" {
     scale 2.0
     // Anland negotiates the real mode; this is only a fallback for headless runs.
     mode "3200x2136@120.000"

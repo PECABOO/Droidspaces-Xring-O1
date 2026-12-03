@@ -39,6 +39,8 @@ Restart=on-failure
 RestartSec=3
 # Give the GPU stack time to come up before systemd declares the start failed.
 TimeoutStartSec=90
+# While niri-anland waits on /run/display.sock, SIGTERM can block; keep stop fast.
+TimeoutStopSec=5
 
 # The compositor needs to create its own session and open DRM nodes.
 KillMode=mixed
