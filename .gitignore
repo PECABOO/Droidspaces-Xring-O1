@@ -1,0 +1,57 @@
+# --- Build output & scratch -------------------------------------------------
+build/
+out/
+dist/
+artifacts/
+*.log
+*.out
+*.tmp
+*.pid
+*.sock
+
+# --- Compiled / binary artifacts (never committed) --------------------------
+*.apk
+*.deb
+*.img
+*.zip
+*.tar
+*.tar.*
+*.tgz
+*.txz
+*.zst
+*.xz
+*.gz
+*.so
+*.so.*
+*.ko
+*.o
+*.a
+*.spv
+Image
+Image.*
+vmlinux
+vmlinux.*
+icdprobe3
+sender
+import
+box64
+
+# --- Python / Rust / C toolchain caches ------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+target/
+Cargo.lock
+.cargo/
+*.d
+*.gcda
+*.gcno
+
+# --- Editor / OS noise ------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

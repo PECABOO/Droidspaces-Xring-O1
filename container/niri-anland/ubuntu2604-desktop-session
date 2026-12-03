@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# ubuntu2604-desktop-session — start a niri-anland desktop session inside the
+# Droidspaces ubuntu2604 container, rendering through MaliBridge to an Android
+# surface via the Anland display broker.
+#
+# Installed to /usr/local/bin/ubuntu2604-desktop-session and launched by
+# desktop-session.service as the `ubuntu` user.
+#
+# The environment here is the whole trick: niri, zink, Vulkan and Xwayland must
+# ALL agree on the same GPU stack, the same bridge socket and the same DRM node,
+# or you get a black window with no error anywhere.
+set -euo pipefail
+
+# ------------------------------------------------------------------ runtime dir
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+# --------------------------------------------------------------- socket waits
+# MaliBridge socket comes from the host supervisor (KSU module).
+# Anland's display socket is bind-mounted by droidspacesd at /run/display.sock.
+# Both can lag the service start by a second or two on a cold boot.
+for _i in $(seq 1 60); do
+    [ -S /opt/mb-sock/mali.sock ] && [ -S /run/display.sock ] && break
+    sleep 0.5
+done
+
+if [ ! -S /opt/mb-sock/mali.sock ]; then
+    echo "desktop-session: WARN: /opt/mb-sock/mali.sock missing; GPU clients will fail" >&2
+fi
+if [ ! -S /run/display.sock ]; then
+    echo "desktop-session: FATAL: /run/display.sock missing (is enable_anland=1 set?)" >&2
+    exit 1
+fi
+
+# Convenience alias: some sandboxed clients hardcode $XDG_RUNTIME_DIR/vkbridge.sock
+ln -sfn /opt/mb-sock/mali.sock "$XDG_RUNTIME_DIR/vkbridge.sock"
+
+# ------------------------------------------------------------- Mali GPU stack
+# kopper Mesa (the Zink-capable build) must come first on the search path, or
+# the distro's own libgallium wins and Zink silently falls back to llvmpipe.
+export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
+
+export GALLIUM_DRIVER="zink"
+export MESA_LOADER_DRIVER_OVERRIDE="zink"
+
+# Absolute-path ICD (see container/setup-mali-stack.sh for why relative fails).
+export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/90-droidbridge.json"
+export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
+
+# ------------------------------------------------------------------- Anland
+# XRING O1 exposes only /dev/dri/card0 — there is no renderD*, so both the
+# compositor and Xwayland must be pointed at card0 explicitly.
+export ANLAND=1
+export ANLAND_START_NIRI=YES
+export ANLAND_SOCKET=/run/display.sock
+export ANLAND_DRM_DEVICE=/dev/dri/card0
+export XWAYLAND_GBM_DEVICE=/dev/dri/card0
+
+# ------------------------------------------------------------- toolkit hints
+# Everything is Wayland-native; without these, GTK/Qt apps try X11 first and
+# either fail or get a blurry nested window.
+export QT_QPA_PLATFORM=wayland
+export GDK_BACKEND=wayland
+export SDL_VIDEODRIVER=wayland
+export CLUTTER_BACKEND=wayland
+
+# Electron/Chromium inside the container: no user namespaces in the default
+# container profile unless allow_sandboxing is on, and the sandbox is fragile
+# under Zink anyway.
+export ELECTRON_OZONE_PLATFORM_HINT=wayland
+
+# Xwayland is 24.1.10 built from the same source tree; keep it on card0.
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=niri
+
+exec dbus-run-session -- /usr/bin/niri-anland-start

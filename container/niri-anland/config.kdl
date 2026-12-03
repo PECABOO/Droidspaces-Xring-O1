@@ -1,0 +1,115 @@
+// niri-anland configuration for Xiaomi Pad 7 Ultra (jinghu / XRING O1)
+// Display: 3200x2136 @ 120 Hz, presented through Anland to an Android surface.
+//
+// Install to: /home/ubuntu/.config/niri/config.kdl
+//
+// Notes specific to this device:
+//   * The output is named "Anland-1" — that is the virtual output the Anland
+//     backend creates. There is no physical DRM output to configure.
+//   * scale 2.0 because 3200x2136 at 1.0 gives ~13" of 260 dpi text; 2.0 matches
+//     Android's own density and keeps touch targets usable.
+//   * No `spawn-at-startup "waybar"` by default: waybar is optional and its
+//     absence otherwise produces a scary (harmless) startup warning.
+
+input {
+    keyboard {
+        xkb {
+            // Tablet users overwhelmingly want a plain layout; override here.
+            // layout "us"
+        }
+        repeat-delay 400
+        repeat-rate 25
+    }
+
+    touchpad {
+        tap
+        natural-scroll
+        dwt
+        accel-speed 0.0
+    }
+
+    // The touchscreen is forwarded by the Anland producer as an absolute device.
+    touch {
+        map-to-output "Anland-1"
+    }
+
+    // Disable the trackpoint-style middle-emulation on touch, which otherwise
+    // makes long-press gestures register as middle clicks.
+    disable-power-key-handling
+}
+
+output "Anland-1" {
+    scale 2.0
+    // Anland negotiates the real mode; this is only a fallback for headless runs.
+    mode "3200x2136@120.000"
+}
+
+layout {
+    gaps 8
+    center-focused-column "never"
+    default-column-width { proportion 0.5; }
+    focus-ring {
+        width 2
+        active-color "#7fc8ff"
+        inactive-color "#505050"
+    }
+    border {
+        off
+    }
+}
+
+// No client-side decorations: the compositor draws its own, which matches the
+// Android window chrome better than GTK/Electron CSD.
+prefer-no-csd
+
+// Cursor is drawn by niri into the shared buffer, so it must be visible.
+cursor {
+    xcursor-theme "Adwaita"
+    xcursor-size 24
+}
+
+spawn-at-startup "foot"
+
+binds {
+    Mod+T { spawn "foot"; }
+    Mod+D { spawn "fuzzel"; }
+    Mod+Q { close-window; }
+
+    Mod+Left  { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Mod+Up    { focus-window-up; }
+    Mod+Down  { focus-window-down; }
+
+    Mod+Shift+Left  { move-column-left; }
+    Mod+Shift+Right { move-column-right; }
+
+    Mod+Home  { focus-column-first; }
+    Mod+End   { focus-column-last; }
+
+    Mod+F       { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+V       { toggle-window-floating; }
+    Mod+W       { toggle-column-tabbed-display; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+
+    Mod+Comma  { consume-window-into-column; }
+    Mod+Period { expel-window-from-column; }
+
+    Mod+R { switch-preset-column-width; }
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
+
+    Mod+Shift+E { quit; }
+    Mod+Shift+P { power-off-monitors; }
+
+    // Screenshot into the container's home dir (Anland has no portal yet).
+    Print { spawn "sh" "-c" "grim -g \"$(slurp)\" ~/shot-$(date +%s).png"; }
+}

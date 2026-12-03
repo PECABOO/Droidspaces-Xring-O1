@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# wine64-box — run 64-bit Windows binaries through Box64 v0.4.5 + portable
+# Wine 11.23 + DXVK 2.7.1 (x64) on Mali-G925-Immortalis.
+#
+# WHY THIS EXISTS SEPARATELY FROM wine-mali
+# -----------------------------------------
+# Hangover cannot run x86_64 code: its libarm64ecfex.dll executes `HLT #1` when
+# asked to interpret a 64-bit x86 instruction stream (ARM64EC is not a general
+# x86_64 CPU). So 64-bit guests need a *real* x86_64 Wine, executed by Box64.
+#
+# WHY BOX64 MUST BE v0.4.5
+# ------------------------
+# XRING O1 runs a 39-bit virtual address space (VA_BITS=39, 512 GB user range).
+# Ubuntu 26.04's packaged box64 is 0.3.8, which assumes a 48-bit VA and faults
+# with SIGSEGV/SIGILL the moment a guest maps above 512 GB. v0.4.5 is VA-aware.
+#
+# WHY WINESERVER MUST BE wineserver-box
+# -------------------------------------
+# In the portable build, `wineserver` is itself an x86_64 ELF. If Wine launches
+# it directly it fails with "Exec format error" (or worse, silently hangs), and
+# every `wine` invocation then blocks forever waiting for a server that will
+# never start. WINESERVER=.../wineserver-box routes it through Box64 too.
+set -euo pipefail
+
+export WINEPREFIX="${WINEPREFIX:-$HOME/.wine-x64}"
+export WINEARCH=win64
+
+# The critical bit: wineserver is x86_64 too, so it must go through Box64.
+export WINESERVER="${WINESERVER:-/opt/wine-x64/bin/wineserver-box}"
+
+# ------------------------------------------------------------- Mali GPU stack
+export VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/90-droidbridge.json}"
+export VKBRIDGE_SOCKET="${VKBRIDGE_SOCKET:-/opt/mb-sock/mali.sock}"
+
+export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-/opt/mali-stack/current/mesa/kopper/usr/lib/dri}"
+
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+
+# Native DXVK d3d8/9/10/11/dxgi.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"
+export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;mscoree,mshtml="
+
+# --------------------------------------------------------------- Box64 knobs
+export BOX64_DYNAREC="${BOX64_DYNAREC:-1}"
+export BOX64_NOBANNER="${BOX64_NOBANNER:-1}"
+# Some 64-bit PE loaders use SSE4.1 unconditionally; the dynarec handles it, but
+# telling Box64 the CPU supports it avoids a costly feature-probe path.
+export BOX64_SSE41="${BOX64_SSE41:-1}"
+
+# Wine's own binaries must be found before any system Wine.
+export PATH="/opt/wine-x64/bin:$PATH"
+
+exec /usr/local/bin/box64 /opt/wine-x64/bin/wine "$@"

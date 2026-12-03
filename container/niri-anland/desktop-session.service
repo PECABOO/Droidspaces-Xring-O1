@@ -1,0 +1,49 @@
+[Unit]
+# niri-anland desktop session inside the Droidspaces ubuntu2604 container.
+#
+# Ordering matters:
+#   * xring-card0.service creates /dev/dri/card0, which niri opens at startup —
+#     it must exist first, hence Requires= + After=.
+#   * The MaliBridge socket lives on a host bind mount and the Anland broker
+#     socket is created by droidspacesd; the wrapper waits for both, so we only
+#     need to be after the mount units, not after anything GPU-specific.
+Description=Ubuntu 26.04 niri-anland Desktop Session (XRING O1 / MaliBridge)
+Documentation=https://github.com/PECABOO/Droidspaces-Xring-O1
+After=systemd-user-sessions.service xring-card0.service
+Requires=xring-card0.service
+# A dead compositor is a user-visible failure but not a reason to take down
+# multi-user.target; keep it out of the boot critical chain.
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+# video/render for /dev/mali0 and /dev/dri/card0, input for the forwarded
+# touchscreen, audio for PipeWire, droidspaces-gpu (gid 786) because that is the
+# group Droidspaces assigns to mirrored GPU nodes.
+SupplementaryGroups=droidspaces-gpu video render input audio
+
+Environment=HOME=/home/ubuntu
+Environment=USER=ubuntu
+Environment=SHELL=/bin/bash
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=niri
+
+ExecStart=/usr/local/bin/ubuntu2604-desktop-session
+
+# Restart on failure: a crashed compositor should come back without a reboot,
+# but a clean exit (Mod+Shift+E) must stay exited.
+Restart=on-failure
+RestartSec=3
+# Give the GPU stack time to come up before systemd declares the start failed.
+TimeoutStartSec=90
+
+# The compositor needs to create its own session and open DRM nodes.
+KillMode=mixed
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

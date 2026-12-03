@@ -1,0 +1,6 @@
+id=u2604_mali_host
+name=Ubuntu2604 MaliBridge Host
+version=1.0.0
+versionCode=100
+author=PECABOO
+description=Auto-starts the persistent MaliBridge vkbridge-server supervisor for the Droidspaces ubuntu2604 container. Userspace only: no SELinux policy edits, no kernel module, no boot image changes.

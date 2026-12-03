@@ -1,0 +1,40 @@
+#!/bin/sh
+# wineserver-box — run Wine's x86_64 wineserver under Box64.
+#
+# WHY THIS IS REQUIRED
+# --------------------
+# In the portable x86_64 Wine 11.23 tree, `bin/wineserver` is an x86_64 ELF.
+# Every `wine` process talks to that server over a unix socket; if it cannot be
+# executed, `wine` blocks forever ("wineserver: not found" or an indefinite wait
+# with no output at all).
+#
+# WINEARCH=win64 + a real x86_64 Wine means the server has to be emulated just
+# like the client. Setting WINESERVER to this script makes Wine exec it instead
+# of the raw binary, so Box64 handles the translation.
+#
+# Box64 v0.4.5 is required: 0.3.8 assumes a 48-bit VA and faults on this SoC's
+# 39-bit address space (see wine64-box for the full story).
+#
+# Arguments are passed through verbatim, so all the usual flags work:
+#   wineserver-box -w    # wait for the server to exit
+#   wineserver-box -k    # kill the server
+#   wineserver-box -p0   # persistent, no timeout
+set -eu
+
+BOX64=${BOX64:-/usr/local/bin/box64}
+WINESERVER_BIN=${WINESERVER_BIN:-/opt/wine-x64/bin/wineserver}
+
+if [ ! -x "$BOX64" ]; then
+    echo "wineserver-box: FATAL: box64 not executable at $BOX64" >&2
+    exit 1
+fi
+if [ ! -x "$WINESERVER_BIN" ]; then
+    echo "wineserver-box: FATAL: wineserver not executable at $WINESERVER_BIN" >&2
+    exit 1
+fi
+
+# Suppress Box64's banner so it does not corrupt Wine's stdout parsing.
+BOX64_NOBANNER=${BOX64_NOBANNER:-1}
+export BOX64_NOBANNER
+
+exec "$BOX64" "$WINESERVER_BIN" "$@"

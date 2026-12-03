@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# wine-mali — run Windows binaries through Hangover 11.16 with the Mali GPU stack.
+#
+# Handles TWO architectures:
+#   * ARM64 PE  : runs natively (no thunk), DXVK uses the arm64ec build
+#   * x86 32-bit: runs through Hangover's WoW64 thunk (HODLL=wowbox64.dll, i.e.
+#                 Box64 executing x86 code inside the ARM64 host process), and
+#                 DXVK uses the x32 build
+#
+# Select the 32-bit path with HODLL=wowbox64.dll (the default here, because on
+# this device that is the configuration that actually reaches hardware D3D11).
+#
+# NOTE: this wrapper deliberately does NOT support x86_64. Hangover's
+# libarm64ecfex.dll traps with `HLT #1` when handed x86_64 code. Use
+# `wine64-box` for 64-bit Windows binaries.
+#
+# All environment is overridable, but the defaults are the verified-working
+# combination on Xiaomi Pad 7 Ultra / XRING O1.
+set -euo pipefail
+
+# Hangover thunk selection. wowbox64.dll = Box64-based WoW64 (verified working).
+# libwow64fex.dll is the FEX-based alternative; it works for simple console apps
+# but crashes under DXVK on this SoC.
+export HODLL="${HODLL:-wowbox64.dll}"
+
+# ------------------------------------------------------------- Mali GPU stack
+# Absolute-path ICD: the bundle's own JSON uses a relative library_path, which
+# the Vulkan loader resolves against the process CWD and therefore breaks.
+export VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/90-droidbridge.json}"
+export VKBRIDGE_SOCKET="${VKBRIDGE_SOCKET:-/opt/mb-sock/mali.sock}"
+
+# kopper Mesa must precede the distro Mesa, or Zink falls back to llvmpipe.
+export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-/opt/mali-stack/current/mesa/kopper/usr/lib/dri}"
+
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+
+# Force DXVK's native d3d8/9/10/11/dxgi over Wine's builtin implementations.
+# Without this, Wine's own d3d11 wins and you get the software rasteriser.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"
+
+# Mono/Gecko installers hang the prefix on first run in a headless container and
+# are not needed for D3D applications.
+export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;mscoree,mshtml="
+
+exec /usr/bin/wine "$@"

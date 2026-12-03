@@ -1,0 +1,285 @@
+PanVK direct-ICD caps  (icd: /data/local/tmp/panvk/libvulkan_panfrost.so)
+driver: PanVK-G925-Immortalis MC16  driverVersion=0x06863063  apiVersion=1.4.363  type=1
+vendorID=0x13b5 deviceID=0xd8300010
+limits: maxImage2D=65536 maxStorageBufferRange=4294967295 maxComputeWorkGroupInvocations=1024 maxDescriptorSetStorageBuffers=1048576 maxPerStageDescriptorStorageBuffers=1048576 maxVertexInputAttributes=16
+queue families (1):
+  [0] flags=0x7 count=2 timestampValidBits=64
+memory heaps (1):
+  heap[0] size=11688 MiB flags=0x1
+memory types (3):
+  type[0] flags=0x1 heap=0
+  type[1] flags=0x7 heap=0
+  type[2] flags=0xb heap=0
+
+instance extensions (8):
+  VK_KHR_device_group_creation (rev 1)
+  VK_KHR_external_fence_capabilities (rev 1)
+  VK_KHR_external_memory_capabilities (rev 1)
+  VK_KHR_external_semaphore_capabilities (rev 1)
+  VK_KHR_get_physical_device_properties2 (rev 2)
+  VK_EXT_debug_report (rev 10)
+  VK_EXT_debug_utils (rev 2)
+  VK_EXT_headless_surface (rev 1)
+
+device extensions (182):
+  VK_KHR_8bit_storage (rev 1)
+  VK_KHR_16bit_storage (rev 1)
+  VK_KHR_bind_memory2 (rev 1)
+  VK_KHR_buffer_device_address (rev 1)
+  VK_KHR_calibrated_timestamps (rev 1)
+  VK_KHR_compute_shader_derivatives (rev 1)
+  VK_KHR_cooperative_matrix (rev 2)
+  VK_KHR_copy_commands2 (rev 1)
+  VK_KHR_copy_memory_indirect (rev 1)
+  VK_KHR_create_renderpass2 (rev 1)
+  VK_KHR_dedicated_allocation (rev 3)
+  VK_KHR_depth_clamp_zero_one (rev 1)
+  VK_KHR_depth_stencil_resolve (rev 1)
+  VK_KHR_descriptor_update_template (rev 1)
+  VK_KHR_device_group (rev 4)
+  VK_KHR_draw_indirect_count (rev 1)
+  VK_KHR_driver_properties (rev 1)
+  VK_KHR_dynamic_rendering (rev 1)
+  VK_KHR_dynamic_rendering_local_read (rev 1)
+  VK_KHR_external_fence (rev 1)
+  VK_KHR_external_fence_fd (rev 1)
+  VK_KHR_external_memory (rev 1)
+  VK_KHR_external_memory_fd (rev 1)
+  VK_KHR_external_semaphore (rev 1)
+  VK_KHR_external_semaphore_fd (rev 1)
+  VK_KHR_format_feature_flags2 (rev 2)
+  VK_KHR_get_memory_requirements2 (rev 1)
+  VK_KHR_global_priority (rev 1)
+  VK_KHR_image_format_list (rev 1)
+  VK_KHR_imageless_framebuffer (rev 1)
+  VK_KHR_index_type_uint8 (rev 1)
+  VK_KHR_internally_synchronized_queues (rev 1)
+  VK_KHR_line_rasterization (rev 1)
+  VK_KHR_load_store_op_none (rev 1)
+  VK_KHR_maintenance1 (rev 2)
+  VK_KHR_maintenance2 (rev 1)
+  VK_KHR_maintenance3 (rev 1)
+  VK_KHR_maintenance4 (rev 2)
+  VK_KHR_maintenance5 (rev 1)
+  VK_KHR_maintenance6 (rev 1)
+  VK_KHR_maintenance7 (rev 1)
+  VK_KHR_maintenance8 (rev 1)
+  VK_KHR_maintenance9 (rev 1)
+  VK_KHR_maintenance10 (rev 1)
+  VK_KHR_maintenance11 (rev 1)
+  VK_KHR_map_memory2 (rev 1)
+  VK_KHR_multiview (rev 1)
+  VK_KHR_pipeline_binary (rev 1)
+  VK_KHR_pipeline_executable_properties (rev 1)
+  VK_KHR_pipeline_library (rev 1)
+  VK_KHR_push_descriptor (rev 2)
+  VK_KHR_relaxed_block_layout (rev 1)
+  VK_KHR_robustness2 (rev 1)
+  VK_KHR_sampler_mirror_clamp_to_edge (rev 3)
+  VK_KHR_sampler_ycbcr_conversion (rev 14)
+  VK_KHR_separate_depth_stencil_layouts (rev 1)
+  VK_KHR_shader_atomic_int64 (rev 1)
+  VK_KHR_shader_clock (rev 1)
+  VK_KHR_shader_constant_data (rev 1)
+  VK_KHR_shader_draw_parameters (rev 1)
+  VK_KHR_shader_expect_assume (rev 1)
+  VK_KHR_shader_float16_int8 (rev 1)
+  VK_KHR_shader_float_controls (rev 4)
+  VK_KHR_shader_float_controls2 (rev 1)
+  VK_KHR_shader_fma (rev 1)
+  VK_KHR_shader_integer_dot_product (rev 1)
+  VK_KHR_shader_maximal_reconvergence (rev 1)
+  VK_KHR_shader_non_semantic_info (rev 1)
+  VK_KHR_shader_quad_control (rev 1)
+  VK_KHR_shader_relaxed_extended_instruction (rev 1)
+  VK_KHR_shader_subgroup_extended_types (rev 1)
+  VK_KHR_shader_subgroup_rotate (rev 2)
+  VK_KHR_shader_subgroup_uniform_control_flow (rev 1)
+  VK_KHR_shader_terminate_invocation (rev 1)
+  VK_KHR_shader_untyped_pointers (rev 1)
+  VK_KHR_spirv_1_4 (rev 1)
+  VK_KHR_storage_buffer_storage_class (rev 1)
+  VK_KHR_synchronization2 (rev 1)
+  VK_KHR_timeline_semaphore (rev 2)
+  VK_KHR_unified_image_layouts (rev 1)
+  VK_KHR_uniform_buffer_standard_layout (rev 1)
+  VK_KHR_variable_pointers (rev 1)
+  VK_KHR_vertex_attribute_divisor (rev 1)
+  VK_KHR_vulkan_memory_model (rev 3)
+  VK_KHR_workgroup_memory_explicit_layout (rev 1)
+  VK_KHR_zero_initialize_workgroup_memory (rev 1)
+  VK_EXT_4444_formats (rev 1)
+  VK_EXT_astc_decode_mode (rev 1)
+  VK_EXT_attachment_feedback_loop_dynamic_state (rev 1)
+  VK_EXT_attachment_feedback_loop_layout (rev 2)
+  VK_EXT_border_color_swizzle (rev 1)
+  VK_EXT_buffer_device_address (rev 2)
+  VK_EXT_calibrated_timestamps (rev 2)
+  VK_EXT_color_write_enable (rev 1)
+  VK_EXT_conditional_rendering (rev 2)
+  VK_EXT_conservative_rasterization (rev 1)
+  VK_EXT_custom_border_color (rev 12)
+  VK_EXT_debug_marker (rev 4)
+  VK_EXT_depth_bias_control (rev 1)
+  VK_EXT_depth_clamp_control (rev 1)
+  VK_EXT_depth_clamp_zero_one (rev 1)
+  VK_EXT_depth_clip_control (rev 1)
+  VK_EXT_depth_clip_enable (rev 1)
+  VK_EXT_descriptor_heap (rev 1)
+  VK_EXT_descriptor_indexing (rev 2)
+  VK_EXT_device_address_binding_report (rev 1)
+  VK_EXT_device_memory_report (rev 2)
+  VK_EXT_dynamic_rendering_unused_attachments (rev 1)
+  VK_EXT_extended_dynamic_state (rev 1)
+  VK_EXT_extended_dynamic_state2 (rev 1)
+  VK_EXT_extended_dynamic_state3 (rev 2)
+  VK_EXT_external_memory_acquire_unmodified (rev 1)
+  VK_EXT_external_memory_dma_buf (rev 1)
+  VK_EXT_global_priority (rev 2)
+  VK_EXT_global_priority_query (rev 1)
+  VK_EXT_graphics_pipeline_library (rev 1)
+  VK_EXT_hdr_metadata (rev 3)
+  VK_EXT_host_image_copy (rev 1)
+  VK_EXT_host_query_reset (rev 1)
+  VK_EXT_image_2d_view_of_3d (rev 1)
+  VK_EXT_image_compression_control (rev 1)
+  VK_EXT_image_drm_format_modifier (rev 2)
+  VK_EXT_image_robustness (rev 1)
+  VK_EXT_image_sliced_view_of_3d (rev 1)
+  VK_EXT_image_view_min_lod (rev 1)
+  VK_EXT_index_type_uint8 (rev 1)
+  VK_EXT_inline_uniform_block (rev 1)
+  VK_EXT_legacy_dithering (rev 2)
+  VK_EXT_line_rasterization (rev 1)
+  VK_EXT_load_store_op_none (rev 1)
+  VK_EXT_map_memory_placed (rev 1)
+  VK_EXT_memory_budget (rev 1)
+  VK_EXT_multisampled_render_to_single_sampled (rev 1)
+  VK_EXT_mutable_descriptor_type (rev 1)
+  VK_EXT_nested_command_buffer (rev 1)
+  VK_EXT_non_seamless_cube_map (rev 1)
+  VK_EXT_physical_device_drm (rev 1)
+  VK_EXT_pipeline_creation_cache_control (rev 3)
+  VK_EXT_pipeline_creation_feedback (rev 1)
+  VK_EXT_pipeline_robustness (rev 1)
+  VK_EXT_primitive_topology_list_restart (rev 1)
+  VK_EXT_private_data (rev 1)
+  VK_EXT_provoking_vertex (rev 1)
+  VK_EXT_queue_family_foreign (rev 1)
+  VK_EXT_rasterization_order_attachment_access (rev 1)
+  VK_EXT_rgba10x6_formats (rev 1)
+  VK_EXT_robustness2 (rev 1)
+  VK_EXT_sampler_filter_minmax (rev 2)
+  VK_EXT_scalar_block_layout (rev 1)
+  VK_EXT_separate_stencil_usage (rev 1)
+  VK_EXT_shader_atomic_float (rev 1)
+  VK_EXT_shader_demote_to_helper_invocation (rev 1)
+  VK_EXT_shader_image_atomic_int64 (rev 1)
+  VK_EXT_shader_module_identifier (rev 1)
+  VK_EXT_shader_replicated_composites (rev 1)
+  VK_EXT_shader_stencil_export (rev 1)
+  VK_EXT_shader_subgroup_ballot (rev 1)
+  VK_EXT_shader_subgroup_vote (rev 1)
+  VK_EXT_shader_tile_image (rev 1)
+  VK_EXT_shader_uniform_buffer_unsized_array (rev 1)
+  VK_EXT_subgroup_size_control (rev 2)
+  VK_EXT_texel_buffer_alignment (rev 1)
+  VK_EXT_texture_compression_astc_hdr (rev 1)
+  VK_EXT_tooling_info (rev 1)
+  VK_EXT_transform_feedback (rev 1)
+  VK_EXT_vertex_attribute_divisor (rev 3)
+  VK_EXT_vertex_input_dynamic_state (rev 2)
+  VK_EXT_ycbcr_2plane_444_formats (rev 1)
+  VK_EXT_ycbcr_image_arrays (rev 1)
+  VK_EXT_zero_initialize_device_memory (rev 1)
+  VK_ANDROID_external_format_resolve (rev 1)
+  VK_ANDROID_external_memory_android_hardware_buffer (rev 5)
+  VK_ANDROID_native_buffer (rev 8)
+  VK_ARM_rasterization_order_attachment_access (rev 1)
+  VK_ARM_scheduling_controls (rev 2)
+  VK_ARM_shader_core_builtins (rev 2)
+  VK_ARM_shader_core_properties (rev 1)
+  VK_GOOGLE_decorate_string (rev 1)
+  VK_GOOGLE_hlsl_functionality1 (rev 1)
+  VK_GOOGLE_user_type (rev 1)
+  VK_INTEL_shader_integer_functions2 (rev 1)
+  VK_VALVE_mutable_descriptor_type (rev 1)
+
+requested answers:
+  VK_KHR_dynamic_rendering                           YES
+  VK_KHR_synchronization2                            YES
+  VK_EXT_robustness2                                 YES
+  VK_KHR_push_descriptor                             YES
+  VK_EXT_descriptor_heap                             YES
+  VK_KHR_copy_commands2                              YES
+  VK_KHR_create_renderpass2                          YES
+  VK_KHR_incremental_present                         no
+  VK_EXT_external_memory_dma_buf                     YES
+  VK_ANDROID_external_memory_android_hardware_buffer YES
+  VK_KHR_swapchain                                   no
+  VK_KHR_maintenance1                                YES
+  VK_KHR_maintenance2                                YES
+  VK_KHR_maintenance3                                YES
+  VK_KHR_maintenance4                                YES
+  VK_KHR_maintenance5                                YES
+  VK_KHR_maintenance6                                YES
+  VK_KHR_pipeline_library                            YES
+  VK_EXT_descriptor_indexing                         YES
+  VK_KHR_buffer_device_address                       YES
+  VK_EXT_extended_dynamic_state                      YES
+  VK_EXT_extended_dynamic_state2                     YES
+  VK_EXT_extended_dynamic_state3                     YES
+  VK_EXT_vertex_input_dynamic_state                  YES
+  VK_EXT_color_write_enable                          YES
+  VK_EXT_multi_draw                                  no
+  VK_EXT_line_rasterization                          YES
+  VK_KHR_imageless_framebuffer                       YES
+  VK_EXT_custom_border_color                         YES
+  VK_EXT_robustness2                                 YES
+  VK_KHR_shader_float16_int8                         YES
+  VK_KHR_16bit_storage                               YES
+  VK_KHR_8bit_storage                                YES
+  VK_EXT_transform_feedback                          YES
+  VK_EXT_conditional_rendering                       YES
+  VK_EXT_index_type_uint8                            YES
+  VK_EXT_primitive_topology_list_restart             YES
+  VK_KHR_timeline_semaphore                          YES
+  VK_KHR_draw_indirect_count                         YES
+  VK_EXT_host_query_reset                            YES
+  VK_EXT_memory_budget                               YES
+  robustness2.nullDescriptor                         YES
+  robustness2.robustBufferAccess2                    YES
+  robustness2.robustImageAccess2                     YES
+  Vk13.dynamicRendering                              YES
+  Vk13.synchronization2                              YES
+  Vk13.maintenance4                                  YES
+  Vk13.shaderDemoteToHelperInvocation                YES
+  Vk12.timelineSemaphore                             YES
+  Vk12.descriptorIndexing                            YES
+  Vk12.bufferDeviceAddress                           YES
+  Vk12.scalarBlockLayout                             YES
+  Vk12.uniformBufferStandardLayout                   YES
+  Vk11.multiview                                     YES
+  Vk11.shaderDrawParameters                          YES
+  features2.geometryShader                           YES
+  features2.tessellationShader                       YES
+  features2.fillModeNonSolid                         YES
+  features2.shaderStorageImageWriteWithoutFormat     YES
+  features2.independentBlend                         YES
+  features2.wideLines                                YES
+  subgroupSize=16
+  maxPerStageDescriptorUpdateAfterBindStorageBuffers=1048576
+  maxPerStageDescriptorUpdateAfterBindSampledImages=1048576
+
+VkDevice creation variants:
+  1 queue, no features                           -> 0
+  2 queues, no features                          -> 0
+  1 queue + timelineSemaphore(12)                -> 0
+  1 queue + robustness2.nullDescriptor           -> 0
+  1 queue + synchronization2+dynamicRendering    -> 0
+
+[bench] 1024x1024 RGBA8 clear + 4 MiB readback, batch of 200 submits
+  throughput: total 69.34 ms -> 0.347 ms/frame (2884.5 fps)
+  pixel0 = 64,128,191,255 (expect 64,128,191,255)
+  latency (submit+wait/frame, 200 frames): avg 0.812 ms  min 0.518  max 2.779  (1232.2 fps)
+  clear-only throughput: 0.068 ms/frame (14799.5 fps)
