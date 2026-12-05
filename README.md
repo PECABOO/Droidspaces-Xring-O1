@@ -666,6 +666,7 @@ When reporting, please include `uname -r`, `droidspaces version`, and the output
 - **Gemini 4 Neon / Hydrogen**
 - **GLM-5.4**
 - **DeepSeek V4.1-Flash** / **DeepSeek V4.0-Pro**
+- **MiniMax M4**
 
 所有 AI 辅助产出的改动均经**人工审阅**并在真机上**实测验证**后才提交；AI 不参与最终判断，
 仓库内容的正确性与安全性仍由维护者负责。
