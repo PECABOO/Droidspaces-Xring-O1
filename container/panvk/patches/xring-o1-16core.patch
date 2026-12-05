@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Upstream: mesa3d/mesa (Alhkxsj/mesa pan_kmod kbase branch) — see LICENSES.md
+#
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 index 8bcc565..37fd4aa 100644
 --- a/src/panfrost/lib/kmod/kbase_kmod.c

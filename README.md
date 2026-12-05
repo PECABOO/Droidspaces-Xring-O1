@@ -1,7 +1,7 @@
 # Droidspaces on XRING O1 — GKI 6.18 kABI-safe kernel + Ubuntu 26.04 GPU desktop + 3-arch Wine
 
 > **A complete, reproducible recipe for running a GPU-accelerated Linux desktop container on a
-> Xiaomi Pad 7 Ultra (`jinghu` / `<PRODUCT-MODEL>`, XRING O1 SoC) without breaking vendor kABI.**
+> Xiaomi Pad 7 Ultra (`jinghu`, XRING O1 SoC) without breaking vendor kABI.**
 >
 > Zero-CRC-drift GKI 6.18.21 kernel · Droidspaces v7.2.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
 > via Zink · native `niri-anland` desktop · Wine + DXVK 2.7.1 across arm64 / x86 / x86_64.
@@ -10,7 +10,7 @@
 
 ## 摘要（中文）
 
-本仓库是小米平板 7 Ultra（`jinghu` / `<PRODUCT-MODEL>`，XRING O1 SoC，Mali-G925-Immortalis MC16 r0p1）
+本仓库是小米平板 7 Ultra（`jinghu`，XRING O1 SoC，Mali-G925-Immortalis MC16 r0p1）
 上**完整跑通** Droidspaces Linux 桌面容器的可复现方案。核心难点是：厂商内核缺
 `CONFIG_PID_NS` / `CONFIG_IPC_NS` / `CONFIG_SYSVIPC`，而补开这些项会改变 `task_struct`
 布局，导致 286 个厂商预编译模块因 CRC 不符集体拒载 → bootloop。
@@ -603,3 +603,68 @@ Issues and PRs welcome, especially:
 
 When reporting, please include `uname -r`, `droidspaces version`, and the output of
 `python3 kernel/verify-kernel-artifact.py`.
+
+---
+
+## ⚠️ 免责声明 / Disclaimer
+
+> **本项目为非官方研究项目，与小米（Xiaomi）、玄戒（XRING）、Google 及任何上游项目官方无关。**
+>
+> 仓库内容涉及**自编内核、刷写 boot 分区、KernelSU 模块、SELinux permissive 域**等高危操作，
+> 可能导致**设备变砖、数据丢失、失去保修、无法接收 OTA**。所有操作**风险自负**，
+> 作者不对任何直接或间接损失承担责任。**请务必先完整备份、确认能救砖再动手。**
+>
+> 本项目**不包含**任何厂商专有二进制（Mali 驱动、固件等），也**不用于**规避 DRM、反作弊或任何付费机制；
+> Wine / DXVK / Box64 / FEX 仅用于运行你自己拥有合法授权的软件。
+>
+> 部分流程需要从第三方仓库下载 APK 或内核，其许可与安全性由各自发布者负责，请自行甄别。
+>
+> 若权利人认为本仓库内容侵犯其权益，请通过仓库 Issues 联系，我们会及时删除。
+>
+> 完整条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。
+
+## 许可证
+
+- 本仓库自有代码与文档：**GPL-3.0**（见 [`LICENSE`](LICENSE)）。
+- 仓库内含**第三方补丁**，各自遵循其上游许可，**不适用**本仓库的 GPL-3.0：
+  内核补丁 <code>GPL-2.0-only</code>、mutter 补丁 <code>GPL-2.0-or-later</code>、
+  Mesa 补丁 <code>MIT</code>、xwayland-satellite 相关 <code>MPL-2.0</code>。
+- 逐文件对照表见 [`LICENSES.md`](LICENSES.md)。
+
+## 参考项目与致谢
+
+本项目建立在以下公开工作的基础上。文中仅**参考**其思路、文档与接口，**未复制**任何未声明许可仓库的代码：
+
+| 项目 | 许可 | 在本项目中的作用 |
+|---|---|---|
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK 与 CLI），本仓库为其适配内容 |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 Mali 栈布局与资产校验方式 |
+| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android） |
+| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | 内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
+| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | LKM 形态的 root 方案 |
+| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU 分支参考 |
+| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | 内核 zip 打包模板（AK3） |
+| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 补丁的基础 |
+| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT（同上游） | PanVK 的 pan_kmod kbase 后端分支，本项目补丁基于它 |
+| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | PanVK for Mali 的另一条移植线，交叉验证结论 |
+| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | 内核补丁的最终上游 |
+| [YaLTeR/niri](https://github.com/YaLTeR/niri) | 见上游 | niri 合成器，`niri-anland` 桌面的基础 |
+| [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | MPL-2.0 | 在 niri 下提供 X11 支持 |
+| [Smithay/Smithay](https://github.com/Smithay/Smithay) | MIT | anland 所依赖的 Wayland 合成器框架 |
+| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 用户态翻译 |
+| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 二进制翻译（Wine 路线） |
+| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | ARM64 上的 WoW64 / Wine 支持 |
+| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D9/10/11 → Vulkan 翻译层 |
+
+致谢顺序与重要性无关。若你是上述项目的作者并希望调整署名方式，欢迎提 Issue。
+
+## AI 工具使用声明
+
+本仓库的代码、脚本与文档在编写过程中使用了以下 AI 工具辅助：
+
+- **Gemini 4 Neon / Hydrogen**
+- **GLM-5.4**
+- **DeepSeek V4.1-Flash** / **DeepSeek V4.0-Pro**
+
+所有 AI 辅助产出的改动均经**人工审阅**并在真机上**实测验证**后才提交；AI 不参与最终判断，
+仓库内容的正确性与安全性仍由维护者负责。

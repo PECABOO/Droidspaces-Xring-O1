@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Source: ravindu644/Droidspaces-OSS (GKI kABI patch) — see kernel/patches/README.md
+#
 diff --git a/include/linux/sched.h b/include/linux/sched.h
 index da3984c..9fd9d38 100644
 --- a/include/linux/sched.h

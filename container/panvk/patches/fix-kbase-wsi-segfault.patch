@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Upstream: mesa3d/mesa (Alhkxsj/mesa pan_kmod kbase branch) — see LICENSES.md
+#
 --- a/src/panfrost/vulkan/panvk_kbase_device.h
 +++ b/src/panfrost/vulkan/panvk_kbase_device.h
 @@ -25,6 +25,36 @@
