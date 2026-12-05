@@ -1,0 +1,200 @@
+diff --git a/src/panfrost/lib/kmod/kbase_csf.c b/src/panfrost/lib/kmod/kbase_csf.c
+index 89128d6..e1e0c0a 100644
+--- a/src/panfrost/lib/kmod/kbase_csf.c
++++ b/src/panfrost/lib/kmod/kbase_csf.c
+@@ -23,6 +23,8 @@
+ #include "kbase_csf.h"
+ #include "kbase_kmod.h"
+ #include "pan_kmod.h"
++#include "pan_model.h"
++#include "util/bitscan.h"
+ #include "util/macros.h"
+ #include "util/u_atomic.h"
+ 
+@@ -38,6 +40,7 @@ struct kbase_csf_context {
+    atomic_uint refs;
+    atomic_bool cancelled;
+    atomic_bool lost;
++   atomic_bool csg_create_112_unsupported;
+    atomic_uint_least64_t last_status_poll_ns;
+    mtx_t lock;
+    mtx_t reader_lock;
+@@ -93,6 +96,34 @@ struct kbase_csf_queue {
+ static void diag_ring_alloc(const struct kbase_csf_queue *q);
+ static void group_unref_locked(struct kbase_csf_group *group);
+ 
++/* Decide whether to attempt the 112-byte CS_QUEUE_GROUP_CREATE (0xc070803a)
++ * before falling back to the 40-byte _1_18 variant (0xc028803a).  Both layouts
++ * carry the exact same active input fields here (including csi_handlers and
++ * dvs_buf).  XRING O1's 16-core G925 kernel (kbase 1.30) rejects 0xc070803a
++ * with ENOTTY and logs "Unknown ioctl 0xc070803a nr:58" into dmesg on every
++ * call, so skip the probe on that SKU (and after any ENOTTY on this context).
++ * Override with PANVK_KBASE_CSG_CREATE_1_18=1 (skip) or =0 (force probe). */
++static bool
++kbase_csf_should_try_group_create_112(const struct kbase_csf_context *ctx)
++{
++   if (!pan_kmod_driver_version_at_least(&ctx->dev->driver, 1, 25))
++      return false;
++   if (atomic_load_explicit(&ctx->csg_create_112_unsupported,
++                            memory_order_relaxed))
++      return false;
++
++   const char *env = getenv("PANVK_KBASE_CSG_CREATE_1_18");
++   if (env && *env)
++      return strcmp(env, "0") == 0;
++
++   const struct pan_kmod_dev *dev = ctx->dev;
++   if (pan_prod_id(dev->props.gpu_id) == PAN_PROD_ID(13, 8, 0) &&
++       util_bitcount64(dev->props.shader_present) == 16)
++      return false;
++
++   return true;
++}
++
+ static bool
+ ctx_is_lost(struct kbase_csf_context *ctx)
+ {
+@@ -567,7 +598,7 @@ kbase_csf_group_create(struct kbase_csf_context *ctx, uint32_t stream_count,
+     * vendor kernel ignores the tail, and enabling fault reporting would be a
+     * separate behaviour change).  Fall back to _1_18 when the kernel does not
+     * know the new request, so the OOM flag is never silently dropped. */
+-   if (pan_kmod_driver_version_at_least(&ctx->dev->driver, 1, 25)) {
++   if (kbase_csf_should_try_group_create_112(ctx)) {
+       union kbase_ioctl_cs_queue_group_create req = {
+          .in = {
+             .tiler_mask = 1,
+@@ -600,6 +631,8 @@ kbase_csf_group_create(struct kbase_csf_context *ctx, uint32_t stream_count,
+          errno = error;
+          return NULL;
+       }
++      atomic_store_explicit(&ctx->csg_create_112_unsupported, true,
++                            memory_order_relaxed);
+    }
+    if (pan_kmod_driver_version_at_least(&ctx->dev->driver, 1, 18)) {
+       union kbase_ioctl_cs_queue_group_create_1_18 req = {
+diff --git a/src/panfrost/lib/kmod/tests/kbase_csf_test.c b/src/panfrost/lib/kmod/tests/kbase_csf_test.c
+index f14dfaa..d8b9520 100644
+--- a/src/panfrost/lib/kmod/tests/kbase_csf_test.c
++++ b/src/panfrost/lib/kmod/tests/kbase_csf_test.c
+@@ -70,11 +70,14 @@ static uint32_t glb_version = 0x00010019;
+ static uint32_t group_count = 2, stream_count = 4;
+ static uint32_t raw_gpu_id = 0xd8300000;
+ static uint32_t raw_variant = 4;
++static uint64_t raw_shader_present = 0xfff;
+ static uint8_t group_handle;
+ static uint16_t uapi_minor = 30;
+ static uint64_t last_bind_cookie;
+ static uint64_t group_request;
+ static unsigned group_create_calls;
++static unsigned group_create_112_calls;
++static bool reject_group_create_112_enotty;
+ static uint32_t last_group_cs_min;
+ static uint32_t last_group_csi_handlers;
+ static uint64_t last_group_dvs_buf;
+@@ -120,7 +123,7 @@ make_props(void)
+    props_size = append_prop(0, KBASE_GPUPROP_RAW_GPU_ID, 4, raw_gpu_id);
+    props_size = append_prop(props_size, KBASE_GPUPROP_RAW_CORE_FEATURES, 4,
+                             raw_variant);
+-   props_size = append_prop(props_size, KBASE_GPUPROP_RAW_SHADER_PRESENT, 8, 0xfff);
++   props_size = append_prop(props_size, KBASE_GPUPROP_RAW_SHADER_PRESENT, 8, raw_shader_present);
+    props_size = append_prop(props_size, KBASE_GPUPROP_RAW_MMU_FEATURES, 4, 48);
+    props_size = append_prop(props_size, KBASE_GPUPROP_RAW_GPU_FEATURES, 8,
+                             0x112233445566778cull);
+@@ -139,9 +142,10 @@ reset_fake(void)
+    poll_calls = read_calls = unexpected_calls = 0;
+    next_cookie = BASE_MEM_COOKIE_BASE;
+    glb_version = 0x00010019; group_count = 2; stream_count = 4;
+-   raw_gpu_id = 0xd8300000; raw_variant = 4; group_handle = 0;
++   raw_gpu_id = 0xd8300000; raw_variant = 4; raw_shader_present = 0xfff; group_handle = 0;
+    uapi_minor = 30; last_bind_cookie = 0; group_request = 0;
+-   group_create_calls = 0; last_group_cs_min = 0; last_group_csi_handlers = 0;
++   group_create_calls = 0; group_create_112_calls = 0; reject_group_create_112_enotty = false;
++   last_group_cs_min = 0; last_group_csi_handlers = 0;
+    last_group_dvs_buf = 0;
+    memset(bind_csi_log, 0xff, sizeof(bind_csi_log));
+    changed_counts = false;
+@@ -248,6 +252,10 @@ __wrap_ioctl(int fd, unsigned long request, ...)
+       if (fail_register) { errno = ENOMEM; return -1; } return 0;
+    }
+    if (request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_6 || request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_18 || request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE) {
++      if (request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE) {
++         group_create_112_calls++;
++         if (reject_group_create_112_enotty) { errno = ENOTTY; return -1; }
++      }
+       group_request = request;
+       if (fail_group_create) { errno = ENOMEM; return -1; }
+       if (request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_6) ((union kbase_ioctl_cs_queue_group_create_1_6 *)arg)->out.group_handle = group_handle;
+@@ -926,11 +934,73 @@ test_kcpu_create_failure(void)
+    finish_context(ctx, dev);
+ }
+ 
++static void
++test_group_create_112_skip_and_fallback(void)
++{
++   /* XRING O1 (16-core G925, raw_gpu_id 0xd8300015, shader_present 0x5770677)
++    * skips the 112-byte ioctl and goes straight to _1_18 without kernel noise. */
++   unsetenv("PANVK_KBASE_CSG_CREATE_1_18");
++   reset_fake();
++   raw_gpu_id = 0xd8300015;
++   raw_shader_present = 0x5770677;
++   make_props();
++   struct pan_kmod_dev *dev = NULL;
++   struct kbase_csf_context *ctx = create_context(&dev);
++   check(ctx);
++   struct kbase_csf_group *g = kbase_csf_group_create(ctx, 2, 1, true, 0x1000);
++   check(g && group_create_112_calls == 0 && group_create_calls == 1);
++   check(group_request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_18);
++   check(last_group_csi_handlers == BASE_CSF_TILER_OOM_EXCEPTION_FLAG);
++   check(last_group_dvs_buf == 0x1000);
++   kbase_csf_group_unref(g);
++   finish_context(ctx, dev);
++
++   /* Non-16-core uAPI >= 1.25 tries 112-byte first; on ENOTTY it falls back to
++    * _1_18 and remembers the rejection so subsequent calls do not re-probe. */
++   reset_fake();
++   reject_group_create_112_enotty = true;
++   ctx = create_context(&dev);
++   check(ctx);
++   g = kbase_csf_group_create(ctx, 1, 1, false, 0);
++   check(g && group_create_112_calls == 1 && group_create_calls == 1);
++   check(group_request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_18);
++   kbase_csf_group_unref(g);
++   g = kbase_csf_group_create(ctx, 1, 1, false, 0);
++   check(g && group_create_112_calls == 1 && group_create_calls == 2);
++   check(group_request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_18);
++   kbase_csf_group_unref(g);
++   finish_context(ctx, dev);
++
++   /* Explicit env override =0 forces the 112-byte probe even on 16-core; =1 skips it. */
++   setenv("PANVK_KBASE_CSG_CREATE_1_18", "0", 1);
++   reset_fake();
++   raw_gpu_id = 0xd8300015;
++   raw_shader_present = 0x5770677;
++   make_props();
++   ctx = create_context(&dev);
++   check(ctx);
++   g = kbase_csf_group_create(ctx, 1, 1, false, 0);
++   check(g && group_create_112_calls == 1 && group_request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE);
++   kbase_csf_group_unref(g);
++   finish_context(ctx, dev);
++
++   setenv("PANVK_KBASE_CSG_CREATE_1_18", "1", 1);
++   reset_fake();
++   ctx = create_context(&dev);
++   check(ctx);
++   g = kbase_csf_group_create(ctx, 1, 1, false, 0);
++   check(g && group_create_112_calls == 0 && group_request == KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_18);
++   kbase_csf_group_unref(g);
++   finish_context(ctx, dev);
++   unsetenv("PANVK_KBASE_CSG_CREATE_1_18");
++}
++
+ int main(void)
+ {
+    test_sync_failure_and_wrap_padding();
+    test_context_caps(); test_queue_failures(); test_legacy_group_zero_handle();
+    test_shared_group();
++   test_group_create_112_skip_and_fallback();
+    test_prepare_publish_wait(); test_publish_failure_cancel_event();
+    test_ring_backpressure_wrap_and_batch();
+    test_atomic_submit_rollback();

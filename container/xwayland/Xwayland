@@ -1,0 +1,59 @@
+#!/bin/bash
+# /usr/bin/Xwayland — u2604 smart GPU-stack wrapper
+#
+# Modes:
+#   - U2604_XWAYLAND_SHM=1 : force software SHM (-shm), no glamor/Vulkan
+#   - U2604_XWAYLAND_SHM=0 : force glamor (do not inject -shm)
+#   - unset / "auto"       : enable glamor automatically on the PanVK direct-drive
+#                            desktop (U2604_ACTIVE_GPU_STACK=panvk), and keep -shm
+#                            on MaliBridge (bridge) to avoid the vkbridge pNext-47
+#                            0x0 segfault.
+#
+# Anti-deadlock note:
+#   Mutter launches Xwayland with DISPLAY=:0 in the environment. When Xwayland
+#   initializes glamor via Zink/Vulkan, VK_LAYER_MESA_device_select skips X11
+#   probing only when argv[0] is "Xwayland" (broken by renaming to Xwayland.real)
+#   or NODEVICE_SELECT=1. Without that, Xwayland calls xcb_connect(":0") onto its
+#   own uninitialized listening socket and deadlocks. We therefore:
+#     1) unset DISPLAY (Xwayland gets its display via argv, never $DISPLAY)
+#     2) export NODEVICE_SELECT=1
+#     3) exec -a Xwayland "$REAL" ...
+#
+# Rollback:
+#   - One-off force SHM:  U2604_XWAYLAND_SHM=1
+#   - Permanent revert:   cp /usr/bin/Xwayland.bak-shm /usr/bin/Xwayland
+# Mirror: ~/build/xring-o1/xwayland-glamor/Xwayland
+
+REAL=/usr/bin/Xwayland.real
+[ -x "$REAL" ] || REAL=/usr/bin/Xwayland.bin
+[ -x "$REAL" ] || { echo "Xwayland wrapper: real binary missing ($REAL)" >&2; exit 127; }
+
+unset DISPLAY
+export NODEVICE_SELECT=1
+
+USE_SHM=1
+case "${U2604_XWAYLAND_SHM:-auto}" in
+    0|false|no|off)
+        USE_SHM=0
+        ;;
+    1|true|yes|on)
+        USE_SHM=1
+        ;;
+    auto|*)
+        if [ "${U2604_ACTIVE_GPU_STACK:-}" = "panvk" ] && \
+           [ -r /opt/u2604-panvk/lib/libvulkan_panfrost.so ]; then
+            USE_SHM=0
+        else
+            USE_SHM=1
+        fi
+        ;;
+esac
+
+if [ "$USE_SHM" = "1" ]; then
+    case " $* " in
+        *" -shm "*|*" -glamor "*) exec -a Xwayland "$REAL" "$@" ;;
+        *)                        exec -a Xwayland "$REAL" "$@" -shm ;;
+    esac
+fi
+
+exec -a Xwayland "$REAL" "$@"

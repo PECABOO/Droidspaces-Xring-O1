@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+STATUS="/opt/mb-sock/gpufreq-boost.status"
+FLAG="/opt/mb-sock/gpufreq-boost.disabled"
+ACTION="${1:-status}"
+
+case "$ACTION" in
+    status)
+        if [ -f "$STATUS" ]; then
+            cat "$STATUS"
+        else
+            echo "gpufreq-boost daemon status not found ($STATUS)" >&2
+            exit 1
+        fi
+        ;;
+    enable|on)
+        rm -f "$FLAG"
+        echo "gpufreq lazy boost enabled"
+        ;;
+    disable|off)
+        touch "$FLAG"
+        echo "gpufreq lazy boost disabled (stock DVFS restored within 0.5s)"
+        ;;
+    *)
+        echo "Usage: u2604-gpufreq-boost <status|enable|disable>" >&2
+        exit 1
+        ;;
+esac

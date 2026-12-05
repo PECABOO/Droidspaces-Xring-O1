@@ -1,0 +1,197 @@
+--- /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/meta-stage-impl.c.pre-ondemand	2026-12-03 12:40:39.436894433 +0800
++++ /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/meta-stage-impl.c	2026-12-05 13:05:32.862419834 +0800
+@@ -531,6 +531,9 @@
+   /* NB: a NULL redraw clip == full stage redraw */
+   if (!redraw_clip)
+     is_full_redraw = TRUE;
++  else if (!mtk_region_is_empty (redraw_clip) &&
++           g_object_get_data (G_OBJECT (stage_view), "anland-rotating-target") != NULL)
++    is_full_redraw = TRUE;
+   else
+     is_full_redraw = FALSE;
+ 
+--- /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-backend-anland.c.pre-ondemand	2026-12-03 02:06:50.000000000 +0800
++++ /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-backend-anland.c	2026-12-05 13:05:32.863088480 +0800
+@@ -116,6 +116,13 @@
+   gboolean frame_clock_inhibited;
+   gboolean frame_pending;
+   gboolean warned_sync_fallback;
++  gboolean on_demand_present;
++  guint idle_keepalive_ms;
++  guint idle_keepalive_source_id;
++  gboolean target_ready;
++  gboolean initial_frame_presented;
++  gboolean keepalive_in_flight;
++  guint trailing_release_ticks;
+   int64_t pending_global_frame_counter;
+   int64_t pending_view_frame_counter;
+   unsigned int presentation_sequence;
+@@ -879,8 +886,61 @@
+ }
+ 
+ static void
++cancel_idle_keepalive (MetaBackendAnland *backend)
++{
++  g_clear_handle_id (&backend->idle_keepalive_source_id, g_source_remove);
++}
++
++static gboolean
++idle_keepalive_cb (gpointer user_data)
++{
++  MetaBackendAnland *backend = META_BACKEND_ANLAND (user_data);
++
++  backend->idle_keepalive_source_id = 0;
++
++  if (!backend->consumer_active || !backend->stage_view ||
++      !backend->target_ready || backend->frame_pending)
++    return G_SOURCE_REMOVE;
++
++  backend->keepalive_in_flight = TRUE;
++  if (backend->trailing_release_ticks > 0)
++    backend->trailing_release_ticks--;
++
++  if (backend->hdr_enabled)
++    clutter_stage_view_queue_anland_hdr_copy (
++      CLUTTER_STAGE_VIEW (backend->stage_view));
++  else
++    clutter_stage_view_add_redraw_clip (
++      CLUTTER_STAGE_VIEW (backend->stage_view), NULL);
++
++  uninhibit_frame_clock (backend);
++  clutter_stage_view_schedule_update_now (
++    CLUTTER_STAGE_VIEW (backend->stage_view));
++  return G_SOURCE_REMOVE;
++}
++
++static void
++schedule_idle_keepalive (MetaBackendAnland *backend)
++{
++  cancel_idle_keepalive (backend);
++
++  if (!backend->on_demand_present || !backend->consumer_active ||
++      !backend->target_ready || backend->frame_pending)
++    return;
++
++  guint delay_ms = (backend->trailing_release_ticks > 0) ? 8 : backend->idle_keepalive_ms;
++  backend->idle_keepalive_source_id =
++    g_timeout_add (delay_ms, idle_keepalive_cb, backend);
++}
++
++static void
+ deactivate_consumer (MetaBackendAnland *backend)
+ {
++  cancel_idle_keepalive (backend);
++  backend->target_ready = FALSE;
++  backend->initial_frame_presented = FALSE;
++  backend->keepalive_in_flight = FALSE;
++  backend->trailing_release_ticks = 0;
+   meta_anland_audio_set_fd (backend->audio, -1);
+   meta_anland_camera_clear (backend->camera);
+   meta_anland_clipboard_set_device (backend->clipboard, NULL);
+@@ -902,6 +962,8 @@
+ 
+   if (backend->stage_view)
+     {
++      g_object_set_data (G_OBJECT (backend->stage_view),
++                         "anland-rotating-target", NULL);
+       clutter_stage_view_set_anland_hdr_copy_func (
+         CLUTTER_STAGE_VIEW (backend->stage_view), NULL, NULL);
+       clutter_stage_view_set_present_func (
+@@ -1004,19 +1066,33 @@
+       backend->current_buffer = (int) index;
+     }
+ 
+-  if (backend->hdr_enabled)
++  backend->target_ready = TRUE;
++
++  if (!backend->on_demand_present || !backend->initial_frame_presented)
+     {
+-      /* Every writable target needs a present, even when the persistent
+-       * scene and this slot are current. The empty clip skips scene painting
+-       * and a zero-debt final copy but still runs the native present path. */
+-      clutter_stage_view_queue_anland_hdr_copy (
+-        CLUTTER_STAGE_VIEW (backend->stage_view));
++      cancel_idle_keepalive (backend);
++      if (backend->hdr_enabled)
++        {
++          /* Every writable target needs a present, even when the persistent
++           * scene and this slot are current. The empty clip skips scene painting
++           * and a zero-debt final copy but still runs the native present path. */
++          clutter_stage_view_queue_anland_hdr_copy (
++            CLUTTER_STAGE_VIEW (backend->stage_view));
++        }
++      else
++        clutter_stage_view_add_redraw_clip (CLUTTER_STAGE_VIEW (backend->stage_view),
++                                            NULL);
++      uninhibit_frame_clock (backend);
++      clutter_stage_view_schedule_update_now (CLUTTER_STAGE_VIEW (backend->stage_view));
++      return;
+     }
+-  else
+-    clutter_stage_view_add_redraw_clip (CLUTTER_STAGE_VIEW (backend->stage_view),
+-                                        NULL);
++
++  /* On-demand presentation: uninhibit the frame clock without forcing a
++   * full-screen redraw. Wayland clients receive wl_surface.frame before this
++   * runs and can commit their next frame before Mutter composites; when idle,
++   * the keepalive timer prevents the consumer's 5s refresh_done() timeout. */
+   uninhibit_frame_clock (backend);
+-  clutter_stage_view_schedule_update_now (CLUTTER_STAGE_VIEW (backend->stage_view));
++  schedule_idle_keepalive (backend);
+ }
+ 
+ static void
+@@ -1244,6 +1320,12 @@
+       return TRUE;
+     }
+ 
++  cancel_idle_keepalive (backend);
++  if (!backend->keepalive_in_flight)
++    backend->trailing_release_ticks = 2;
++  backend->keepalive_in_flight = FALSE;
++  backend->target_ready = FALSE;
++  backend->initial_frame_presented = TRUE;
+   inhibit_frame_clock (backend);
+   clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_PENDING_PRESENTED);
+   return TRUE;
+@@ -1704,6 +1786,12 @@
+       backend->buffer_framebuffers[i] = framebuffers[i];
+       backend->buffer_damage[i] = mtk_region_create_rectangle (&layout);
+     }
++  g_object_set_data (G_OBJECT (backend->stage_view),
++                     "anland-rotating-target",
++                     (backend->on_demand_present && !backend->hdr_enabled)
++                       ? GINT_TO_POINTER (1) : NULL);
++  backend->target_ready = FALSE;
++  backend->initial_frame_presented = FALSE;
+   backend->consumer_active = TRUE;
+   meta_anland_clipboard_set_device (backend->clipboard, backend->device);
+   backend->current_buffer = -1;
+@@ -1925,6 +2013,7 @@
+ {
+   MetaBackendAnland *backend = META_BACKEND_ANLAND (object);
+ 
++  cancel_idle_keepalive (backend);
+   g_clear_handle_id (&backend->reconnect_source_id, g_source_remove);
+   if (backend->protocol_logger)
+     {
+@@ -1970,7 +2059,19 @@
+ meta_backend_anland_init (MetaBackendAnland *backend_anland)
+ {
+   const char *hdr_policy = g_getenv ("ANLAND_HDR");
++  const char *on_demand_env = g_getenv ("ANLAND_ON_DEMAND_PRESENT");
++  const char *keepalive_env = g_getenv ("ANLAND_IDLE_KEEPALIVE_MS");
++
+   backend_anland->hdr_allowed = !anland_hdr_environment_disabled (hdr_policy);
++  backend_anland->on_demand_present =
++    (!on_demand_env || g_strcmp0 (on_demand_env, "0") != 0);
++  backend_anland->idle_keepalive_ms = 2000;
++  if (keepalive_env && *keepalive_env)
++    {
++      gint64 v = g_ascii_strtoll (keepalive_env, NULL, 10);
++      if (v >= 100 && v <= 3500)
++        backend_anland->idle_keepalive_ms = (guint) v;
++    }
+   backend_anland->hdr_sdr_white_nits = ANLAND_HDR_SDR_WHITE_NITS;
+   backend_anland->hdr_content_gain_percent = ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
+   backend_anland->socket_path = get_default_socket_path ();

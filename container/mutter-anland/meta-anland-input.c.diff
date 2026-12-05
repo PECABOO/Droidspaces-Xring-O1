@@ -1,0 +1,56 @@
+--- /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-anland-input.c.orig	2026-12-03 02:06:50.000000000 +0800
++++ /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-anland-input.c	2026-12-03 21:14:21.080001799 +0800
+@@ -703,6 +703,17 @@
+     pressed ? CLUTTER_BUTTON_STATE_PRESSED : CLUTTER_BUTTON_STATE_RELEASED);
+ }
+ 
++static gboolean
++anland_env_flag_enabled (const char *name)
++{
++  const char *val = g_getenv (name);
++
++  return val != NULL &&
++         (g_strcmp0 (val, "1") == 0 ||
++          g_ascii_strcasecmp (val, "true") == 0 ||
++          g_ascii_strcasecmp (val, "yes") == 0);
++}
++
+ static void
+ handle_pointer_axis (MetaAnlandInput         *input,
+                      const anland_device_input_t *event)
+@@ -711,19 +722,33 @@
+   double dx = 0.0;
+   double dy = 0.0;
+   int64_t discrete = event->pointer_axis.discrete;
++  static int invert_vscroll = -1;
++  static int invert_hscroll = -1;
+   int steps;
+ 
+   if (!isfinite (event->pointer_axis.value))
+     return;
+ 
++  if (invert_vscroll < 0)
++    {
++      invert_vscroll = anland_env_flag_enabled ("ANLAND_INVERT_VSCROLL") ? 1 : 0;
++      invert_hscroll = anland_env_flag_enabled ("ANLAND_INVERT_HSCROLL") ? 1 : 0;
++      g_message ("Anland input scroll inversion: hscroll=%d vscroll=%d",
++                 invert_hscroll, invert_vscroll);
++    }
++
+   switch (event->pointer_axis.axis)
+     {
+     case 0:
+-      dy = event->pointer_axis.value;
++      dy = invert_vscroll ? -event->pointer_axis.value : event->pointer_axis.value;
++      if (invert_vscroll)
++        discrete = -discrete;
+       direction = discrete >= 0 ? CLUTTER_SCROLL_DOWN : CLUTTER_SCROLL_UP;
+       break;
+     case 1:
+-      dx = event->pointer_axis.value;
++      dx = invert_hscroll ? -event->pointer_axis.value : event->pointer_axis.value;
++      if (invert_hscroll)
++        discrete = -discrete;
+       direction = discrete >= 0 ? CLUTTER_SCROLL_RIGHT : CLUTTER_SCROLL_LEFT;
+       break;
+     default:

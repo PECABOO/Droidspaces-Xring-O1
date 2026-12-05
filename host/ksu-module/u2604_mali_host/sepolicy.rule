@@ -1,0 +1,5 @@
+# Surgical SELinux rules for Anland (com.anland.consumer, targetSdk=36 -> untrusted_app_34)
+# Allows Anland consumer to receive real GPU sync_file fds (EGL_ANDROID_native_fence_sync)
+# exported by PanVK/mutter inside droidspacesd via SCM_RIGHTS without dropping the fence.
+allow untrusted_app_34 droidspacesd fd use
+allow untrusted_app_34 su unix_stream_socket { read write }

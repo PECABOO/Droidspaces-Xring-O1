@@ -1,0 +1,43 @@
+#!/bin/bash
+# panvk-run — launch <cmd> with the side-by-side Alhkxsj/mesa stack from
+# /opt/u2604-panvk (PanVK kbase + Zink/kopper + EGL/GLES/GL/GLX/GBM)
+PANVK_ROOT=/opt/u2604-panvk
+export PANVK_ROOT
+
+_PANVK_ICD="${VK_ICD_FILENAMES:-$PANVK_ROOT/panfrost_icd.aarch64.json}"
+export VK_ICD_FILENAMES="$_PANVK_ICD"
+# Vulkan loader prioritizes VK_DRIVER_FILES over VK_ICD_FILENAMES; override any
+# inherited 90-droidbridge.json from a bridge desktop session.
+export VK_DRIVER_FILES="$_PANVK_ICD"
+
+export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+# Real Xwayland 24.x DRI3/Present requires idle fences (unlike Termux:X11/Winlator).
+export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
+
+_CLEAN_LD=""
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+   IFS=':' read -ra _PARTS <<< "$LD_LIBRARY_PATH"
+   for _p in "${_PARTS[@]}"; do
+      case "$_p" in
+         ""|"$PANVK_ROOT/lib"|/opt/mali-stack/*) ;;
+         *) _CLEAN_LD="${_CLEAN_LD:+$_CLEAN_LD:}$_p" ;;
+      esac
+   done
+fi
+export LD_LIBRARY_PATH="$PANVK_ROOT/lib${_CLEAN_LD:+:$_CLEAN_LD}"
+
+export LIBGL_DRIVERS_PATH="$PANVK_ROOT/lib/dri"
+export GBM_BACKENDS_PATH="$PANVK_ROOT/lib/gbm"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$PANVK_ROOT/share/glvnd/egl_vendor.d/50_mesa.json"
+export __GLX_VENDOR_LIBRARY_NAME=mesa
+export GALLIUM_DRIVER=zink
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+
+if [ $# -eq 0 ]; then
+   echo "[panvk-run] /opt/u2604-panvk (PanVK kbase + Zink/kopper); 'exit' to leave"
+   export PS1='[panvk-run] \u@\h:\w\$ '
+   exec /bin/bash -i
+fi
+exec "$@"

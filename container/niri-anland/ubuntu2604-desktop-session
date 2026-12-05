@@ -1,80 +1,169 @@
 #!/usr/bin/env bash
-# ubuntu2604-desktop-session — start a niri-anland desktop session inside the
-# Droidspaces ubuntu2604 container, rendering through MaliBridge to an Android
-# surface via the Anland display broker.
-#
-# Installed to /usr/local/bin/ubuntu2604-desktop-session and launched by
-# desktop-session.service as the `ubuntu` user.
-#
-# The environment here is the whole trick: niri, zink, Vulkan and Xwayland must
-# ALL agree on the same GPU stack, the same bridge socket and the same DRM node,
-# or you get a black window with no error anywhere.
 set -euo pipefail
 
-# ------------------------------------------------------------------ runtime dir
+DESKTOP_SESSION="gnome"
+GPU_STACK="bridge"
+[ -f /etc/ubuntu2604-desktop.conf ] && source /etc/ubuntu2604-desktop.conf
+
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
-# --------------------------------------------------------------- socket waits
-# MaliBridge socket comes from the host supervisor (KSU module).
-# Anland's display socket is bind-mounted by droidspacesd at /run/display.sock.
-# Both can lag the service start by a second or two on a cold boot.
+if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
+    GPU_STACK="bridge"
+fi
+
 for _i in $(seq 1 60); do
-    [ -S /opt/mb-sock/mali.sock ] && [ -S /run/display.sock ] && break
+    if [ "$GPU_STACK" = "panvk" ]; then
+        [ -c /dev/mali0 ] && [ -S /run/display.sock ] && break
+    else
+        [ -S /opt/mb-sock/mali.sock ] && [ -S /run/display.sock ] && break
+    fi
     sleep 0.5
 done
 
-if [ ! -S /opt/mb-sock/mali.sock ]; then
-    echo "desktop-session: WARN: /opt/mb-sock/mali.sock missing; GPU clients will fail" >&2
+[ -S /opt/mb-sock/mali.sock ] && ln -sfn /opt/mb-sock/mali.sock "$XDG_RUNTIME_DIR/vkbridge.sock"
+
+export U2604_ACTIVE_GPU_STACK="$GPU_STACK"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+
+if [ "$GPU_STACK" = "panvk" ]; then
+    export PANVK_ROOT="/opt/u2604-panvk"
+    export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="/opt/u2604-panvk/lib/dri"
+    export GBM_BACKENDS_PATH="/opt/u2604-panvk/lib/gbm"
+    export __EGL_VENDOR_LIBRARY_FILENAMES="/opt/u2604-panvk/share/glvnd/egl_vendor.d/50_mesa.json"
+    export __GLX_VENDOR_LIBRARY_NAME="mesa"
+    export GALLIUM_DRIVER="zink"
+    export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export VK_DRIVER_FILES="/opt/u2604-panvk/panfrost_icd.aarch64.json"
+    export VK_ICD_FILENAMES="/opt/u2604-panvk/panfrost_icd.aarch64.json"
+    export PANVK_KBASE_DEVICE="/dev/mali0"
+    export PAN_KMOD_RESTRICT_TO_BACKENDS="kbase"
+    export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
+    export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
+else
+    unset PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
+          GBM_BACKENDS_PATH PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
+          PANVK_KBASE_DRI3_IDLE_FENCE || true
+    export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
+    export GALLIUM_DRIVER="zink"
+    export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/90-droidbridge.json"
+    export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
 fi
-if [ ! -S /run/display.sock ]; then
-    echo "desktop-session: FATAL: /run/display.sock missing (is enable_anland=1 set?)" >&2
-    exit 1
-fi
 
-# Convenience alias: some sandboxed clients hardcode $XDG_RUNTIME_DIR/vkbridge.sock
-ln -sfn /opt/mb-sock/mali.sock "$XDG_RUNTIME_DIR/vkbridge.sock"
-
-# ------------------------------------------------------------- Mali GPU stack
-# kopper Mesa (the Zink-capable build) must come first on the search path, or
-# the distro's own libgallium wins and Zink silently falls back to llvmpipe.
-export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
-
-export GALLIUM_DRIVER="zink"
-export MESA_LOADER_DRIVER_OVERRIDE="zink"
-
-# Absolute-path ICD (see container/setup-mali-stack.sh for why relative fails).
-export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/90-droidbridge.json"
-export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
-
-# ------------------------------------------------------------------- Anland
-# XRING O1 exposes only /dev/dri/card0 — there is no renderD*, so both the
-# compositor and Xwayland must be pointed at card0 explicitly.
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export ANLAND=1
-export ANLAND_PRESENT_BACKEND=legacy
+export ANLAND_PRESENT_BACKEND="${ANLAND_PRESENT_BACKEND:-legacy}"
 export ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1
-export ANLAND_START_NIRI=YES
+export ANLAND_INVERT_HSCROLL="${ANLAND_INVERT_HSCROLL:-1}"
+export ANLAND_INVERT_VSCROLL="${ANLAND_INVERT_VSCROLL:-0}"
 export ANLAND_SOCKET=/run/display.sock
 export ANLAND_DRM_DEVICE=/dev/dri/card0
 export XWAYLAND_GBM_DEVICE=/dev/dri/card0
-
-# ------------------------------------------------------------- toolkit hints
-# Everything is Wayland-native; without these, GTK/Qt apps try X11 first and
-# either fail or get a blurry nested window.
 export QT_QPA_PLATFORM=wayland
 export GDK_BACKEND=wayland
 export SDL_VIDEODRIVER=wayland
 export CLUTTER_BACKEND=wayland
-
-# Electron/Chromium inside the container: no user namespaces in the default
-# container profile unless allow_sandboxing is on, and the sandbox is fragile
-# under Zink anyway.
 export ELECTRON_OZONE_PLATFORM_HINT=wayland
-
-# Xwayland is 24.1.10 built from the same source tree; keep it on card0.
 export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=niri
+export LANG=zh_CN.UTF-8
+export LANGUAGE=zh_CN:zh:en
 
-exec dbus-run-session -- /usr/bin/niri-anland-start
+if [ "$DESKTOP_SESSION" = "niri" ]; then
+    export ANLAND_START_NIRI=YES
+    export XDG_CURRENT_DESKTOP=niri
+    exec dbus-run-session -- /usr/bin/niri-anland-start
+fi
+
+export XDG_CURRENT_DESKTOP="ubuntu:GNOME"
+export XDG_SESSION_DESKTOP="ubuntu"
+export GNOME_SHELL_SESSION_MODE="ubuntu"
+export WAYLAND_DISPLAY="wayland-anland"
+export GNOME_WAYLAND_DISPLAY="wayland-anland"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+export MUTTER_DEBUG_DUMMY_MODE_SPECS="3200x2136@120"
+
+for _i in $(seq 1 30); do
+    [ -S "${XDG_RUNTIME_DIR}/bus" ] && break
+    sleep 0.5
+done
+
+ENV_VARS=(
+  U2604_ACTIVE_GPU_STACK MESA_SHADER_CACHE_MAX_SIZE
+  LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
+  VK_DRIVER_FILES VKBRIDGE_SOCKET WEBKIT_DISABLE_DMABUF_RENDERER
+  ANLAND ANLAND_PRESENT_BACKEND ANLAND_SKIP_IMPLICIT_SYNC_WAIT
+  ANLAND_INVERT_HSCROLL ANLAND_INVERT_VSCROLL
+  ANLAND_SOCKET ANLAND_DRM_DEVICE XWAYLAND_GBM_DEVICE
+  QT_QPA_PLATFORM GDK_BACKEND SDL_VIDEODRIVER CLUTTER_BACKEND ELECTRON_OZONE_PLATFORM_HINT
+  XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GNOME_SHELL_SESSION_MODE
+  WAYLAND_DISPLAY GNOME_WAYLAND_DISPLAY LANG LANGUAGE XDG_RUNTIME_DIR
+)
+if [ "$GPU_STACK" = "panvk" ]; then
+    ENV_VARS+=(
+      PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
+      __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
+      PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
+    )
+else
+    systemctl --user unset-environment \
+      PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES \
+      __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH \
+      PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE 2>/dev/null || true
+fi
+systemctl --user import-environment "${ENV_VARS[@]}" || true
+dbus-update-activation-environment --systemd "${ENV_VARS[@]}" || true
+
+if [ ! -f "$HOME/.config/.u2604-gnome-defaults-applied" ]; then
+    mkdir -p "$HOME/.config"
+    gsettings set org.gnome.desktop.interface scaling-factor 2 || true
+    gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' || true
+    gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
+    gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
+    gsettings set org.gnome.desktop.session idle-delay 0 || true
+    gsettings set org.gnome.desktop.screensaver lock-enabled false || true
+    gsettings set org.gnome.shell disable-user-extensions false || true
+    gsettings set org.gnome.shell enabled-extensions "['ubuntu-dock@ubuntu.com', 'ubuntu-appindicators@ubuntu.com', 'android-brightness@u2604']" || true
+    gsettings set org.gnome.shell favorite-apps "['org.gnome.Nautilus.desktop', 'org.gnome.Epiphany.desktop', 'foot.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Settings.desktop', 'org.gnome.SystemMonitor.desktop', 'org.gnome.Calculator.desktop']" || true
+    touch "$HOME/.config/.u2604-gnome-defaults-applied"
+fi
+
+gsettings set org.gnome.shell disable-user-extensions false || true
+python3 - <<'PYEXT' || true
+import ast, subprocess
+WANT = [
+    'ubuntu-dock@ubuntu.com',
+    'ubuntu-appindicators@ubuntu.com',
+    'android-brightness@u2604',
+    'clock-left@u2604',
+    'snappy-swipe@u2604',
+    'dsh-focus@local',
+]
+out = subprocess.run(['gsettings', 'get', 'org.gnome.shell', 'enabled-extensions'], capture_output=True, text=True).stdout.strip()
+try: cur = ast.literal_eval(out)
+except Exception: cur = []
+if not isinstance(cur, list): cur = []
+for uuid in WANT:
+    if uuid not in cur: cur.append(uuid)
+subprocess.run(['gsettings', 'set', 'org.gnome.shell', 'enabled-extensions', '[' + ', '.join(repr(u) for u in cur) + ']'])
+PYEXT
+
+python3 - <<'PYNOSNAP' || true
+import ast, subprocess
+BAN = ['snapd-prompting@canonical.com', 'snapd-search-provider@canonical.com']
+out = subprocess.run(['gsettings', 'get', 'org.gnome.shell', 'disabled-extensions'], capture_output=True, text=True).stdout.strip()
+try: cur = ast.literal_eval(out)
+except Exception: cur = []
+if not isinstance(cur, list): cur = []
+changed = False
+for uuid in BAN:
+    if uuid not in cur: cur.append(uuid); changed = True
+if changed:
+    subprocess.run(['gsettings', 'set', 'org.gnome.shell', 'disabled-extensions', '[' + ', '.join(repr(u) for u in cur) + ']'])
+PYNOSNAP
+
+systemctl --user stop gnome-session.target 2>/dev/null || true
+exec /usr/bin/gnome-session --session=ubuntu

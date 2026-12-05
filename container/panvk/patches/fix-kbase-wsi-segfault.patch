@@ -1,0 +1,421 @@
+--- a/src/panfrost/vulkan/panvk_kbase_device.h
++++ b/src/panfrost/vulkan/panvk_kbase_device.h
+@@ -25,6 +25,36 @@
+    PANVK_KBASE_SELECTION_INVALID,
+ };
+ 
++/* WSI mode of a kbase physical device.
++ *
++ * The instance always routes surface creation through wsi_instance_entrypoints
++ * and, for an explicit kbase selection, advertises the VK_KHR_surface family of
++ * instance extensions (see panvk_kbase_instance_extensions).  The kbase
++ * physical device therefore has to register the matching physical-device WSI
++ * entry points and VK_KHR_swapchain in lock-step, otherwise any
++ * vkGetPhysicalDeviceSurface*KHR query goes through a NULL dispatch slot and
++ * crashes the application (e.g. "vulkaninfo --summary" under Wayland).
++ *
++ * WSI is consequently enabled by default.  Only an explicit
++ * PANVK_KBASE_WSI_NATIVE=0 (without PANVK_KBASE_WSI_SW=1) withdraws it; the
++ * instance extension table is adjusted accordingly in that case. */
++enum panvk_kbase_wsi_mode {
++   PANVK_KBASE_WSI_DISABLED, /* PANVK_KBASE_WSI_NATIVE=0, no PANVK_KBASE_WSI_SW=1 */
++   PANVK_KBASE_WSI_SW,       /* PANVK_KBASE_WSI_SW=1: software presentation */
++   PANVK_KBASE_WSI_NATIVE,   /* default / PANVK_KBASE_WSI_NATIVE=1: dma-heap export */
++};
++
++#ifdef HAVE_PAN_KMOD_KBASE
++enum panvk_kbase_wsi_mode panvk_kbase_wsi_mode(void);
++#else
++static inline enum panvk_kbase_wsi_mode
++panvk_kbase_wsi_mode(void)
++{
++   /* Without the kbase backend the question is moot; keep WSI on. */
++   return PANVK_KBASE_WSI_NATIVE;
++}
++#endif
++
+ enum panvk_kbase_selection panvk_kbase_select_device(
+    const char *path, const char *restriction, char selected[PANVK_KBASE_PATH_SIZE]);
+ VkResult panvk_kbase_open_device(const char *path,
+--- a/src/panfrost/vulkan/panvk_kbase_device.c
++++ b/src/panfrost/vulkan/panvk_kbase_device.c
+@@ -102,6 +102,33 @@
+ }
+ 
+ static bool
++kbase_env_flag(const char *name)
++{
++   /* Same convention as PANVK_KBASE_WSI_KCPU_FENCES: unset or "0" means off,
++    * anything else means on. */
++   const char *option = getenv(name);
++   return option && strcmp(option, "0") != 0;
++}
++
++enum panvk_kbase_wsi_mode
++panvk_kbase_wsi_mode(void)
++{
++   /* PANVK_KBASE_WSI_NATIVE selects the native dma-heap export path and keeps
++    * precedence over PANVK_KBASE_WSI_SW when both switches are set. */
++   if (kbase_env_flag("PANVK_KBASE_WSI_NATIVE"))
++      return PANVK_KBASE_WSI_NATIVE;
++   if (kbase_env_flag("PANVK_KBASE_WSI_SW"))
++      return PANVK_KBASE_WSI_SW;
++   /* Switching the native path explicitly off without opting into the
++    * software path leaves the kbase device without WSI. */
++   if (getenv("PANVK_KBASE_WSI_NATIVE"))
++      return PANVK_KBASE_WSI_DISABLED;
++   /* Default: WSI stays on so the kbase physical device always matches the
++    * VK_KHR_surface family advertised at instance level. */
++   return PANVK_KBASE_WSI_NATIVE;
++}
++
++static bool
+ valid_device_path(const char *path)
+ {
+    static const char prefix[] = "/dev/mali";
+@@ -190,8 +217,7 @@
+    const bool api12 = !rollback_1_0 && !rollback_1_1;
+    const bool api13 = api12 && !rollback_1_2;
+    const bool api14 = api13 && !rollback_1_3;
+-   const bool wsi_enabled = getenv("PANVK_KBASE_WSI_SW") != NULL ||
+-                            getenv("PANVK_KBASE_WSI_NATIVE") != NULL;
++   const bool wsi_enabled = panvk_kbase_wsi_mode() != PANVK_KBASE_WSI_DISABLED;
+ 
+    if (extensions) {
+       *extensions = (struct vk_device_extension_table){0};
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -239,6 +239,30 @@
+    .KHR_wayland_surface = true,
+ #endif
+ };
++
++/* The same table with the surface family withdrawn.  It is used when kbase
++ * WSI is explicitly disabled (PANVK_KBASE_WSI_NATIVE=0): the physical device
++ * then registers neither the surface query entry points nor VK_KHR_swapchain,
++ * so the instance must not advertise surface creation either, otherwise
++ * applications end up calling vkGetPhysicalDeviceSurface*KHR through a NULL
++ * dispatch slot.  WSI is on by default (see panvk_kbase_wsi_mode()). */
++static const struct vk_instance_extension_table panvk_kbase_no_wsi_instance_extensions = {
++   .KHR_device_group_creation = true,
++   .KHR_get_physical_device_properties2 = true,
++   .KHR_external_memory_capabilities = true,
++   .KHR_external_semaphore_capabilities = true,
++   .KHR_external_fence_capabilities = true,
++   .EXT_debug_report = true,
++   .EXT_debug_utils = true,
++};
++
++static const struct vk_instance_extension_table *
++panvk_kbase_instance_extension_table(void)
++{
++   return panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_DISABLED
++             ? &panvk_kbase_no_wsi_instance_extensions
++             : &panvk_kbase_instance_extensions;
++}
+ #endif
+ 
+ static VkResult
+@@ -367,7 +391,7 @@
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (instance->kbase.selection == PANVK_KBASE_SELECTION_EXPLICIT)
+-      extensions = &panvk_kbase_instance_extensions;
++      extensions = panvk_kbase_instance_extension_table();
+ #endif
+    result = vk_instance_init(&instance->vk, extensions,
+                              &dispatch_table, pCreateInfo, pAllocator);
+@@ -442,7 +466,7 @@
+ #ifdef HAVE_PAN_KMOD_KBASE
+    if (os_get_option("PANVK_KBASE_DEVICE")) {
+       return vk_enumerate_instance_extension_properties(
+-         &panvk_kbase_instance_extensions, pPropertyCount, pProperties);
++         panvk_kbase_instance_extension_table(), pPropertyCount, pProperties);
+    }
+ #endif
+    return vk_enumerate_instance_extension_properties(
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -37,13 +37,16 @@
+ #include "panvk_physical_device.h"
+ #include "panvk_wsi.h"
+ 
++/* Self-contained (enum + inline fallback) so the WSI mode can be consulted
++ * even when the kbase backend is not built. */
++#include "panvk_kbase_device.h"
++
+ #include "pan_afbc.h"
+ #include "pan_compiler.h"
+ #include "pan_props.h"
+ 
+ #if defined(HAVE_PAN_KMOD_KBASE)
+ #include "kmod/kbase_kmod.h"
+-#include "panvk_kbase_device.h"
+ #include "panvk_kbase_dvfs.h"
+ #include "panvk_kbase_timeline.h"
+ #endif
+@@ -493,10 +496,17 @@
+    vk_physical_device_dispatch_table_from_entrypoints(
+       &dispatch_table, &panvk_physical_device_entrypoints, true);
+    /* The physical-device WSI entry points are needed whenever a surface can
+-    * exist at all, which for kbase means the software presentation path. */
+-   if (!panvk_physical_device_uses_kbase(device) ||
+-       getenv("PANVK_KBASE_WSI_SW") != NULL ||
+-       getenv("PANVK_KBASE_WSI_NATIVE") != NULL)
++    * exist at all.  Surface creation is an instance-level entry point which is
++    * always registered, and the kbase instance advertises the VK_KHR_surface
++    * family of instance extensions, so the surface query entry points have to
++    * be registered in lock-step: leaving their dispatch slots NULL turns any
++    * vkGetPhysicalDeviceSurface*KHR call (e.g. the per-queue-family query
++    * issued by vulkaninfo) into a call through a NULL function pointer.
++    * WSI is therefore enabled by default for kbase and only withdrawn by an
++    * explicit PANVK_KBASE_WSI_NATIVE=0 (see panvk_kbase_wsi_mode()). */
++   const bool wsi_enabled = !panvk_physical_device_uses_kbase(device) ||
++                            panvk_kbase_wsi_mode() != PANVK_KBASE_WSI_DISABLED;
++   if (wsi_enabled)
+       vk_physical_device_dispatch_table_from_entrypoints(
+          &dispatch_table, &wsi_physical_device_entrypoints, false);
+ 
+@@ -516,12 +526,12 @@
+ 
+    device->vk.supported_sync_types = device->sync_types;
+ 
+-   /* WSI is normally skipped for kbase because it has no dma-buf exporter.
+-    * With the software presentation path enabled it can still work, so allow
+-    * opting in while the path is being verified. */
+-   if (!panvk_physical_device_uses_kbase(device) ||
+-       getenv("PANVK_KBASE_WSI_SW") != NULL ||
+-       getenv("PANVK_KBASE_WSI_NATIVE") != NULL) {
++   /* WSI used to be skipped for kbase because it has no dma-buf exporter.
++    * The native path (dma-heap export) and the software presentation path are
++    * selected through panvk_kbase_wsi_mode(); only with the mode explicitly
++    * disabled is no wsi_device created, in which case the instance extension
++    * table has been withdrawn accordingly as well. */
++   if (wsi_enabled) {
+       result = panvk_wsi_init(device);
+       if (result != VK_SUCCESS)
+          goto fail;
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -18,6 +18,7 @@
+ #include "panvk_wsi.h"
+ #include "panvk_instance.h"
+ #include "panvk_physical_device.h"
++#include "panvk_kbase_device.h"
+ 
+ #include "vk_util.h"
+ #include "wsi_common.h"
+@@ -237,12 +238,13 @@
+       to_panvk_instance(physical_device->vk.instance);
+    VkResult result;
+ 
+-   /* Software presentation is opt-in via PANVK_KBASE_WSI_SW.
+-    * PANVK_KBASE_WSI_NATIVE selects the native X11/DRI3 path instead, which
+-    * relies on the dma-heap export path. */
++   /* Software presentation is opt-in via PANVK_KBASE_WSI_SW=1.
++    * PANVK_KBASE_WSI_NATIVE (the default) selects the native X11/DRI3 path
++    * instead, which relies on the dma-heap export path.  The mode is
++    * evaluated once for all kbase WSI decisions in panvk_kbase_wsi_mode(). */
+    const bool sw_device =
+-      getenv("PANVK_KBASE_WSI_SW") != NULL &&
+-      getenv("PANVK_KBASE_WSI_NATIVE") == NULL;
++      panvk_physical_device_uses_kbase(physical_device) &&
++      panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_SW;
+ 
+    /* Termux:X11 and Winlator present raw dma-buf FDs through the DRI3
+     * PixmapFromBuffers request with a private modifier (1274) and do not
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -547,11 +547,12 @@
+       &dispatch_table, &panvk_per_arch(device_entrypoints), PAN_ARCH > 9);
+    vk_device_dispatch_table_from_entrypoints(&dispatch_table,
+                                              &panvk_device_entrypoints, false);
+-   /* Swapchain entry points are only registered when WSI is actually set up;
+-    * for kbase that means the software presentation path. */
++   /* Swapchain entry points are registered whenever the physical device set
++    * up WSI; for kbase that is the default (native path) or the explicit
++    * software presentation path, see panvk_kbase_wsi_mode().  They must stay
++    * in sync with the physical-device side in panvk_physical_device.c. */
+    if (!panvk_physical_device_uses_kbase(physical_device) ||
+-       getenv("PANVK_KBASE_WSI_SW") != NULL ||
+-       getenv("PANVK_KBASE_WSI_NATIVE") != NULL)
++       panvk_kbase_wsi_mode() != PANVK_KBASE_WSI_DISABLED)
+       vk_device_dispatch_table_from_entrypoints(&dispatch_table,
+                                                 &wsi_device_entrypoints, false);
+ #ifdef HAVE_PAN_KMOD_KBASE
+--- a/src/panfrost/vulkan/tests/panvk_kbase_device_test.c
++++ b/src/panfrost/vulkan/tests/panvk_kbase_device_test.c
+@@ -190,6 +190,55 @@
+ }
+ 
+ static void
++test_wsi_mode(void)
++{
++   struct vk_device_extension_table ext;
++
++   /* Default: the native WSI path is on so that the kbase physical device
++    * always registers the surface query entry points matching the
++    * VK_KHR_surface family advertised at instance level. */
++   unsetenv("PANVK_KBASE_WSI_NATIVE");
++   unsetenv("PANVK_KBASE_WSI_SW");
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++   memset(&ext, 0, sizeof(ext));
++   panvk_kbase_physical_device_capabilities(&ext, NULL);
++   assert(ext.KHR_external_memory_fd && ext.KHR_swapchain &&
++          ext.KHR_swapchain_mutable_format && ext.KHR_swapchain_maintenance1 &&
++          ext.KHR_incremental_present && ext.KHR_present_id &&
++          ext.KHR_present_wait && ext.EXT_hdr_metadata);
++
++   /* Explicit override: PANVK_KBASE_WSI_NATIVE=0 withdraws the swapchain
++    * family together with the WSI entry points. */
++   setenv("PANVK_KBASE_WSI_NATIVE", "0", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_DISABLED);
++   memset(&ext, 0, sizeof(ext));
++   panvk_kbase_physical_device_capabilities(&ext, NULL);
++   assert(ext.KHR_external_memory_fd && !ext.KHR_swapchain &&
++          !ext.KHR_swapchain_mutable_format &&
++          !ext.KHR_swapchain_maintenance1 && !ext.KHR_present_id &&
++          !ext.KHR_present_wait && !ext.EXT_hdr_metadata);
++
++   /* PANVK_KBASE_WSI_SW=1 opts into the software presentation path and is
++    * honoured even with the native switch off, PANVK_KBASE_WSI_NATIVE=1 keeps
++    * precedence when both are set and PANVK_KBASE_WSI_SW=0 alone falls back
++    * to the native default. */
++   setenv("PANVK_KBASE_WSI_SW", "1", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_SW);
++   memset(&ext, 0, sizeof(ext));
++   panvk_kbase_physical_device_capabilities(&ext, NULL);
++   assert(ext.KHR_swapchain && ext.KHR_present_wait);
++   setenv("PANVK_KBASE_WSI_NATIVE", "1", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++   setenv("PANVK_KBASE_WSI_SW", "0", 1);
++   unsetenv("PANVK_KBASE_WSI_NATIVE");
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++
++   /* Restore the explicit "off" state expected by test_policy(). */
++   setenv("PANVK_KBASE_WSI_NATIVE", "0", 1);
++   unsetenv("PANVK_KBASE_WSI_SW");
++}
++
++static void
+ test_policy(void)
+ {
+    struct panvk_physical_device device = {0};
+@@ -780,12 +829,17 @@
+ int
+ main(void)
+ {
+-   unsetenv("PANVK_KBASE_WSI_NATIVE");
++   /* WSI is on by default for kbase (panvk_kbase_wsi_mode()).  test_policy()
++    * encodes the capability surface without the swapchain family, so switch
++    * WSI explicitly off for it; the default and the override matrix are
++    * covered by test_wsi_mode(). */
++   setenv("PANVK_KBASE_WSI_NATIVE", "0", 1);
+    unsetenv("PANVK_KBASE_WSI_SW");
+    unsetenv("PANVK_KBASE_EXPERIMENT");
+    test_selection();
+    test_open();
+    test_enumerate();
++   test_wsi_mode();
+    test_policy();
+    return 0;
+ }
+--- a/src/panfrost/vulkan/tests/panvk_kbase_physical_device_test.c
++++ b/src/panfrost/vulkan/tests/panvk_kbase_physical_device_test.c
+@@ -103,16 +103,23 @@
+    destroyed++;
+ }
+ 
++static struct wsi_device fake_wsi_device;
++
++/* Minimal stand-in for the real WSI: physical_device_init() must call it
++ * whenever the kbase device advertises VK_KHR_swapchain. */
+ VkResult
+ panvk_wsi_init(struct panvk_physical_device *device)
+ {
+-   abort();
++   assert(!device->vk.wsi_device);
++   device->vk.wsi_device = &fake_wsi_device;
++   return VK_SUCCESS;
+ }
+ 
+ void
+ panvk_wsi_finish(struct panvk_physical_device *device)
+ {
+-   abort();
++   assert(device->vk.wsi_device == &fake_wsi_device);
++   device->vk.wsi_device = NULL;
+ }
+ 
+ struct vk_sync_type
+@@ -172,7 +179,8 @@
+    fixture_init(&instance);
+    struct panvk_physical_device device = {0};
+    assert(panvk_physical_device_init_kbase(&device, &instance, "/dev/mali0") == VK_SUCCESS);
+-   assert(device.vk.instance == &instance.vk && device.model && !device.vk.wsi_device);
++   assert(device.vk.instance == &instance.vk && device.model &&
++          device.vk.wsi_device == &fake_wsi_device);
+    assert(device.vk.properties.apiVersion == VK_API_VERSION_1_4);
+    const uint64_t frequency = device.kmod.dev->props.timestamp_frequency;
+    const double period = frequency ? 1e9 / frequency : 0;
+@@ -184,9 +192,11 @@
+    assert(device.vk.supported_sync_types[1] == &panvk_kbase_timeline_sync_type &&
+           !device.vk.supported_sync_types[2]);
+    assert(device.vk.supported_features.timelineSemaphore && !device.vk.supported_features.sparseBinding);
+-   /* dma-buf import is implemented; the swapchain only appears with WSI. */
++   /* dma-buf import is implemented; WSI (and hence the swapchain) is on by
++    * default so the surface query entry points match the VK_KHR_surface
++    * family advertised by the kbase instance extension table. */
+    assert(device.vk.supported_extensions.KHR_external_memory_fd &&
+-          !device.vk.supported_extensions.KHR_swapchain);
++          device.vk.supported_extensions.KHR_swapchain);
+    assert(device.csf.tiler.chunk_size == 2 * 1024 * 1024);
+    uint32_t count = 1;
+    VkQueueFamilyProperties2 family = {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2};
+@@ -276,10 +286,45 @@
+    assert(destroyed == 5);
+    unsetenv("PANVK_KBASE_EXPERIMENT");
+ 
++   /* WSI mode switches.  Default: the kbase device stays consistent with the
++    * VK_KHR_surface family advertised at instance level. */
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++   /* An explicit PANVK_KBASE_WSI_NATIVE=0 withdraws WSI from the device (and
++    * the instance table, see panvk_kbase_instance_extension_table()). */
++   setenv("PANVK_KBASE_WSI_NATIVE", "0", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_DISABLED);
++   memset(&device, 0, sizeof(device));
++   assert(panvk_physical_device_init_kbase(&device, &instance, "/dev/mali0") == VK_SUCCESS);
++   assert(device.vk.instance == &instance.vk && !device.vk.wsi_device);
++   assert(!device.vk.supported_extensions.KHR_swapchain &&
++          !device.vk.supported_extensions.KHR_swapchain_maintenance1 &&
++          !device.vk.supported_extensions.KHR_present_id);
++   panvk_physical_device_finish(&device);
++   assert(destroyed == 6);
++   /* PANVK_KBASE_WSI_SW=1 is still honoured with the native switch off. */
++   setenv("PANVK_KBASE_WSI_SW", "1", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_SW);
++   memset(&device, 0, sizeof(device));
++   assert(panvk_physical_device_init_kbase(&device, &instance, "/dev/mali0") == VK_SUCCESS);
++   assert(device.vk.wsi_device == &fake_wsi_device &&
++          device.vk.supported_extensions.KHR_swapchain);
++   panvk_physical_device_finish(&device);
++   assert(destroyed == 7);
++   /* PANVK_KBASE_WSI_SW=0 alone falls back to the native default and the
++    * native switch keeps precedence when both are set. */
++   setenv("PANVK_KBASE_WSI_SW", "0", 1);
++   unsetenv("PANVK_KBASE_WSI_NATIVE");
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++   setenv("PANVK_KBASE_WSI_SW", "1", 1);
++   setenv("PANVK_KBASE_WSI_NATIVE", "1", 1);
++   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);
++   unsetenv("PANVK_KBASE_WSI_SW");
++   unsetenv("PANVK_KBASE_WSI_NATIVE");
++
+    incompatible = true;
+    memset(&device, 0, sizeof(device));
+    assert(panvk_physical_device_init_kbase(&device, &instance, "/dev/mali0") == VK_ERROR_INCOMPATIBLE_DRIVER);
+-   assert(!device.vk.instance && destroyed == 5);
++   assert(!device.vk.instance && destroyed == 7);
+    vk_instance_finish(&instance.vk);
+    return 0;
+ }

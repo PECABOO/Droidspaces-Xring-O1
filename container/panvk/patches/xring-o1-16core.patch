@@ -1,0 +1,13 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 8bcc565..37fd4aa 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -862,7 +862,7 @@ kbase_kmod_supports_panvk(const struct pan_kmod_dev *dev)
+           dev->driver.version.major == 1 && dev->driver.version.minor == 30 &&
+           pan_prod_id(dev->props.gpu_id) == PAN_PROD_ID(13, 8, 0) &&
+           dev->props.gpu_variant == 4 &&
+-          util_bitcount64(dev->props.shader_present) == 12 &&
++          util_bitcount64(dev->props.shader_present) >= 10 &&
+           (dev->props.gpu_features & (1ull << 2)) &&
+           MMU_FEATURES_VA_BITS(dev->props.mmu_features) == 48;
+ }
