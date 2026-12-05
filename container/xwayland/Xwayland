@@ -22,7 +22,6 @@
 # Rollback:
 #   - One-off force SHM:  U2604_XWAYLAND_SHM=1
 #   - Permanent revert:   cp /usr/bin/Xwayland.bak-shm /usr/bin/Xwayland
-# Mirror: ~/build/xring-o1/xwayland-glamor/Xwayland
 
 REAL=/usr/bin/Xwayland.real
 [ -x "$REAL" ] || REAL=/usr/bin/Xwayland.bin

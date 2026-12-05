@@ -30,8 +30,27 @@
 |---|---|
 | [`kernel-6.18-kabi-report.md`](kernel-6.18-kabi-report.md) | GKI 6.18.21 开启 Droidspaces 所需 namespace 的完整 kABI 分析：官方补丁在 6.18 上的适配性（含 hunk offset）、5 个 CONFIG 逐个的 ABI 影响评估、`KBUILD_GENDWARFKSYMS_STABLE` 机制、KernelSU LKM 的 kallsyms 预绑定原理、推荐构建方案 |
 | [`userspace-architecture-report.md`](userspace-architecture-report.md) | 用户态全栈调研：Droidspaces v7.2.0 的 release / 安装 / 配置键 / Anland 集成、Anland 的 niri producer 与 Ubuntu 26.04 打包、Mali 栈 bundle 的 glibc 版本核对、niri/Xwayland 的构建细节 |
+| [`container-recovery.md`](container-recovery.md) | `ubuntu2604` 从零重建恢复：误删止损（路径级）、64 GB 稀疏镜像、`nosnap.pref` + PackageKit polkit 授权、`zh_CN.UTF-8` + `Asia/Shanghai`、三个「装完就可能被换掉」的复核项、容器操作红线 |
 
-### 四、资产清单
+### 四、实测报告（`docs/reports/`）
+
+| 文件 | 内容 |
+|---|---|
+| [`panvk-502c65c-mutter-ondemand-report.md`](reports/panvk-502c65c-mutter-ondemand-report.md) | PanVK `502c65c` 上游合入与重编、`mutter-anland` 按需渲染 v2、外设收尾 |
+| [`ubuntu2604-rebuild-mutter-xwayland-report.md`](reports/ubuntu2604-rebuild-mutter-xwayland-report.md) | **本次**：误删止损 + 64 GB 重建、PanVK `502c65c` 全栈、10 款 ARM64 非 Snap 应用 + 本地化、`mutter-anland` 四补丁重建与 `--prefix=/usr` 根治 `mutter-x11-frames` `signal 11`、补丁版 `xwayland` 恢复 `glamor` 全套复测 |
+| [`xwayland-glamor-report.md`](reports/xwayland-glamor-report.md) | XWayland `glamor` 硬件加速回归（智能包装 + `DRI3` idle fence） |
+| [`anland-120hz-report.md`](reports/anland-120hz-report.md) | Anland 120Hz 零拷贝实测 + `sync_file` SELinux 修复 |
+| [`panvk-kbase-xringo1-report.md`](reports/panvk-kbase-xringo1-report.md) | PanVK 16 核直驱、kbase ioctl 根因链、EGL/Zink/kopper 栈 |
+| [`panvk-zink-kopper-report.md`](reports/panvk-zink-kopper-report.md) | PanVK + Zink/kopper 全栈深度报告 |
+| [`panvk-rollout-report.md`](reports/panvk-rollout-report.md) | PanVK 推广到桌面主力与一键回退 |
+| [`panvk-polish-report.md`](reports/panvk-polish-report.md) | `0xc070803a` 报错消除 + 2G 着色器缓存 |
+| [`gpufreq-boost-report.md`](reports/gpufreq-boost-report.md) | `gpufreq` 按需动态升频守护 v2.1 |
+| [`boot-hardening-report.md`](reports/boot-hardening-report.md) | 开机启动脚本加固（Anland socket + 音量同步） |
+| [`snap-software-fix-report.md`](reports/snap-software-fix-report.md) | 彻底清除 Snap + 原生 `.deb` 替代 + Software 授权 |
+| [`chinese-ime-report.md`](reports/chinese-ime-report.md) | 原生中文拼音输入法（IBus + libpinyin） |
+| [`hscroll-fix-report.md`](reports/hscroll-fix-report.md) | 双指水平滚动反向修复 |
+
+### 五、资产清单
 
 | 文件 | 内容 |
 |---|---|
@@ -50,6 +69,11 @@
 然后 [`container/README.md`](../container/README.md)。
 
 **踩坑了** → `07-五条硬墙与运维坑.md` 的硬墙清单，以及各 README 末尾的排错表。
+
+**容器被清空 / 要从零重建** → [`container-recovery.md`](container-recovery.md)，
+配合 [`container/mutter-anland/README.md`](../container/mutter-anland/README.md)
+与 [`container/xwayland/README.md`](../container/xwayland/README.md) 里的
+「必读」小节。
 
 ## 文档里的坐标约定
 

@@ -166,7 +166,21 @@ flowchart TD
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 stack + libgbm shim + ICD + card0 + verify
+│   ├── u2604-container-localization.sh     # nosnap pin + PackageKit polkit + zh_CN/Asia-Shanghai
+│   ├── u2604-apps-arm64.sh                 # the 10 ARM64 non-Snap applications
 │   ├── libgbm-shim/shim.c                 # 38-symbol forwarding shim
+│   ├── mutter-anland/                      # 4 clean source patches + rebuild scripts (no binaries)
+│   │   ├── README.md                       # patch order, the mandatory --prefix=/usr note
+│   │   ├── prepare-source.sh               # Ubuntu src + quilt + Anland + 4 u2604 patches
+│   │   ├── mutter-anland-rebuild.sh        # meson/ninja + atomic deploy + acceptance
+│   │   ├── u2604-anland-scroll-invert.patch
+│   │   ├── u2604-touchpad-seat-wrappers.patch
+│   │   ├── u2604-touchpad-bridge-client.patch
+│   │   └── u2604-anland-ondemand-present.patch
+│   ├── xwayland/                           # smart wrapper + one-shot glamor verification
+│   │   ├── README.md
+│   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
+│   │   └── xwayland-glamor-verify.sh
 │   ├── niri-anland/
 │   │   ├── build-niri-ubuntu2604.sh       # O3 patches + sd-notify 0.5 fix -> 3 .debs
 │   │   ├── config.kdl
@@ -183,7 +197,9 @@ flowchart TD
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
-│   └── assets-manifest.md
+│   ├── container-recovery.md              # rebuild ubuntu2604 from scratch (64 GB sparse)
+│   ├── assets-manifest.md
+│   └── reports/                           # sanitized engineering / acceptance reports
 └── repro/
     ├── README.md
     ├── dmabuf-test/                       # sender + importer + shaders + scripts (no binaries)

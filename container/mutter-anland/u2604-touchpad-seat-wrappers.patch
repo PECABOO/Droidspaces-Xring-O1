@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+--- a/src/backends/native/meta-seat-impl.c
++++ b/src/backends/native/meta-seat-impl.c
+@@ -1800,6 +1800,93 @@
+   queue_event (seat_impl, event);
+ }
+ 
++/*
++ * Anland touchpad bridge wrappers.
++ *
++ * These are the only entry points that backends/anland/meta-anland-input.c
++ * needs to synthesize native touchpad gesture events. The static helpers above
++ * resolve the seat implementation from the source device, so a NULL device is
++ * not acceptable there; fall back to the seat's virtual source pointer, which
++ * is created unconditionally by the input thread.
++ */
++
++static ClutterInputDevice *
++touchpad_bridge_source_device (MetaSeatImpl       *seat_impl,
++                               ClutterInputDevice *input_device)
++{
++  if (input_device)
++    return input_device;
++
++  return meta_seat_impl_get_virtual_source_pointer (seat_impl);
++}
++
++void
++meta_seat_impl_notify_touchpad_swipe_in_impl (MetaSeatImpl               *seat_impl,
++                                              ClutterInputDevice         *input_device,
++                                              ClutterTouchpadGesturePhase phase,
++                                              uint64_t                    time_us,
++                                              uint32_t                    n_fingers,
++                                              double                      dx,
++                                              double                      dy,
++                                              double                      dx_unaccel,
++                                              double                      dy_unaccel)
++{
++  ClutterInputDevice *device;
++
++  g_return_if_fail (META_IS_SEAT_IMPL (seat_impl));
++
++  device = touchpad_bridge_source_device (seat_impl, input_device);
++  if (!device)
++    return;
++
++  notify_swipe_gesture_event (device, phase, time_us, n_fingers,
++                              dx, dy, dx_unaccel, dy_unaccel);
++}
++
++void
++meta_seat_impl_notify_touchpad_pinch_in_impl (MetaSeatImpl               *seat_impl,
++                                              ClutterInputDevice         *input_device,
++                                              ClutterTouchpadGesturePhase phase,
++                                              uint64_t                    time_us,
++                                              uint32_t                    n_fingers,
++                                              double                      dx,
++                                              double                      dy,
++                                              double                      dx_unaccel,
++                                              double                      dy_unaccel,
++                                              double                      angle_delta,
++                                              double                      scale)
++{
++  ClutterInputDevice *device;
++
++  g_return_if_fail (META_IS_SEAT_IMPL (seat_impl));
++
++  device = touchpad_bridge_source_device (seat_impl, input_device);
++  if (!device)
++    return;
++
++  notify_pinch_gesture_event (device, phase, time_us,
++                              dx, dy, dx_unaccel, dy_unaccel,
++                              angle_delta, scale, n_fingers);
++}
++
++void
++meta_seat_impl_notify_touchpad_hold_in_impl (MetaSeatImpl               *seat_impl,
++                                             ClutterInputDevice         *input_device,
++                                             ClutterTouchpadGesturePhase phase,
++                                             uint64_t                    time_us,
++                                             uint32_t                    n_fingers)
++{
++  ClutterInputDevice *device;
++
++  g_return_if_fail (META_IS_SEAT_IMPL (seat_impl));
++
++  device = touchpad_bridge_source_device (seat_impl, input_device);
++  if (!device)
++    return;
++
++  notify_hold_gesture_event (device, phase, time_us, n_fingers);
++}
++
+ static void
+ notify_proximity (ClutterInputDevice *input_device,
+                   uint64_t            time_us,
+--- a/src/backends/native/meta-seat-impl.h
++++ b/src/backends/native/meta-seat-impl.h
+@@ -261,3 +261,35 @@
+                                         int             n_modifiers);
+ 
+ ClutterInputDevice * meta_seat_impl_get_virtual_source_pointer (MetaSeatImpl *seat_impl);
++
++/* Anland touchpad bridge entry points. These thin wrappers exist so that
++ * backends/anland/meta-anland-input.c can inject native touchpad gesture
++ * events without reaching into the static notify_*_gesture_event() helpers.
++ * If input_device is NULL the seat's virtual source pointer is used instead. */
++void meta_seat_impl_notify_touchpad_swipe_in_impl (MetaSeatImpl               *seat_impl,
++                                                   ClutterInputDevice         *input_device,
++                                                   ClutterTouchpadGesturePhase phase,
++                                                   uint64_t                    time_us,
++                                                   uint32_t                    n_fingers,
++                                                   double                      dx,
++                                                   double                      dy,
++                                                   double                      dx_unaccel,
++                                                   double                      dy_unaccel);
++
++void meta_seat_impl_notify_touchpad_pinch_in_impl (MetaSeatImpl               *seat_impl,
++                                                   ClutterInputDevice         *input_device,
++                                                   ClutterTouchpadGesturePhase phase,
++                                                   uint64_t                    time_us,
++                                                   uint32_t                    n_fingers,
++                                                   double                      dx,
++                                                   double                      dy,
++                                                   double                      dx_unaccel,
++                                                   double                      dy_unaccel,
++                                                   double                      angle_delta,
++                                                   double                      scale);
++
++void meta_seat_impl_notify_touchpad_hold_in_impl (MetaSeatImpl               *seat_impl,
++                                                  ClutterInputDevice         *input_device,
++                                                  ClutterTouchpadGesturePhase phase,
++                                                  uint64_t                    time_us,
++                                                  uint32_t                    n_fingers);
+--- a/src/backends/native/meta-input-settings-native.c
++++ b/src/backends/native/meta-input-settings-native.c
+@@ -292,8 +292,15 @@
+ device_set_scroll_method (struct libinput_device             *libinput_device,
+                           enum libinput_config_scroll_method  method)
+ {
+-  enum libinput_config_status status =
+-    libinput_device_config_scroll_set_method (libinput_device, method);
++  enum libinput_config_status status;
++
++  /* Virtual Anland devices (e.g. the u2604-touchpad-bridge touchpad) have no
++   * libinput handle, and every libinput_device_config_*() entry point
++   * dereferences it unconditionally. */
++  if (!libinput_device)
++    return FALSE;
++
++  status = libinput_device_config_scroll_set_method (libinput_device, method);
+   return status == LIBINPUT_CONFIG_STATUS_SUCCESS;
+ }
+ 
+@@ -301,8 +308,12 @@
+ device_set_click_method (struct libinput_device            *libinput_device,
+                          enum libinput_config_click_method  method)
+ {
+-  enum libinput_config_status status =
+-    libinput_device_config_click_set_method (libinput_device, method);
++  enum libinput_config_status status;
++
++  if (!libinput_device)
++    return FALSE;
++
++  status = libinput_device_config_click_set_method (libinput_device, method);
+   return status == LIBINPUT_CONFIG_STATUS_SUCCESS;
+ }
+ 
+@@ -310,8 +321,12 @@
+ device_set_tap_button_map (struct libinput_device              *libinput_device,
+                            enum libinput_config_tap_button_map  map)
+ {
+-  enum libinput_config_status status =
+-    libinput_device_config_tap_set_button_map (libinput_device, map);
++  enum libinput_config_status status;
++
++  if (!libinput_device)
++    return FALSE;
++
++  status = libinput_device_config_tap_set_button_map (libinput_device, map);
+   return status == LIBINPUT_CONFIG_STATUS_SUCCESS;
+ }
+ 
+@@ -324,6 +339,8 @@
+   enum libinput_config_scroll_method current, method;
+ 
+   libinput_device = meta_input_device_native_get_libinput_device (device);
++  if (!libinput_device)
++    return;
+ 
+   method = edge_scrolling_enabled ? LIBINPUT_CONFIG_SCROLL_EDGE : LIBINPUT_CONFIG_SCROLL_NO_SCROLL;
+   current = libinput_device_config_scroll_get_method (libinput_device);
+@@ -341,6 +358,8 @@
+   enum libinput_config_scroll_method current, method;
+ 
+   libinput_device = meta_input_device_native_get_libinput_device (device);
++  if (!libinput_device)
++    return;
+ 
+   method = two_finger_scroll_enabled ? LIBINPUT_CONFIG_SCROLL_2FG : LIBINPUT_CONFIG_SCROLL_NO_SCROLL;
+   current = libinput_device_config_scroll_get_method (libinput_device);
+@@ -491,6 +510,8 @@
+   uint32_t profiles;
+ 
+   libinput_device = meta_input_device_native_get_libinput_device (device);
++  if (!libinput_device)
++    return;
+ 
+   switch (profile)
+     {

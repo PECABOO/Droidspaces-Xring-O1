@@ -1,0 +1,868 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+--- a/src/backends/anland/meta-anland-input.c
++++ b/src/backends/anland/meta-anland-input.c
+@@ -5,6 +5,7 @@
+ #include "backends/anland/meta-anland-input.h"
+ #include "backends/anland/meta-anland-keyboard.h"
+ #include "backends/anland/libdisplay_producer/anland_tablet.h"
++#include "backends/anland/u2604_tp_proto.h"
+ 
+ #include "backends/meta-backend-private.h"
+ #if defined(ANLAND_MUTTER_51) || defined(ANLAND_MUTTER_50) || defined(ANLAND_MUTTER_49)
+@@ -22,12 +23,19 @@
+ 
+ #include <xkbcommon/xkbcommon-keysyms.h>
+ 
++#include <glib-unix.h>
++
+ #include <linux/input.h>
+ #include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++
+ #define ANLAND_MAX_TOUCH_BATCH_EVENTS 128
+ #define ANLAND_TOUCH_BATCH_TIMEOUT_MS 100
+ #define ANLAND_MAX_PENDING_TABLET_FRAMES 256
+@@ -35,6 +43,10 @@
+ #define ANLAND_TEXT_KEYMAP_HOLD_MS 100
+ #define ANLAND_TEXT_MAX_PENDING_EVENTS 4096
+ 
++/* u2604-touchpad-bridge (Stage 1) integration. */
++#define ANLAND_TP_RECONNECT_SECONDS 2
++#define ANLAND_TP_RX_EVENTS 32
++
+ typedef struct
+ {
+   char *text;
+@@ -51,6 +63,9 @@
+   ClutterVirtualInputDevice *touchscreen;
+   ClutterVirtualInputDevice *tablet;
+   ClutterInputDevice *tablet_device;
++  ClutterVirtualInputDevice *touchpad;
++  ClutterInputDevice *touchpad_device;
++  gulong touchpad_device_added_id;
+   GHashTable *tablet_tools;
+   GPtrArray *tablet_tool_instances;
+   GQueue pending_tablet_frames;
+@@ -73,6 +88,17 @@
+ 
+   MetaAnlandInputRefreshFunc refresh_func;
+   gpointer refresh_user_data;
++
++  /* u2604-touchpad-bridge (Stage 1) Unix stream client. */
++  int tp_fd;
++  GSource *tp_source;
++  guint tp_reconnect_id;
++  uint8_t tp_rx_buf[sizeof (struct u2604_tp_event) * ANLAND_TP_RX_EVENTS];
++  size_t tp_rx_len;
++  gboolean tp_pressed_buttons[KEY_CNT];
++  uint32_t tp_active_swipe_fingers;
++  uint32_t tp_active_pinch_fingers;
++  uint32_t tp_active_hold_fingers;
+ };
+ 
+ typedef struct _MetaAnlandTabletTool MetaAnlandTabletTool;
+@@ -179,6 +205,41 @@
+   return input->tablet_device;
+ }
+ 
++static ClutterInputDevice *
++get_touchpad_device (MetaAnlandInput *input)
++{
++  GList *devices, *l;
++
++  if (input->touchpad_device)
++    return input->touchpad_device;
++
++  devices = clutter_seat_list_devices (input->seat);
++  for (l = devices; l; l = l->next)
++    {
++      ClutterInputDevice *device = l->data;
++
++      if (clutter_input_device_get_device_type (device) == CLUTTER_TOUCHPAD_DEVICE &&
++          g_strcmp0 (clutter_input_device_get_device_name (device),
++                     "Virtual device for seat") == 0)
++        {
++          input->touchpad_device = g_object_ref (device);
++          break;
++        }
++    }
++  g_list_free (devices);
++
++  if (input->touchpad_device)
++    return input->touchpad_device;
++
++  /* The bridge may already be streaming before MetaSeatImpl dispatched the
++   * CLUTTER_DEVICE_ADDED event for the virtual touchpad. Mutter's own
++   * virtual source pointer is a valid seat-owned pointer device, and the
++   * native notify_*_in_impl() helpers only require a device that belongs to
++   * this seat. */
++  return meta_seat_impl_get_virtual_source_pointer (
++    META_SEAT_NATIVE (input->seat)->impl);
++}
++
+ typedef struct
+ {
+   anland_tablet_sample previous;
+@@ -200,6 +261,7 @@
+ static void reset_text (MetaAnlandInput *input);
+ static void forward_or_queue_key (MetaAnlandInput             *input,
+                                   const anland_device_input_t *event);
++static gboolean anland_env_flag_enabled (const char *name);
+ 
+ static ClutterInputDeviceTool *
+ get_tablet_tool (MetaAnlandInput          *input,
+@@ -543,6 +605,572 @@
+ }
+ 
+ static void
++on_touchpad_device_added (ClutterSeat        *seat,
++                          ClutterInputDevice *device,
++                          MetaAnlandInput    *input)
++{
++  (void) seat;
++
++  if (clutter_input_device_get_device_type (device) != CLUTTER_TOUCHPAD_DEVICE ||
++      g_strcmp0 (clutter_input_device_get_device_name (device),
++                 "Virtual device for seat") != 0)
++    return;
++
++  if (!input->touchpad_device)
++    input->touchpad_device = g_object_ref (device);
++}
++
++/* ------------------------------------------------------------------ */
++/* u2604-touchpad-bridge native integration                            */
++/* ------------------------------------------------------------------ */
++
++typedef struct
++{
++  ClutterInputDevice *device;
++  struct u2604_tp_event event;
++  /* Buttons the socket reader believes are held down. Only these are released
++   * on teardown: meta_seat_impl_notify_button_in_impl() would otherwise emit a
++   * release for every evdev code, most of which were never pressed. */
++  gboolean buttons[KEY_CNT];
++  gboolean release_buttons;
++  gboolean cancel_gestures;
++  uint32_t swipe_fingers;
++  uint32_t pinch_fingers;
++  uint32_t hold_fingers;
++} MetaAnlandTouchpadTask;
++
++static void
++free_touchpad_task (gpointer data)
++{
++  MetaAnlandTouchpadTask *task_data = data;
++
++  g_clear_object (&task_data->device);
++  g_free (task_data);
++}
++
++static void
++touchpad_release_buttons_in_impl (MetaSeatImpl                *seat_impl,
++                                  ClutterInputDevice          *device,
++                                  const MetaAnlandTouchpadTask *task_data,
++                                  uint64_t                     time_us)
++{
++  uint32_t code;
++
++  for (code = 0; code < KEY_CNT; code++)
++    {
++      if (!task_data->buttons[code])
++        continue;
++
++      meta_seat_impl_notify_button_in_impl (seat_impl, device, time_us, code,
++                                            CLUTTER_BUTTON_STATE_RELEASED);
++    }
++}
++
++static gboolean
++dispatch_touchpad_event_in_input_thread (GTask *task)
++{
++  MetaAnlandTouchpadTask *task_data = g_task_get_task_data (task);
++  ClutterSeat *seat = CLUTTER_SEAT (g_task_get_source_object (task));
++  MetaSeatImpl *seat_impl = META_SEAT_NATIVE (seat)->impl;
++  ClutterInputDevice *device = task_data->device;
++  const struct u2604_tp_event *ev = &task_data->event;
++  /* The bridge timestamps come from the container clock, which is the same
++   * CLOCK_MONOTONIC Clutter uses, so they can be forwarded as-is. Doing so is
++   * what preserves the true 125 Hz inter-frame delta: when the socket read
++   * coalesces several frames into one main-loop iteration, re-stamping them all
++   * with "now" would collapse dt to ~0 and destroy SwipeTracker's velocity and
++   * momentum estimate (the swipe then stops dead or overshoots). Only fall back
++   * to the local reading when the bridge timestamp is missing or implausibly
++   * far from our clock (stale/future event, or a different boot). */
++  int64_t mono_us = g_get_monotonic_time ();
++  uint64_t event_us = (uint64_t) mono_us;
++
++  if (ev->time_us > 0)
++    {
++      int64_t delta_us = (int64_t) ev->time_us - mono_us;
++      if (delta_us > -2000000 && delta_us < 2000000)
++        event_us = ev->time_us;
++    }
++
++  if (!device)
++    {
++      g_task_return_boolean (task, TRUE);
++      return G_SOURCE_REMOVE;
++    }
++
++  if (task_data->release_buttons)
++    touchpad_release_buttons_in_impl (seat_impl, device, task_data,
++                                      (uint64_t) mono_us);
++
++  if (task_data->cancel_gestures)
++    {
++      if (task_data->swipe_fingers > 0)
++        meta_seat_impl_notify_touchpad_swipe_in_impl (
++          seat_impl, device, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL,
++          (uint64_t) mono_us,
++          task_data->swipe_fingers, 0, 0, 0, 0);
++      if (task_data->pinch_fingers > 0)
++        meta_seat_impl_notify_touchpad_pinch_in_impl (
++          seat_impl, device, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL,
++          (uint64_t) mono_us,
++          task_data->pinch_fingers, 0, 0, 0, 0, 0, 1);
++      if (task_data->hold_fingers > 0)
++        meta_seat_impl_notify_touchpad_hold_in_impl (
++          seat_impl, device, CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL,
++          (uint64_t) mono_us,
++          task_data->hold_fingers);
++    }
++
++  switch (ev->type)
++    {
++    case TP_EV_MOTION:
++      meta_seat_impl_notify_relative_motion_in_impl (seat_impl, device,
++                                                     event_us,
++                                                     (float) ev->dx,
++                                                     (float) ev->dy,
++                                                     (float) ev->dx_unaccel,
++                                                     (float) ev->dy_unaccel,
++                                                     NULL);
++      break;
++
++    case TP_EV_BUTTON:
++      meta_seat_impl_notify_button_in_impl (seat_impl, device, event_us,
++                                            ev->code,
++                                            ev->value ?
++                                            CLUTTER_BUTTON_STATE_PRESSED :
++                                            CLUTTER_BUTTON_STATE_RELEASED);
++      break;
++
++    case TP_EV_SCROLL_FINGER:
++      {
++        ClutterScrollFinishFlags flags = CLUTTER_SCROLL_FINISHED_NONE;
++
++        if (ev->value & U2604_TP_SCROLL_HORIZ_FINISH)
++          flags |= CLUTTER_SCROLL_FINISHED_HORIZONTAL;
++        if (ev->value & U2604_TP_SCROLL_VERT_FINISH)
++          flags |= CLUTTER_SCROLL_FINISHED_VERTICAL;
++
++        meta_seat_impl_notify_scroll_continuous_in_impl (seat_impl, device,
++                                                         event_us,
++                                                         ev->dx, ev->dy,
++                                                         CLUTTER_SCROLL_SOURCE_FINGER,
++                                                         flags);
++      }
++      break;
++
++    case TP_EV_SWIPE:
++      {
++        ClutterTouchpadGesturePhase phase;
++
++        switch (ev->code)
++          {
++          case TP_PHASE_BEGIN:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_BEGIN;
++            break;
++          case TP_PHASE_UPDATE:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_UPDATE;
++            break;
++          case TP_PHASE_END:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_END;
++            break;
++          case TP_PHASE_CANCEL:
++          default:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL;
++            break;
++          }
++
++        meta_seat_impl_notify_touchpad_swipe_in_impl (seat_impl, device, phase,
++                                                      event_us, ev->value,
++                                                      ev->dx, ev->dy,
++                                                      ev->dx_unaccel,
++                                                      ev->dy_unaccel);
++      }
++      break;
++
++    case TP_EV_PINCH:
++      {
++        ClutterTouchpadGesturePhase phase;
++
++        switch (ev->code)
++          {
++          case TP_PHASE_BEGIN:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_BEGIN;
++            break;
++          case TP_PHASE_UPDATE:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_UPDATE;
++            break;
++          case TP_PHASE_END:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_END;
++            break;
++          case TP_PHASE_CANCEL:
++          default:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL;
++            break;
++          }
++
++        meta_seat_impl_notify_touchpad_pinch_in_impl (seat_impl, device, phase,
++                                                      event_us, ev->value,
++                                                      ev->dx, ev->dy,
++                                                      ev->dx_unaccel,
++                                                      ev->dy_unaccel,
++                                                      ev->angle_delta,
++                                                      ev->scale);
++      }
++      break;
++
++    case TP_EV_HOLD:
++      {
++        ClutterTouchpadGesturePhase phase;
++
++        switch (ev->code)
++          {
++          case TP_PHASE_BEGIN:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_BEGIN;
++            break;
++          case TP_PHASE_END:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_END;
++            break;
++          case TP_PHASE_CANCEL:
++          default:
++            phase = CLUTTER_TOUCHPAD_GESTURE_PHASE_CANCEL;
++            break;
++          }
++
++        meta_seat_impl_notify_touchpad_hold_in_impl (seat_impl, device, phase,
++                                                     event_us, ev->value);
++      }
++      break;
++
++    case TP_EV_RELEASE_ALL:
++    default:
++      break;
++    }
++
++  g_task_return_boolean (task, TRUE);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++queue_touchpad_task (MetaAnlandInput            *input,
++                     ClutterInputDevice         *device,
++                     const struct u2604_tp_event *event)
++{
++  MetaAnlandTouchpadTask *task_data;
++  GTask *task;
++
++  task_data = g_new0 (MetaAnlandTouchpadTask, 1);
++  task_data->device = device ? g_object_ref (device) : NULL;
++  if (event)
++    task_data->event = *event;
++
++  task = g_task_new (G_OBJECT (input->seat), NULL, NULL, NULL);
++  g_task_set_task_data (task, task_data, free_touchpad_task);
++  meta_seat_impl_run_input_task (META_SEAT_NATIVE (input->seat)->impl,
++                                 task,
++                                 (GSourceFunc) dispatch_touchpad_event_in_input_thread);
++  g_object_unref (task);
++}
++
++static void
++release_all_touchpad_state (MetaAnlandInput *input,
++                            ClutterInputDevice *device)
++{
++  MetaAnlandTouchpadTask *task_data;
++  GTask *task;
++  gboolean any_button = FALSE;
++  uint32_t code;
++
++  if (!device)
++    return;
++
++  for (code = 0; code < G_N_ELEMENTS (input->tp_pressed_buttons); code++)
++    {
++      if (input->tp_pressed_buttons[code])
++        {
++          any_button = TRUE;
++          break;
++        }
++    }
++
++  if (!any_button &&
++      input->tp_active_swipe_fingers == 0 &&
++      input->tp_active_pinch_fingers == 0 &&
++      input->tp_active_hold_fingers == 0)
++    return;
++
++  task_data = g_new0 (MetaAnlandTouchpadTask, 1);
++  task_data->device = g_object_ref (device);
++  task_data->release_buttons = TRUE;
++  task_data->cancel_gestures = TRUE;
++  memcpy (task_data->buttons, input->tp_pressed_buttons,
++          sizeof (task_data->buttons));
++  task_data->swipe_fingers = input->tp_active_swipe_fingers;
++  task_data->pinch_fingers = input->tp_active_pinch_fingers;
++  task_data->hold_fingers = input->tp_active_hold_fingers;
++  task_data->event.type = TP_EV_RELEASE_ALL;
++
++  task = g_task_new (G_OBJECT (input->seat), NULL, NULL, NULL);
++  g_task_set_task_data (task, task_data, free_touchpad_task);
++  meta_seat_impl_run_input_task (META_SEAT_NATIVE (input->seat)->impl,
++                                 task,
++                                 (GSourceFunc) dispatch_touchpad_event_in_input_thread);
++  g_object_unref (task);
++
++  for (code = 0; code < G_N_ELEMENTS (input->tp_pressed_buttons); code++)
++    input->tp_pressed_buttons[code] = FALSE;
++
++  input->tp_active_swipe_fingers = 0;
++  input->tp_active_pinch_fingers = 0;
++  input->tp_active_hold_fingers = 0;
++}
++
++static void
++touchpad_bridge_handle_event (MetaAnlandInput            *input,
++                              const struct u2604_tp_event *ev)
++{
++  ClutterInputDevice *device;
++
++  if (ev->magic != U2604_TP_MAGIC)
++    {
++      g_warning ("Anland touchpad bridge dropped an event with bad magic 0x%08x",
++                 ev->magic);
++      return;
++    }
++
++  device = get_touchpad_device (input);
++  if (!device)
++    {
++      g_warning ("Anland touchpad bridge has no seat device to report to");
++      return;
++    }
++
++  switch (ev->type)
++    {
++    case TP_EV_BUTTON:
++      if (ev->code < G_N_ELEMENTS (input->tp_pressed_buttons))
++        input->tp_pressed_buttons[ev->code] = ev->value != 0;
++      break;
++    case TP_EV_SWIPE:
++      if (ev->code == TP_PHASE_BEGIN || ev->code == TP_PHASE_UPDATE)
++        input->tp_active_swipe_fingers = ev->value;
++      else
++        input->tp_active_swipe_fingers = 0;
++      break;
++    case TP_EV_PINCH:
++      if (ev->code == TP_PHASE_BEGIN || ev->code == TP_PHASE_UPDATE)
++        input->tp_active_pinch_fingers = ev->value;
++      else
++        input->tp_active_pinch_fingers = 0;
++      break;
++    case TP_EV_HOLD:
++      if (ev->code == TP_PHASE_BEGIN)
++        input->tp_active_hold_fingers = ev->value;
++      else
++        input->tp_active_hold_fingers = 0;
++      break;
++    case TP_EV_RELEASE_ALL:
++      /* Release whatever is still held/cancelled from the bookkeeping above and
++       * let release_all_touchpad_state() clear it: queueing a bare task with a
++       * NULL event used to dispatch TP_EV_RELEASE_ALL with no buttons or
++       * fingers recorded, so nothing was actually released and the local state
++       * was cleared by hand instead (silently losing a stuck button or an
++       * in-flight gesture). */
++      release_all_touchpad_state (input, device);
++      return;
++    default:
++      break;
++    }
++
++  queue_touchpad_task (input, device, ev);
++}
++
++static void touchpad_bridge_schedule_reconnect (MetaAnlandInput *input);
++
++static void
++touchpad_bridge_teardown (MetaAnlandInput *input,
++                          gboolean         log_disconnect)
++{
++  if (input->tp_source)
++    {
++      g_source_destroy (input->tp_source);
++      g_clear_pointer (&input->tp_source, g_source_unref);
++    }
++
++  if (input->tp_fd >= 0)
++    {
++      close (input->tp_fd);
++      input->tp_fd = -1;
++    }
++
++  input->tp_rx_len = 0;
++
++  release_all_touchpad_state (input, get_touchpad_device (input));
++
++  if (log_disconnect)
++    g_message ("Anland touchpad bridge disconnected; will retry");
++}
++
++static gboolean
++on_touchpad_bridge_readable (gint         fd,
++                             GIOCondition condition,
++                             gpointer     user_data)
++{
++  MetaAnlandInput *input = user_data;
++  gboolean hangup = (condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) != 0;
++
++  while (!hangup)
++    {
++      ssize_t n;
++
++      if (input->tp_rx_len == sizeof (input->tp_rx_buf))
++        {
++          g_warning ("Anland touchpad bridge receive buffer overflow; dropping");
++          input->tp_rx_len = 0;
++        }
++
++      n = read (fd,
++                input->tp_rx_buf + input->tp_rx_len,
++                sizeof (input->tp_rx_buf) - input->tp_rx_len);
++      if (n > 0)
++        {
++          size_t offset = 0;
++
++          input->tp_rx_len += (size_t) n;
++
++          /* Fixed-size records, no framing header: only dispatch whole
++           * records and keep the remainder for the next readable callback so
++           * that partial or coalesced stream reads never misalign framing. */
++          while (input->tp_rx_len - offset >= sizeof (struct u2604_tp_event))
++            {
++              struct u2604_tp_event ev;
++
++              memcpy (&ev, input->tp_rx_buf + offset,
++                      sizeof (struct u2604_tp_event));
++              offset += sizeof (struct u2604_tp_event);
++              touchpad_bridge_handle_event (input, &ev);
++            }
++
++          if (offset > 0)
++            {
++              memmove (input->tp_rx_buf, input->tp_rx_buf + offset,
++                       input->tp_rx_len - offset);
++              input->tp_rx_len -= offset;
++            }
++
++          continue;
++        }
++
++      if (n == 0)
++        {
++          hangup = TRUE;
++          break;
++        }
++
++      if (errno == EINTR)
++        continue;
++
++      /* Non-blocking socket: EAGAIN means the kernel buffer is drained. */
++      if (errno != EAGAIN && errno != EWOULDBLOCK)
++        hangup = TRUE;
++
++      break;
++    }
++
++  if (hangup)
++    {
++      touchpad_bridge_teardown (input, TRUE);
++      touchpad_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  return G_SOURCE_CONTINUE;
++}
++
++static gboolean
++touchpad_bridge_connect (MetaAnlandInput *input)
++{
++  const char *sock_path = U2604_TP_MUTTER_SOCK;
++  struct sockaddr_un addr;
++  int fd;
++
++  input->tp_reconnect_id = 0;
++
++  fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (fd < 0)
++    {
++      g_warning ("Anland touchpad bridge could not create a socket: %s",
++                 g_strerror (errno));
++      touchpad_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  memset (&addr, 0, sizeof (addr));
++  addr.sun_family = AF_UNIX;
++  g_strlcpy (addr.sun_path, sock_path, sizeof (addr.sun_path));
++
++  if (connect (fd, (struct sockaddr *) &addr, sizeof (addr)) < 0)
++    {
++      close (fd);
++      touchpad_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  if (!g_unix_set_fd_nonblocking (fd, TRUE, NULL))
++    g_warning ("Anland touchpad bridge could not make the socket non-blocking");
++
++  input->tp_fd = fd;
++  input->tp_rx_len = 0;
++
++  input->tp_source = g_unix_fd_source_new (fd,
++                                           G_IO_IN | G_IO_HUP |
++                                           G_IO_ERR | G_IO_NVAL);
++  g_source_set_callback (input->tp_source,
++                         G_SOURCE_FUNC (on_touchpad_bridge_readable),
++                         input, NULL);
++  g_source_attach (input->tp_source, NULL);
++
++  g_message ("Anland touchpad bridge connected: %s", sock_path);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++touchpad_bridge_schedule_reconnect (MetaAnlandInput *input)
++{
++  if (input->tp_reconnect_id)
++    return;
++
++  input->tp_reconnect_id =
++    g_timeout_add_seconds (ANLAND_TP_RECONNECT_SECONDS,
++                           (GSourceFunc) touchpad_bridge_connect,
++                           input);
++}
++
++static void
++touchpad_bridge_start (MetaAnlandInput *input)
++{
++  if (anland_env_flag_enabled ("ANLAND_DISABLE_TOUCHPAD_BRIDGE"))
++    {
++      g_message ("Anland touchpad bridge disabled via ANLAND_DISABLE_TOUCHPAD_BRIDGE");
++      return;
++    }
++
++  touchpad_bridge_connect (input);
++}
++
++static void
++touchpad_bridge_stop (MetaAnlandInput *input)
++{
++  if (input->tp_reconnect_id)
++    {
++      g_source_remove (input->tp_reconnect_id);
++      input->tp_reconnect_id = 0;
++    }
++
++  touchpad_bridge_teardown (input, FALSE);
++}
++
++static void
+ clear_touch_slot (MetaAnlandInput *input,
+                   int              slot)
+ {
+@@ -892,6 +1520,9 @@
+   input = g_new0 (MetaAnlandInput, 1);
+   input->backend = backend;
+   input->seat = seat;
++  /* Set before any early-out path can reach meta_anland_input_free(), which
++   * would otherwise close file descriptor 0. */
++  input->tp_fd = -1;
+   input->touch_slots = g_hash_table_new (g_direct_hash, g_direct_equal);
+   input->touch_batch = g_array_new (FALSE, FALSE, sizeof (MetaVirtualTouchEvent));
+   input->tablet_tools = g_hash_table_new (g_direct_hash, g_direct_equal);
+@@ -923,7 +1554,12 @@
+    * its regular Wayland tablet protocol path. */
+   input->tablet = clutter_seat_create_virtual_device (seat,
+                                                        CLUTTER_TABLET_DEVICE);
+-  if (!input->pointer || !input->keyboard || !input->touchscreen || !input->tablet)
++  /* The u2604-touchpad-bridge feeds real touchpad gestures, so Mutter needs a
++   * seat device that advertises CLUTTER_INPUT_CAPABILITY_TOUCHPAD. */
++  input->touchpad = clutter_seat_create_virtual_device (seat,
++                                                         CLUTTER_TOUCHPAD_DEVICE);
++  if (!input->pointer || !input->keyboard || !input->touchscreen ||
++      !input->tablet || !input->touchpad)
+     {
+       g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "Failed to create Anland virtual input devices");
+@@ -933,10 +1569,17 @@
+   input->tablet_device_added_id =
+     g_signal_connect (seat, "device-added",
+                       G_CALLBACK (on_tablet_device_added), input);
++  input->touchpad_device_added_id =
++    g_signal_connect (seat, "device-added",
++                      G_CALLBACK (on_touchpad_device_added), input);
+   get_tablet_device (input);
++  get_touchpad_device (input);
+ 
+   input->refresh_func = refresh_func;
+   input->refresh_user_data = user_data;
++
++  touchpad_bridge_start (input);
++
+   return input;
+ }
+ 
+@@ -954,11 +1597,16 @@
+   meta_anland_input_reset (input);
+   if (input->tablet_device_added_id)
+     g_signal_handler_disconnect (input->seat, input->tablet_device_added_id);
++  if (input->touchpad_device_added_id)
++    g_signal_handler_disconnect (input->seat, input->touchpad_device_added_id);
++  touchpad_bridge_stop (input);
+   g_clear_object (&input->pointer);
+   g_clear_object (&input->keyboard);
+   g_clear_object (&input->touchscreen);
+   g_clear_object (&input->tablet_device);
+   g_clear_object (&input->tablet);
++  g_clear_object (&input->touchpad_device);
++  g_clear_object (&input->touchpad);
+   g_clear_pointer (&input->touch_slots, g_hash_table_unref);
+   g_clear_pointer (&input->touch_batch, g_array_unref);
+   g_clear_pointer (&input->tablet_tools, g_hash_table_unref);
+@@ -1414,6 +2062,10 @@
+   cancel_touches (input);
+   g_array_set_size (input->touch_batch, 0);
+ 
++  /* A session reset must never leave a bridged touchpad button stuck down or
++   * a gesture half-open: the shell would keep the grab forever. */
++  release_all_touchpad_state (input, get_touchpad_device (input));
++
+   if (get_tablet_device (input))
+     flush_tablet_frames (input);
+   else
+--- /dev/null
++++ b/src/backends/anland/u2604_tp_proto.h
+@@ -0,0 +1,100 @@
++/*
++ * u2604_tp_proto.h - shared protocol definitions for the u2604 magnetic-keyboard
++ * touchpad bridge (Android host daemon <-> ubuntu2604 container service <-> mutter).
++ *
++ * Stage 1 of the u2604 touchpad grab work.
++ *
++ * Two wire formats live here:
++ *
++ *  1. Host <-> container control channel, AF_UNIX SOCK_SEQPACKET on
++ *     /data/local/tmp/mb-sock-ubuntu2604/touchpad.sock
++ *        (bind-mounted into the container as /opt/mb-sock/touchpad.sock)
++ *     One fixed-size `struct u2604_grab_msg` per datagram. GRAB additionally
++ *     carries exactly one file descriptor (the open, EVIOCGRAB'd evdev fd)
++ *     via SCM_RIGHTS.
++ *
++ *  2. Container -> mutter event channel, AF_UNIX SOCK_STREAM on
++ *     /run/u2604-touchpad-mutter.sock
++ *     Fixed-size `struct u2604_tp_event` records, no framing header.
++ */
++
++#ifndef U2604_TP_PROTO_H
++#define U2604_TP_PROTO_H
++
++#include <stdint.h>
++
++/* ------------------------------------------------------------------ */
++/* Paths                                                               */
++/* ------------------------------------------------------------------ */
++
++/* Container-side paths. */
++#define U2604_TP_MUTTER_SOCK  "/run/u2604-touchpad-mutter.sock"
++#define U2604_TP_HOST_SOCK    "/opt/mb-sock/touchpad.sock"
++#define U2604_TP_CTL_SOCK     "/opt/mb-sock/touchpad-ctl.sock"
++
++/* Host-side equivalents (same directory, bind-mounted). */
++#define U2604_TP_HOST_SOCK_HOST "/data/local/tmp/mb-sock-ubuntu2604/touchpad.sock"
++#define U2604_TP_CTL_SOCK_HOST  "/data/local/tmp/mb-sock-ubuntu2604/touchpad-ctl.sock"
++#define U2604_TP_SOCK_DIR_HOST  "/data/local/tmp/mb-sock-ubuntu2604"
++
++/* Device we are allowed to grab. Never a touchscreen. */
++#define U2604_TP_DEV_NAME     "Xiaomi Touch"
++
++/* ------------------------------------------------------------------ */
++/* 1. Host <-> container control messages                              */
++/* ------------------------------------------------------------------ */
++
++#define U2604_GRAB_MSG_GRAB   1u  /* + 1 fd via SCM_RIGHTS */
++#define U2604_GRAB_MSG_UNGRAB 2u  /* no fd */
++
++struct u2604_grab_msg {
++	uint32_t type;              /* U2604_GRAB_MSG_* */
++	uint32_t major;             /* st_rdev major of the evdev node */
++	uint32_t minor;             /* st_rdev minor of the evdev node */
++	char     dev_path[64];      /* e.g. "/dev/input/event10" (host view) */
++	char     dev_name[64];      /* e.g. "Xiaomi Touch" */
++};
++
++/* ------------------------------------------------------------------ */
++/* 2. Container -> mutter events                                       */
++/* ------------------------------------------------------------------ */
++
++#define U2604_TP_MAGIC 0x55545031u /* "UTP1" */
++
++enum u2604_tp_ev_type {
++	TP_EV_MOTION        = 1, /* dx, dy, dx_unaccel, dy_unaccel */
++	TP_EV_BUTTON        = 2, /* code (linux BTN_*), value (1=down, 0=up) */
++	TP_EV_SCROLL_FINGER = 3, /* dx, dy, flags (bit0=horiz_finish, bit1=vert_finish) */
++	TP_EV_SWIPE         = 4, /* phase (0=BEGIN,1=UPDATE,2=END,3=CANCEL), fingers, dx, dy, dx_unaccel, dy_unaccel */
++	TP_EV_PINCH         = 5, /* phase, fingers, dx, dy, dx_unaccel, dy_unaccel, scale, angle_delta */
++	TP_EV_HOLD          = 6, /* phase (0=BEGIN,2=END,3=CANCEL), fingers */
++	TP_EV_RELEASE_ALL   = 7, /* release any active buttons / cancel in-flight gestures */
++};
++
++/* TP_EV_SWIPE / TP_EV_PINCH / TP_EV_HOLD phase values carried in ->code. */
++enum u2604_tp_phase {
++	TP_PHASE_BEGIN  = 0,
++	TP_PHASE_UPDATE = 1,
++	TP_PHASE_END    = 2,
++	TP_PHASE_CANCEL = 3,
++};
++
++/* TP_EV_SCROLL_FINGER flags carried in ->value. */
++#define U2604_TP_SCROLL_HORIZ_FINISH 0x1u
++#define U2604_TP_SCROLL_VERT_FINISH  0x2u
++
++struct u2604_tp_event {
++	uint32_t magic;       /* U2604_TP_MAGIC */
++	uint32_t type;        /* enum u2604_tp_ev_type */
++	uint64_t time_us;     /* libinput event timestamp, microseconds */
++	uint32_t code;        /* button code or gesture phase */
++	uint32_t value;       /* button state (0/1) or finger_count or scroll finish bitmask */
++	double   dx;
++	double   dy;
++	double   dx_unaccel;
++	double   dy_unaccel;
++	double   scale;
++	double   angle_delta;
++};
++
++#endif /* U2604_TP_PROTO_H */

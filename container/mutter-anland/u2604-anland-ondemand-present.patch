@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Upstream: GNOME/mutter — see LICENSES.md
 #
---- /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/meta-stage-impl.c.pre-ondemand	2026-12-03 12:40:39.436894433 +0800
-+++ /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/meta-stage-impl.c	2026-12-05 13:05:32.862419834 +0800
+--- a/src/backends/meta-stage-impl.c
++++ b/src/backends/meta-stage-impl.c
 @@ -531,6 +531,9 @@
    /* NB: a NULL redraw clip == full stage redraw */
    if (!redraw_clip)
@@ -13,8 +13,8 @@
    else
      is_full_redraw = FALSE;
  
---- /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-backend-anland.c.pre-ondemand	2026-12-03 02:06:50.000000000 +0800
-+++ /home/ubuntu/mutter-anland-build/build-mutter/mutter/src/backends/anland/meta-backend-anland.c	2026-12-05 13:05:32.863088480 +0800
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
 @@ -116,6 +116,13 @@
    gboolean frame_clock_inhibited;
    gboolean frame_pending;
