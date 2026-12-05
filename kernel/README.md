@@ -11,7 +11,7 @@
 |---|---|---|
 | 基线分支 | `android17-6.18-2026-06`（`repo init -b common-android17-6.18-2026-06`） | **不要**用 `android17-6.18` 主干，已漂到 6.18.33+，CRC 与厂商 `__versions` 对不上 |
 | 上游 CI | `shu0011/dijun-kernel-ci` @ `298abc34` | 本仓库的补丁以其为基线 |
-| 本仓库提交 | `b348ee1`（分支 `droidspaces-6.18`） | 见 `patches/dijun-kernel-ci-noksu-ds.patch` |
+| 本仓库说明 | — | 见 `dijun-ci-config.md`（不分发第三方 diff） |
 | UTS release | `6.18.21-android17-5-g284297031c53-abogki553682993-4k` | 必须与厂商逐字一致 |
 | 页大小 | 4K | `CONFIG_ARM64_4K_PAGES=y` |
 | VA bits | **39** | `CONFIG_ARM64_VA_BITS=39`；改 48 会 bootloop（已两次实测） |
@@ -42,7 +42,7 @@ Hunk #2 succeeded at 1219 (offset 16 lines).
 > `struct user_struct` 已无 `mq_bytes` 字段（配额改走 `inc_rlimit_ucounts(...,
 > UCOUNT_RLIMIT_MSGQUEUE, ...)`），该补丁在 6.18 上两个 hunk 全部 FAILED，且不需要。
 
-### 2.2 `patches/dijun-kernel-ci-noksu-ds.patch`
+### 2.2 CI 侧改造（见 `dijun-ci-config.md`）
 
 `git -C dijun-kernel-ci diff 298abc34 b348ee1` 的完整导出，共 7 个文件、+510/−128 行：
 
@@ -60,7 +60,7 @@ Hunk #2 succeeded at 1219 (offset 16 lines).
 
 ```bash
 git checkout 298abc34
-git apply /path/to/repo/kernel/patches/dijun-kernel-ci-noksu-ds.patch
+git apply /path/to/repo/kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
 ```
 
 ## 3. 四个决定成败的构建开关

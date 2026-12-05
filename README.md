@@ -151,7 +151,7 @@ flowchart TD
 │   ├── README.md                          # build switches, verifier, repack, flash/rollback
 │   ├── patches/
 │   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
-│   │   └── dijun-kernel-ci-noksu-ds.patch
+│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
 │   ├── verify-kernel-artifact.py          # offline CRC + BTF + config gate
 │   └── repack-boot.sh                     # magiskboot repack with rm -f kernel_dtb + SHA256 round-trip
 ├── host/
@@ -211,7 +211,7 @@ Kernel `Image` SHA256 (also embedded in `ci-out` summary):
 ```
 
 The three `.deb`s are built by [`container/niri-anland/build-niri-ubuntu2604.sh`](container/niri-anland/build-niri-ubuntu2604.sh);
-the kernel is built by applying [`kernel/patches/dijun-kernel-ci-noksu-ds.patch`](kernel/patches/dijun-kernel-ci-noksu-ds.patch)
+the kernel is built by applying the kABI patch and the CI changes described in [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md)
 to `shu0011/dijun-kernel-ci` @ `298abc34` and running its CI.
 
 ---
@@ -238,7 +238,8 @@ adb pull /sdcard/boot_b.stock.img
 # a) apply the CI patch on top of upstream
 git clone https://github.com/shu0011/dijun-kernel-ci && cd dijun-kernel-ci
 git checkout 298abc34
-git apply /path/to/repo/kernel/patches/dijun-kernel-ci-noksu-ds.patch
+git apply /path/to/repo/kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+# 然后按 kernel/dijun-ci-config.md 调整你的 CI fork
 
 # b) run the noksu-ds workflow, collect ci-out/noksu-ds/out/
 
