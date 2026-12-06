@@ -143,5 +143,6 @@ SELinux context, then re-run:
 
     /data/local/Droidspaces/bin/droidspaces check
 
-Expect 10/10 [MUST HAVE] and 13/13 [OPTIONAL] on the noksu-ds kernel.
+Expect 10/10 [MUST HAVE], 9/10 [RECOMMENDED] (devtmpfs missing) and
+9/9 [OPTIONAL] on the noksu-ds kernel.
 EOF

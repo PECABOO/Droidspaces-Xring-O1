@@ -50,7 +50,7 @@ This project only replaces the kernel inside the `boot` partition.
 
 | Component | Result | Evidence |
 |---|---|---|
-| **GKI 6.18.21 `noksu-ds` kernel** | ✅ **PASS** | **2,786/2,786** stock `vmlinux` CRCs **exact match** (**0 drift**, `MISMATCHED = 0`) · **0** C-symbol CRC changes · `task_struct`=**4736**, `module`=**1664**, `VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 13/13 `[OPTIONAL]`** (incl. `USER_NS`) · **286** stock modules load cleanly · existing KernelSU LKM works out of the box |
+| **GKI 6.18.21 `noksu-ds` kernel** | ✅ **PASS** | **2,786/2,786** stock `vmlinux` CRCs **exact match** (**0 drift**, `MISMATCHED = 0`) · **0** C-symbol CRC changes · `task_struct`=**4736**, `module`=**1664**, `VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** stock modules load cleanly · existing KernelSU LKM works out of the box |
 | **Droidspaces v7.2.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** |
 | **Ubuntu 26.04 ARM64 container** | ✅ **PASS** | 32 GB **sparse** ext4 image, `systemd` as PID 1, `system-is-running=degraded`→`running` |
 | **O3 Mali GPU stack** | ✅ **PASS** | `xring-o3-mali-stack-2026.11.12-v1` + rebuilt Ubuntu 26.04 `libgbm.so.1` shim + root-cgroup auto-restarting `vkbridge-server` KSU module → **Vulkan 1.3.278** (`Mali-G925-Immortalis`, r49p1) + **Zink OpenGL 4.6 Core / GLES 3.2** |
@@ -127,9 +127,13 @@ flowchart TD
 2. **`init_boot`** keeps the stock KernelSU LKM. `ksuinit` binds symbols by kallsyms
    address (`SHN_ABS`), which bypasses `check_version()` entirely — so CRCs are irrelevant
    to it.
-3. **The KSU module** `u2604_mali_host` starts `supervisor.sh` at `late_start`. The
-   supervisor moves itself and its child into the **root cgroup** and never exits, which
-   defeats both `PR_SET_PDEATHSIG` and Android's per-session cgroup reaping.
+3. **The KSU module** `u2604_mali_host` (v1.1.0) starts the **5 host daemons** at
+   `late_start`, each under its own pidfile-guarded supervisor. Every supervisor moves
+   itself and its child into the **root cgroup** and never exits, which defeats both
+   `PR_SET_PDEATHSIG` and Android's per-session cgroup reaping.
+   `anland-sock-watch.sh` additionally re-points the Anland display-socket aliases after
+   every container restart, and `refresh-display.sh` re-attaches the presenter when
+   HyperOS has force-stopped it.
 4. **`vkbridge-server`** exposes Mali's Vulkan through a unix socket (`mali.sock`) on a
    bind mount that the container sees as `/opt/mb-sock/mali.sock`.
 5. **Inside the container**, `libvulkan_droidbridge.so` is selected by an **absolute-path
@@ -158,16 +162,24 @@ flowchart TD
 │   ├── README.md
 │   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + daemon verify
 │   ├── create-ubuntu2604.sh               # 32 GB sparse ext4 Ubuntu 26.04 ARM64
-│   └── ksu-module/u2604_mali_host/
+│   ├── gpufreq-boost/                     # XRING O1 GPU freq lazy-boost (source + in-container CLI)
+│   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.1.0 (source only, no ELF)
+│       ├── README.md                      # daemons, refresh-display.sh logic, build-from-source
 │       ├── module.prop
+│       ├── customize.sh
 │       ├── service.sh
-│       ├── supervisor.sh
-│       └── install-host-mali.sh
+│       ├── sepolicy.rule
+│       ├── install-host-mali.sh
+│       └── persist/                       # 6 supervisors + 2 daemon C sources
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 stack + libgbm shim + ICD + card0 + verify
 │   ├── u2604-container-localization.sh     # nosnap pin + PackageKit polkit + zh_CN/Asia-Shanghai
 │   ├── u2604-apps-arm64.sh                 # the 10 ARM64 non-Snap applications
+│   ├── gnome-extensions/                   # custom GNOME Shell 50 extensions (source only)
+│   │   └── android-brightness@u2604/      # full-width QS brightness slider, colSpan=2 below Volume
+│   │       ├── extension.js
+│   │       └── metadata.json
 │   ├── libgbm-shim/shim.c                 # 38-symbol forwarding shim
 │   ├── mutter-anland/                      # 4 clean source patches + rebuild scripts (no binaries)
 │   │   ├── README.md                       # patch order, the mandatory --prefix=/usr note
@@ -219,6 +231,13 @@ release:
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | matching Xwayland server |
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs, Droidspaces App "Import rootfs" format (~1.6 GB) |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (~2.0 GB) |
+
+The container rootfs and the one-click module are documented in
+[`docs/README-IMPORT.md`](docs/README-IMPORT.md) (bilingual import guide, with the
+de-identification list and licence attribution).
 
 Kernel `Image` SHA256 (also embedded in `ci-out` summary):
 
@@ -295,7 +314,7 @@ adb shell su -c 'sh /data/local/tmp/install-droidspaces.sh \
 
 # reboot so the boot module starts droidspacesd in the right SELinux context
 adb reboot
-adb shell su -c '/data/local/Droidspaces/bin/droidspaces check'   # expect 10/10 + 13/13
+adb shell su -c '/data/local/Droidspaces/bin/droidspaces check'   # expect 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL
 ```
 
 ### 3. Create the Ubuntu 26.04 container → [`host/README.md`](host/README.md)
@@ -468,7 +487,7 @@ Vulkan clients get `ECONNRESET` or hang.
    `/sys/fs/cgroup/cgroup.procs`, so per-session reaping cannot reach them.
 
 Plus `oom_score_adj=0` so LMKD does not pick the GPU bridge during memory pressure.
-See [`host/ksu-module/u2604_mali_host/supervisor.sh`](host/ksu-module/u2604_mali_host/supervisor.sh).
+See [`host/ksu-module/u2604_mali_host/persist/supervisor.sh`](host/ksu-module/u2604_mali_host/persist/supervisor.sh).
 
 ### 4. Relative-path Vulkan ICD silently fails
 

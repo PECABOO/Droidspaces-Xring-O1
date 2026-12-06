@@ -1,30 +1,54 @@
 #!/system/bin/sh
-# service.sh — KernelSU late_start service stage.
+# service.sh — KernelSU late_start service stage (runs once /data is mounted and the
+# framework is up, i.e. when /dev/mali0 and the input devices already exist).
 #
-# Started by KernelSU once /data is mounted and the framework is up, which is
-# exactly when /dev/mali0 exists. The supervisor must outlive this script, so it
-# is launched via setsid with all fds detached.
-#
-# Why a supervisor at all: vkbridge-server calls PR_SET_PDEATHSIG, so it dies the
-# instant its parent exits. Under `adb shell` that parent is the adbd session,
-# and adbd's cgroup gets reaped on disconnect. A long-lived supervisor that
-# re-execs the server (and lives in the root cgroup) survives that.
+# Starts each host daemon under its own pidfile-guarded supervisor. Every check
+# also verifies /proc/<pid>/cmdline still names the script, so a reboot-recycled
+# PID can never make a daemon look "already running" and skip its start.
+# Never uses pkill/killall: the supervisors only ever signal the exact PID they started.
 
-MODDIR=${0%/*}
 PERSIST=/data/adb/u2604-mali-host
+SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 
-[ -x "$PERSIST/supervisor.sh" ] || exit 0
+# Payload lives in $PERSIST, not in the module dir, so a module update never
+# deletes a running script. If customize.sh has not run (manual install), seed it.
+if [ ! -x "$PERSIST/anland-sock-watch.sh" ] && [ -d "${0%/*}/persist" ]; then
+    mkdir -p "$PERSIST" "$SOCK_DIR"; chmod 0777 "$SOCK_DIR" 2>/dev/null
+    cp -f "${0%/*}"/persist/* "$PERSIST"/ 2>/dev/null; chmod 755 "$PERSIST"/* 2>/dev/null
+fi
+mkdir -p "$SOCK_DIR" 2>/dev/null; chmod 0777 "$SOCK_DIR" 2>/dev/null
 
-# Wait for the Mali device node; the vendor driver probes asynchronously and can
-# take several seconds on a cold boot.
-i=0
-while [ "$i" -lt 30 ]; do
-    [ -c /dev/mali0 ] && break
-    i=$((i + 1))
-    sleep 1
-done
+start_guarded() {
+    # start_guarded <script> <pidfile>
+    _pid=$(cat "$PERSIST/$2" 2>/dev/null)
+    if [ -z "$_pid" ] || ! grep -q "$1" "/proc/$_pid/cmdline" 2>/dev/null; then
+        setsid "$PERSIST/$1" </dev/null >/dev/null 2>&1 &
+    fi
+}
 
-[ -c /dev/mali0 ] || exit 0
+# Anland display-socket alias watcher — first, and unconditionally: after a cold
+# boot /data/local/tmp/display_daemon.sock is gone and the ubuntu2604 alias points
+# at the pre-reboot anland-<hash>.sock, so com.anland.consumer cannot connect and
+# gnome-shell burns a ~95 s Type=notify timeout per round. The watcher re-points
+# both aliases within ~2 s of the new broker socket and keeps doing it after
+# every container restart.
+[ -x "$PERSIST/anland-sock-watch.sh" ] && start_guarded anland-sock-watch.sh anland-sock-watch.pid
 
-# Detach completely: new session, no controlling tty, no inherited fds.
-setsid "$PERSIST/supervisor.sh" </dev/null >/dev/null 2>&1 &
+# Android global brightness bridge
+[ -x "$PERSIST/brightness-supervisor.sh" ] && start_guarded brightness-supervisor.sh brightness-sup.pid
+
+# Magnetic keyboard touchpad grab daemon (never grabs on its own; the container bridge must also be connected)
+[ -x "$PERSIST/touchpad-grab-supervisor.sh" ] && start_guarded touchpad-grab-supervisor.sh touchpad-sup.pid
+
+# XRING O1 GPU-frequency lazy-boost daemon
+[ -x "$PERSIST/gpufreq-boost-supervisor.sh" ] && start_guarded gpufreq-boost-supervisor.sh gpufreq-boost-sup.pid
+
+# Mali / Vulkan bridge (hot-standby GPU stack). Optional: the third-party binary is
+# not bundled; only start when the user has placed it in $PERSIST.
+if [ -x "$PERSIST/supervisor.sh" ] && [ -x "$PERSIST/u2604-mali-bridge" ]; then
+    _msup=$(cat "$PERSIST/sup.pid" 2>/dev/null)
+    if [ -z "$_msup" ] || ! grep -q "u2604-mali-host/supervisor.sh" "/proc/$_msup/cmdline" 2>/dev/null; then
+        for _i in $(seq 1 30); do [ -c /dev/mali0 ] && break; sleep 1; done
+        setsid "$PERSIST/supervisor.sh" </dev/null >/dev/null 2>&1 &
+    fi
+fi

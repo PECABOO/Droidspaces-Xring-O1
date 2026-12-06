@@ -1,10 +1,18 @@
 #!/system/bin/sh
 # install-host-mali.sh — install the MaliBridge host side on the device:
-#   * vkbridge-server binary  -> /data/adb/u2604-mali-host/  (persistent, survives reboot)
-#   * supervisor.sh           -> /data/adb/u2604-mali-host/
-#   * KSU boot module         -> /data/adb/modules/u2604_mali_host/  (userspace only)
+#   * third-party bridge binary -> /data/adb/u2604-mali-host/u2604-mali-bridge
+#                                 (persistent, survives reboot)
+#   * supervisor.sh             -> /data/adb/u2604-mali-host/
+#   * KSU boot module           -> /data/adb/modules/u2604_mali_host/  (userspace only)
 #
 # Runs ON DEVICE as root.
+#
+# NOTE (v1.1.0): the bridge binary is installed under the name
+#   `u2604-mali-bridge`, which is what persist/supervisor.sh launches. The
+#   upstream tarball ships it as `vkbridge-server`; this script renames it on
+#   install so that unrelated tooling matching on the *vkbridge-server* name can
+#   no longer find it. The binary itself is third-party (licence undeclared) and
+#   is therefore NOT bundled with the one-click module zip.
 #
 # WHY /data/adb AND NOT /data/local/tmp
 #   /data/local/tmp is wiped by some HyperOS "storage cleanup" paths and is not
@@ -56,7 +64,7 @@ done
 say "preflight"
 [ "$(id -u)" = "0" ] || die "must run as root"
 [ -f "$STAGE/vkbridge-server" ] || die "missing $STAGE/vkbridge-server"
-[ -f "$HERE/supervisor.sh" ] || die "missing $HERE/supervisor.sh (run from the module dir)"
+[ -f "$HERE/persist/supervisor.sh" ] || die "missing $HERE/persist/supervisor.sh (run from the module dir)"
 [ -f "$HERE/module.prop" ] || die "missing $HERE/module.prop"
 [ -f "$HERE/service.sh" ] || die "missing $HERE/service.sh"
 
@@ -65,10 +73,10 @@ say "installing persistent host payload into $PERSIST"
 mkdir -p "$PERSIST" "$SOCK_DIR"
 chmod 0777 "$SOCK_DIR"
 
-cp -f "$STAGE/vkbridge-server" "$PERSIST/vkbridge-server"
-chmod 755 "$PERSIST/vkbridge-server"
+cp -f "$STAGE/vkbridge-server" "$PERSIST/u2604-mali-bridge"
+chmod 755 "$PERSIST/u2604-mali-bridge"
 
-cp -f "$HERE/supervisor.sh" "$PERSIST/supervisor.sh"
+cp -f "$HERE/persist/supervisor.sh" "$PERSIST/supervisor.sh"
 chmod 755 "$PERSIST/supervisor.sh"
 
 # ------------------------------------------------------- 2. KernelSU module
@@ -124,7 +132,7 @@ say "installed files"
 ls -la "$PERSIST" "$MOD" 2>&1 || true
 
 say "running processes"
-ps -A 2>/dev/null | grep '[v]kbridge-server' || say "   (none yet)"
+ps -A 2>/dev/null | grep '[u]2604-mali-bridge' || say "   (none yet)"
 
 say "HOST_MALI_INSTALL_OK"
 cat <<'EOF'
@@ -133,6 +141,6 @@ Reboot once to confirm the KSU module brings the supervisor up on its own:
 
     adb reboot
     adb shell su -c 'ls -la /data/local/tmp/mb-sock-ubuntu2604/mali.sock'
-    adb shell su -c 'ps -A | grep vkbridge-server'
+    adb shell su -c 'ps -A | grep u2604-mali-bridge'
 
 EOF

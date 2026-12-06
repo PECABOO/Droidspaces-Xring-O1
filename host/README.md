@@ -7,12 +7,32 @@
 host/
 ├── install-droidspaces.sh                  # Droidspaces v7.2.0 + Anland v5.24 + 守护验证
 ├── create-ubuntu2604.sh                    # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64 容器
-└── ksu-module/u2604_mali_host/
-    ├── module.prop                         # KernelSU 模块元数据
-    ├── service.sh                          # late_start：等 /dev/mali0，setsid 拉起 supervisor
-    ├── supervisor.sh                       # 永退不出的父进程 + 崩溃自愈 + 根 cgroup 迁移
-    └── install-host-mali.sh                # 把 vkbridge-server + 模块装到 /data/adb
+├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（源码 + 容器内 CLI）
+└── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.1.0（见其 README.md）
+    ├── module.prop                         # KernelSU 模块元数据（id / version / versionCode）
+    ├── customize.sh                        # 安装钩子：persist/ → /data/adb/u2604-mali-host
+    ├── service.sh                          # late_start：按 pidfile + cmdline 守护拉起 5 个常驻
+    ├── sepolicy.rule                       # 2 条最小 allow（Anland consumer 收 GPU sync_file fd）
+    ├── install-host-mali.sh                # 可选：手工装 MaliBridge 宿主侧（需自备第三方二进制）
+    ├── README.md                           # 模块说明、守护清单、refresh-display.sh 判定、编译方法
+    └── persist/                            # 运行时载荷（模块升级不丢）
+        ├── anland-sock-watch.sh            # Anland broker socket 别名自愈
+        ├── refresh-display.sh              # 刷新别名 + 确保 com.anland.consumer 已挂载
+        ├── brightness-supervisor.sh        # u2604-brightnessd 守护
+        ├── touchpad-grab-supervisor.sh     # u2604-touchpad-grabd 守护
+        ├── gpufreq-boost-supervisor.sh     # u2604-gpufreq-boostd 守护
+        ├── supervisor.sh                   # MaliBridge（热备 GPU 栈）守护
+        ├── u2604-brightnessd.c             # 亮度桥守护源码
+        └── u2604-touchpad-grabd.c          # 触控板独占抓取守护源码
 ```
+
+> **v1.0.0 → v1.1.0**：模块从「只常驻 MaliBridge 一个 supervisor」升级为
+> 「5 个宿主常驻 + Anland socket 别名自愈 + `refresh-display.sh`」。顶层的
+> `supervisor.sh` 已移入 `persist/`；**仓库不提交任何 ELF 二进制** ——
+> 预编译载荷在 Release 的 `u2604-host-oneclick-1.1.0.zip` 里，或按
+> [`ksu-module/u2604_mali_host/README.md`](ksu-module/u2604_mali_host/README.md) §4
+> 从 `persist/*.c` 与 `gpufreq-boost/u2604-gpufreq-boostd.c` 自行编译。
+> 第三方 `u2604-mali-bridge`（`vkbridge-server`，许可未声明）**不随模块分发**。
 
 ## 0. 前置
 
@@ -57,8 +77,17 @@ adb shell su -c 'sh /data/local/tmp/install-droidspaces.sh \
 
 ```bash
 adb shell su -c '/data/local/Droidspaces/bin/droidspaces check'
-# 期望：10/10 [MUST HAVE] + 13/13 [OPTIONAL]（含 USER_NS）
+# 期望：10/10 [MUST HAVE] + 9/10 [RECOMMENDED] + 9/9 [OPTIONAL]
 ```
+
+> **勘误**：早期文档写的是「13/13 `[OPTIONAL]`（含 `USER_NS`）」—— 实测**有误**。
+> `droidspaces check` 在本机 `noksu-ds` GKI 6.18.21 上的真实结果是
+> **`MUST HAVE 10/10`**、**`RECOMMENDED 9/10`**（缺 `devtmpfs`，报
+> 「tmpfs fallback used otherwise」）、**`OPTIONAL 9/9`**（FUSE、TUN/TAP、
+> OverlayFS、Network NS、Bridge、Veth、Macvlan、IPv6 NAT、Memory limit、
+> Swap limit）。`check` 列表里**没有** `USER_NS` 项。
+> `RECOMMENDED` 缺 `devtmpfs` 不影响本方案：`container.config` 里
+> `enable_hw_access=0`（不要整份 devtmpfs 直通）。
 
 ## 2. 造 Ubuntu 26.04 容器
 
@@ -144,11 +173,16 @@ adb shell su -c 'sh /data/local/tmp/u2604_mali_host/install-host-mali.sh \
     --stage /data/local/tmp/ds-mali-stage'
 ```
 
+> 脚本会把上游的 `vkbridge-server` **改名安装**为 `u2604-mali-bridge`
+> （v1.1.0 的 `persist/supervisor.sh` 启动的就是这个名字；改名的目的是让按
+> `vkbridge-server` 名字匹配的无关工具找不到它）。该二进制是第三方产物
+> （许可未声明），**不随一键模块 zip 分发**。
+
 安装布局：
 
 ```
 /data/adb/u2604-mali-host/            # 持久化（/data/local/tmp 会被某些清理路径干掉）
-├── vkbridge-server
+├── u2604-mali-bridge                 # 由 vkbridge-server 改名而来
 ├── supervisor.sh
 ├── sup.pid
 └── server.pid
@@ -163,7 +197,7 @@ adb shell su -c 'sh /data/local/tmp/u2604_mali_host/install-host-mali.sh \
 ```bash
 adb reboot
 adb shell su -c 'ls -la /data/local/tmp/mb-sock-ubuntu2604/mali.sock'
-adb shell su -c 'ps -A | grep vkbridge-server'
+adb shell su -c 'ps -A | grep u2604-mali-bridge'
 adb shell su -c 'cat /data/local/tmp/mb-sock-ubuntu2604/server.log | tail -20'
 ```
 
@@ -186,6 +220,13 @@ socket 必须存在且权限为 `srw-rw-rw-`，否则容器内的
 不设预算时，一个跑飞的客户端可以把整机内存钉住 —— 这是实测踩过的坑。
 
 ## 4. 一键顺序
+
+**最省事的路径**：刷内核 → 装 Droidspaces / Anland 并授权 → KernelSU 里装
+`u2604-host-oneclick-1.1.0.zip`（5 个宿主常驻 + `refresh-display.sh` 一次到位）→
+在 Droidspaces App 里 Import rootfs。完整步骤见
+[`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
+
+从源码手工搭的顺序：
 
 ```bash
 # 1) 内核（另见 ../kernel/）
@@ -213,4 +254,6 @@ sh wine/setup-wine-dxvk.sh --stage /opt/mb-sock
 | `mali.sock` 不存在 | `tail /data/local/tmp/mb-sock-ubuntu2604/stdout.log` | 二进制缺失或 `/dev/mali0` 还没 probe |
 | 桥反复重启 | `dmesg \| grep -i avc` | SELinux 拒绝；确认 `droidspacesd` 上下文正确 |
 | 容器内 `vulkaninfo` 报 `ERROR_INCOMPATIBLE_DRIVER` | `cat /usr/share/vulkan/icd.d/90-droidbridge.json` | ICD 必须是**绝对路径**（见 `../container/`） |
-| 息屏后桥消失 | `ps -A \| grep vkbridge` | SmartPower 白名单没生效，重跑 `install-droidspaces.sh` |
+| 息屏后桥消失 | `ps -A \| grep u2604-mali-bridge` | SmartPower 白名单没生效，重跑 `install-droidspaces.sh` |
+| 桌面无显示 / gnome-shell 反复 90 s 超时 | `readlink /data/local/tmp/ubuntu2604-display.sock` | `sh /data/adb/u2604-mali-host/refresh-display.sh ubuntu2604` |
+| 三指手势被 HyperOS 截走 | 宿主 `touchpad-grab status`（`grabbed=` / `anland_fg=`） | `anland_fg=0` → consumer 不在前台，跑 `refresh-display.sh` 重新拉起 presenter |

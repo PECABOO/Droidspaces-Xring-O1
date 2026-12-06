@@ -1,0 +1,888 @@
+/*
+ * u2604-touchpad-grabd - Android host-side exclusive grab daemon for the
+ * magnetic keyboard touchpad ("Xiaomi Touch", normally /dev/input/event10).
+ *
+ * The touchpad is grabbed with EVIOCGRAB *only* while all of the following hold:
+ *
+ *     grab enabled (touchpad-grab on)   AND
+ *     a container bridge client is connected on touchpad.sock  AND
+ *     com.anland.consumer is in the foreground (oom_score_adj == 0)  AND
+ *     the screen is on (panel0-backlight brightness > 0)
+ *
+ * As soon as any of those drops the fd is revoked atomically with EVIOCREVOKE
+ * (falling back to EVIOCGRAB,0) and closed, so the touchpad is handed straight
+ * back to HyperOS. The host never reads from the grabbed fd - the container
+ * owns reading through the SCM_RIGHTS-transferred descriptor.
+ *
+ * Sockets (both inside /data/local/tmp/mb-sock-ubuntu2604, bind-mounted into
+ * the ubuntu2604 container as /opt/mb-sock):
+ *   touchpad.sock      AF_UNIX SOCK_SEQPACKET, struct u2604_grab_msg datagrams
+ *                      (GRAB additionally carries the evdev fd via SCM_RIGHTS)
+ *   touchpad-ctl.sock  AF_UNIX SOCK_STREAM, text line protocol: on/off/status
+ */
+
+#define _GNU_SOURCE
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <linux/input.h>
+
+#include "u2604_tp_proto.h"
+
+#ifndef EVIOCREVOKE
+#define EVIOCREVOKE _IOW('E', 0x91, int)
+#endif
+
+#ifndef INPUT_PROP_POINTER
+#define INPUT_PROP_POINTER 0x00
+#endif
+#ifndef INPUT_PROP_DIRECT
+#define INPUT_PROP_DIRECT 0x01
+#endif
+
+#define TICK_MS            100
+#define MAX_EVDEV          64
+#define MAX_CTL_CONNS      8
+#define CTL_CONN_TIMEOUT_S 3
+#define ANLAND_CMDLINE     "com.anland.consumer"
+#define BACKLIGHT_PATH     "/sys/class/backlight/panel0-backlight/brightness"
+
+/* ------------------------------------------------------------------ */
+/* Globals                                                             */
+/* ------------------------------------------------------------------ */
+
+static volatile sig_atomic_t g_stop;
+
+static const char *g_data_sock = U2604_TP_HOST_SOCK_HOST;
+static const char *g_ctl_sock  = U2604_TP_CTL_SOCK_HOST;
+static const char *g_log_path;
+static const char *g_pidfile;
+
+static int g_enabled = 1;
+static int g_listen_fd = -1;
+static int g_ctl_fd    = -1;
+static int g_client_fd = -1;
+
+/* discovered device */
+static char g_dev_path[64];
+static char g_dev_name[64];
+static int  g_dev_found;
+
+/* currently grabbed fd (host side) */
+static int g_ev_fd = -1;
+
+/* environment observation */
+static pid_t g_anland_pid;
+static int   g_anland_fg;
+static int   g_screen_on = 1;
+
+struct ctl_conn {
+	int fd;
+	time_t deadline;
+};
+static struct ctl_conn g_ctl_conns[MAX_CTL_CONNS];
+
+/* ------------------------------------------------------------------ */
+/* Logging                                                             */
+/* ------------------------------------------------------------------ */
+
+static void logmsg(const char *fmt, ...)
+{
+	char buf[1024];
+	struct timespec ts;
+	struct tm tm;
+	va_list ap;
+	int n;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	localtime_r(&ts.tv_sec, &tm);
+
+	n = snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03ld ",
+		     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+		     tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000L);
+	if (n < 0)
+		return;
+	va_start(ap, fmt);
+	vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
+	va_end(ap);
+
+	fprintf(stderr, "%s\n", buf);
+
+	if (g_log_path) {
+		FILE *f = fopen(g_log_path, "a");
+		if (f) {
+			fprintf(f, "%s\n", buf);
+			fclose(f);
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+static int read_int_file(const char *path, int *out)
+{
+	char buf[64];
+	ssize_t n;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+	*out = atoi(buf);
+	return 0;
+}
+
+static void set_cloexec_nonblock(int fd)
+{
+	int fl = fcntl(fd, F_GETFL, 0);
+	if (fl >= 0)
+		(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+	fl = fcntl(fd, F_GETFD, 0);
+	if (fl >= 0)
+		(void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+/* ------------------------------------------------------------------ */
+/* Device discovery                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Returns 1 when the device at `path` is the magnetic keyboard touchpad.
+ * Never matches a touchscreen: INPUT_PROP_DIRECT is an unconditional veto.
+ */
+static int probe_device(const char *path, char *name_out, size_t name_len)
+{
+	unsigned long propbits[(INPUT_PROP_MAX / (8 * sizeof(unsigned long))) + 2];
+	unsigned long absbits[(ABS_MAX / (8 * sizeof(unsigned long))) + 2];
+	unsigned long keybits[(KEY_MAX / (8 * sizeof(unsigned long))) + 2];
+	char name[256];
+	int fd;
+	int is_pointer, is_direct, has_mt_slot, has_tool_finger;
+
+	fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+
+	memset(name, 0, sizeof(name));
+	if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) < 0) {
+		close(fd);
+		return 0;
+	}
+
+	memset(propbits, 0, sizeof(propbits));
+	memset(absbits, 0, sizeof(absbits));
+	memset(keybits, 0, sizeof(keybits));
+
+	if (ioctl(fd, EVIOCGPROP(sizeof(propbits)), propbits) < 0)
+		memset(propbits, 0, sizeof(propbits));
+	if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits) < 0)
+		memset(absbits, 0, sizeof(absbits));
+	if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0)
+		memset(keybits, 0, sizeof(keybits));
+
+	close(fd);
+
+#define BIT_TEST(arr, bit) \
+	(((arr)[(bit) / (8 * sizeof(unsigned long))] >> ((bit) % (8 * sizeof(unsigned long)))) & 1UL)
+
+	is_pointer      = (int)BIT_TEST(propbits, INPUT_PROP_POINTER);
+	is_direct       = (int)BIT_TEST(propbits, INPUT_PROP_DIRECT);
+	has_mt_slot     = (int)BIT_TEST(absbits, ABS_MT_SLOT);
+	has_tool_finger = (int)BIT_TEST(keybits, BTN_TOOL_FINGER);
+#undef BIT_TEST
+
+	/* Hard safety rule: a touchscreen (goodix_ts etc.) is never a candidate. */
+	if (is_direct)
+		return 0;
+
+	if (strcmp(name, U2604_TP_DEV_NAME) == 0) {
+		snprintf(name_out, name_len, "%s", name);
+		return 1;
+	}
+
+	if (is_pointer && has_mt_slot && has_tool_finger) {
+		snprintf(name_out, name_len, "%s", name);
+		return 1;
+	}
+
+	return 0;
+}
+
+static int discover_device(void)
+{
+	char path[64];
+	char name[64];
+	int i;
+
+	for (i = 0; i < MAX_EVDEV; i++) {
+		snprintf(path, sizeof(path), "/dev/input/event%d", i);
+		if (access(path, F_OK) != 0)
+			continue;
+		name[0] = '\0';
+		if (!probe_device(path, name, sizeof(name)))
+			continue;
+
+		if (strcmp(g_dev_path, path) != 0 || strcmp(g_dev_name, name) != 0) {
+			snprintf(g_dev_path, sizeof(g_dev_path), "%s", path);
+			snprintf(g_dev_name, sizeof(g_dev_name), "%s", name);
+			logmsg("discovered touchpad: %s (%s)", g_dev_path, g_dev_name);
+		}
+		g_dev_found = 1;
+		return 1;
+	}
+
+	if (g_dev_found) {
+		logmsg("touchpad disappeared from /dev/input (was %s)", g_dev_path);
+		g_dev_found = 0;
+		g_dev_path[0] = '\0';
+		g_dev_name[0] = '\0';
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Foreground / screen state                                           */
+/* ------------------------------------------------------------------ */
+
+static int cmdline_is_anland(pid_t pid)
+{
+	char path[64];
+	char buf[256];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	buf[n] = '\0';
+
+	return strncmp(buf, ANLAND_CMDLINE, strlen(ANLAND_CMDLINE)) == 0;
+}
+
+static pid_t scan_anland_pid(void)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+	pid_t best = 0;
+
+	if (!d)
+		return 0;
+
+	while ((de = readdir(d)) != NULL) {
+		char *end = NULL;
+		long v;
+		pid_t pid;
+
+		if (de->d_name[0] < '0' || de->d_name[0] > '9')
+			continue;
+		v = strtol(de->d_name, &end, 10);
+		if (!end || *end != '\0' || v <= 0)
+			continue;
+		pid = (pid_t)v;
+		if (cmdline_is_anland(pid)) {
+			/* Keep the lowest pid (the long-lived main process). */
+			if (best == 0 || pid < best)
+				best = pid;
+		}
+	}
+	closedir(d);
+	return best;
+}
+
+static void update_anland(void)
+{
+	int oom;
+
+	if (g_anland_pid > 0 && !cmdline_is_anland(g_anland_pid)) {
+		logmsg("anland pid %d went away", (int)g_anland_pid);
+		g_anland_pid = 0;
+		g_anland_fg = 0;
+	}
+
+	if (g_anland_pid <= 0) {
+		pid_t p = scan_anland_pid();
+		if (p != g_anland_pid) {
+			g_anland_pid = p;
+			if (p > 0)
+				logmsg("anland pid = %d", (int)p);
+			else
+				logmsg("anland not running");
+		}
+	}
+
+	if (g_anland_pid > 0) {
+		char path[64];
+		snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)g_anland_pid);
+		if (read_int_file(path, &oom) == 0)
+			g_anland_fg = (oom == 0);
+		else
+			g_anland_fg = 0;
+	} else {
+		g_anland_fg = 0;
+	}
+}
+
+static void update_screen(void)
+{
+	int b;
+
+	if (read_int_file(BACKLIGHT_PATH, &b) == 0)
+		g_screen_on = (b > 0);
+	else
+		g_screen_on = 1; /* backlight node unavailable: assume on */
+}
+
+/* ------------------------------------------------------------------ */
+/* Grab / ungrab                                                       */
+/* ------------------------------------------------------------------ */
+
+static int send_msg_with_fd(int sock, const struct u2604_grab_msg *m, int fd)
+{
+	struct msghdr msg;
+	struct iovec iov;
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cm;
+	ssize_t n;
+
+	memset(&msg, 0, sizeof(msg));
+	memset(cbuf, 0, sizeof(cbuf));
+
+	iov.iov_base = (void *)m;
+	iov.iov_len = sizeof(*m);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+
+	if (fd >= 0) {
+		msg.msg_control = cbuf;
+		msg.msg_controllen = sizeof(cbuf);
+		cm = CMSG_FIRSTHDR(&msg);
+		cm->cmsg_level = SOL_SOCKET;
+		cm->cmsg_type = SCM_RIGHTS;
+		cm->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+	}
+
+	n = sendmsg(sock, &msg, MSG_NOSIGNAL);
+	if (n < 0)
+		return -1;
+	return (n == (ssize_t)sizeof(*m)) ? 0 : -1;
+}
+
+static void send_ungrab(void)
+{
+	struct u2604_grab_msg m;
+
+	if (g_client_fd < 0)
+		return;
+
+	memset(&m, 0, sizeof(m));
+	m.type = U2604_GRAB_MSG_UNGRAB;
+	if (g_dev_path[0]) {
+		struct stat st;
+		if (stat(g_dev_path, &st) == 0) {
+			m.major = (uint32_t)major(st.st_rdev);
+			m.minor = (uint32_t)minor(st.st_rdev);
+		}
+	}
+	snprintf(m.dev_path, sizeof(m.dev_path), "%s", g_dev_path);
+	snprintf(m.dev_name, sizeof(m.dev_name), "%s", g_dev_name);
+
+	if (send_msg_with_fd(g_client_fd, &m, -1) < 0) {
+		/* The client going away first is normal, not an error worth noise. */
+		if (errno != EPIPE && errno != ECONNRESET)
+			logmsg("UNGRAB send failed: %s", strerror(errno));
+	} else {
+		logmsg("sent UNGRAB to container");
+	}
+}
+
+static void do_ungrab(const char *why)
+{
+	int had = (g_ev_fd >= 0);
+
+	if (g_ev_fd >= 0) {
+		if (ioctl(g_ev_fd, EVIOCREVOKE, 0) < 0) {
+			int e = errno;
+			logmsg("EVIOCREVOKE failed (%s); falling back to EVIOCGRAB,0",
+			       strerror(e));
+			if (ioctl(g_ev_fd, EVIOCGRAB, 0) < 0)
+				logmsg("EVIOCGRAB,0 also failed: %s", strerror(errno));
+			else
+				logmsg("released grab via EVIOCGRAB,0");
+		} else {
+			logmsg("revoked grab via EVIOCREVOKE");
+		}
+		close(g_ev_fd);
+		g_ev_fd = -1;
+	}
+
+	send_ungrab();
+
+	if (had)
+		logmsg("UNGRABBED %s (%s)", g_dev_path, why);
+}
+
+static void try_grab(void)
+{
+	struct u2604_grab_msg m;
+	struct stat st;
+	int fd;
+
+	if (g_ev_fd >= 0 || !g_dev_found)
+		return;
+
+	fd = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		logmsg("open(%s) failed: %s", g_dev_path, strerror(errno));
+		return;
+	}
+
+	if (fstat(fd, &st) < 0 || !S_ISCHR(st.st_mode)) {
+		logmsg("fstat(%s) failed / not a char device", g_dev_path);
+		close(fd);
+		return;
+	}
+
+	if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+		logmsg("EVIOCGRAB(1) on %s failed: %s", g_dev_path, strerror(errno));
+		close(fd);
+		return;
+	}
+
+	memset(&m, 0, sizeof(m));
+	m.type = U2604_GRAB_MSG_GRAB;
+	m.major = (uint32_t)major(st.st_rdev);
+	m.minor = (uint32_t)minor(st.st_rdev);
+	snprintf(m.dev_path, sizeof(m.dev_path), "%s", g_dev_path);
+	snprintf(m.dev_name, sizeof(m.dev_name), "%s", g_dev_name);
+
+	if (send_msg_with_fd(g_client_fd, &m, fd) < 0) {
+		logmsg("GRAB send failed: %s; releasing", strerror(errno));
+		if (ioctl(fd, EVIOCREVOKE, 0) < 0)
+			(void)ioctl(fd, EVIOCGRAB, 0);
+		close(fd);
+		return;
+	}
+
+	g_ev_fd = fd;
+	logmsg("GRABBED %s (%s) rdev=%u:%u -> container",
+	       g_dev_path, g_dev_name, m.major, m.minor);
+}
+
+/* ------------------------------------------------------------------ */
+/* Control socket                                                      */
+/* ------------------------------------------------------------------ */
+
+static void status_line(char *buf, size_t len, const char *prefix)
+{
+	snprintf(buf, len,
+		 "%senabled=%d grabbed=%d client_connected=%d anland_fg=%d "
+		 "screen_on=%d anland_pid=%d device=%s (%s)\n",
+		 prefix,
+		 g_enabled,
+		 g_ev_fd >= 0 ? 1 : 0,
+		 g_client_fd >= 0 ? 1 : 0,
+		 g_anland_fg,
+		 g_screen_on,
+		 (int)g_anland_pid,
+		 g_dev_path[0] ? g_dev_path : "(none)",
+		 g_dev_name[0] ? g_dev_name : "none");
+}
+
+static void handle_ctl_line(int fd, char *line)
+{
+	char reply[512];
+	char *p = line;
+	size_t n;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	n = strlen(p);
+	while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r' ||
+			 p[n - 1] == ' ' || p[n - 1] == '\t'))
+		p[--n] = '\0';
+
+	if (strcmp(p, "on") == 0) {
+		g_enabled = 1;
+		logmsg("ctl: on");
+		/* Grab happens on the next tick (or immediately if conditions hold). */
+		if (g_client_fd >= 0 && g_anland_fg && g_screen_on && g_ev_fd < 0)
+			try_grab();
+		status_line(reply, sizeof(reply), "OK ");
+	} else if (strcmp(p, "off") == 0) {
+		g_enabled = 0;
+		logmsg("ctl: off");
+		do_ungrab("ctl off");
+		status_line(reply, sizeof(reply), "OK ");
+	} else if (strcmp(p, "status") == 0) {
+		status_line(reply, sizeof(reply), "");
+	} else if (p[0] == '\0') {
+		return; /* nothing to answer yet */
+	} else {
+		snprintf(reply, sizeof(reply), "ERR unknown command '%s'\n", p);
+	}
+
+	(void)send(fd, reply, strlen(reply), MSG_NOSIGNAL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Socket setup                                                        */
+/* ------------------------------------------------------------------ */
+
+static int make_unix_socket(const char *path, int type, int backlog)
+{
+	struct sockaddr_un addr;
+	int fd;
+
+	unlink(path);
+
+	fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		logmsg("socket(%s) failed: %s", path, strerror(errno));
+		return -1;
+	}
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+		logmsg("bind(%s) failed: %s", path, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	(void)chmod(path, 0666);
+
+	/*
+	 * SOCK_SEQPACKET is connection-oriented (connect/accept), so it needs
+	 * listen() just like SOCK_STREAM. Without it connect() gets ECONNREFUSED.
+	 */
+	if (listen(fd, backlog) < 0) {
+		logmsg("listen(%s) failed: %s", path, strerror(errno));
+		close(fd);
+		unlink(path);
+		return -1;
+	}
+
+	set_cloexec_nonblock(fd);
+	logmsg("listening on %s", path);
+	return fd;
+}
+
+/* ------------------------------------------------------------------ */
+/* Main loop                                                           */
+/* ------------------------------------------------------------------ */
+
+static void write_pidfile(void)
+{
+	if (!g_pidfile)
+		return;
+	FILE *f = fopen(g_pidfile, "w");
+	if (!f)
+		return;
+	fprintf(f, "%d\n", (int)getpid());
+	fclose(f);
+}
+
+static void on_signal(int sig)
+{
+	(void)sig;
+	g_stop = 1;
+}
+
+static void usage(void)
+{
+	fprintf(stderr,
+		"usage: u2604-touchpad-grabd [--socket PATH] [--ctl PATH]\n"
+		"                             [--log PATH] [--pidfile PATH]\n"
+		"                             [--enabled 0|1]\n");
+}
+
+int main(int argc, char **argv)
+{
+	struct sigaction sa;
+	struct pollfd pfds[4 + MAX_CTL_CONNS];
+	int i;
+
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
+			g_data_sock = argv[++i];
+		else if (strcmp(argv[i], "--ctl") == 0 && i + 1 < argc)
+			g_ctl_sock = argv[++i];
+		else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc)
+			g_log_path = argv[++i];
+		else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc)
+			g_pidfile = argv[++i];
+		else if (strcmp(argv[i], "--enabled") == 0 && i + 1 < argc)
+			g_enabled = atoi(argv[++i]) ? 1 : 0;
+		else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+			usage();
+			return 0;
+		} else {
+			usage();
+			return 2;
+		}
+	}
+
+	for (i = 0; i < MAX_CTL_CONNS; i++)
+		g_ctl_conns[i].fd = -1;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+	signal(SIGPIPE, SIG_IGN);
+
+	write_pidfile();
+	logmsg("u2604-touchpad-grabd starting (enabled=%d data=%s ctl=%s)",
+	       g_enabled, g_data_sock, g_ctl_sock);
+
+	g_listen_fd = make_unix_socket(g_data_sock, SOCK_SEQPACKET, 1);
+	if (g_listen_fd < 0)
+		return 1;
+	g_ctl_fd = make_unix_socket(g_ctl_sock, SOCK_STREAM, 8);
+	if (g_ctl_fd < 0) {
+		close(g_listen_fd);
+		unlink(g_data_sock);
+		return 1;
+	}
+
+	update_anland();
+	update_screen();
+	discover_device();
+
+	while (!g_stop) {
+		int nfds = 0;
+		int rc;
+		int idx_listen, idx_ctl, idx_client, idx_ev;
+		int ctl_start;
+		int j;
+
+		memset(pfds, 0, sizeof(pfds));
+
+		idx_listen = nfds;
+		pfds[nfds].fd = g_listen_fd;
+		pfds[nfds].events = POLLIN;
+		nfds++;
+
+		idx_ctl = nfds;
+		pfds[nfds].fd = g_ctl_fd;
+		pfds[nfds].events = POLLIN;
+		nfds++;
+
+		idx_client = nfds;
+		pfds[nfds].fd = g_client_fd;
+		pfds[nfds].events = POLLIN | POLLRDHUP;
+		nfds++;
+
+		idx_ev = nfds;
+		pfds[nfds].fd = g_ev_fd;
+		pfds[nfds].events = 0; /* POLLERR/POLLHUP are always reported */
+		nfds++;
+
+		ctl_start = nfds;
+		for (j = 0; j < MAX_CTL_CONNS; j++) {
+			pfds[nfds].fd = g_ctl_conns[j].fd;
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+
+		rc = poll(pfds, (nfds_t)nfds, TICK_MS);
+		if (rc < 0 && errno != EINTR) {
+			logmsg("poll failed: %s", strerror(errno));
+			break;
+		}
+
+		/* ---- data listener: a container bridge wants to connect ---- */
+		if (pfds[idx_listen].revents & POLLIN) {
+			int fd = accept(g_listen_fd, NULL, NULL);
+			if (fd >= 0) {
+				set_cloexec_nonblock(fd);
+				if (g_client_fd >= 0) {
+					logmsg("new container client replaces stale client");
+					do_ungrab("client replaced");
+					close(g_client_fd);
+				}
+				g_client_fd = fd;
+				logmsg("container client connected (fd=%d)", fd);
+			}
+		}
+
+		/* ---- control listener ---- */
+		if (pfds[idx_ctl].revents & POLLIN) {
+			int fd = accept(g_ctl_fd, NULL, NULL);
+			if (fd >= 0) {
+				int slot = -1;
+				set_cloexec_nonblock(fd);
+				for (j = 0; j < MAX_CTL_CONNS; j++) {
+					if (g_ctl_conns[j].fd < 0) {
+						slot = j;
+						break;
+					}
+				}
+				if (slot < 0) {
+					/* no room: drop the oldest */
+					close(g_ctl_conns[0].fd);
+					g_ctl_conns[0].fd = -1;
+					slot = 0;
+				}
+				g_ctl_conns[slot].fd = fd;
+				g_ctl_conns[slot].deadline = time(NULL) + CTL_CONN_TIMEOUT_S;
+			}
+		}
+
+		/* ---- control connections ---- */
+		for (j = 0; j < MAX_CTL_CONNS; j++) {
+			struct ctl_conn *c = &g_ctl_conns[j];
+			short rev;
+
+			if (c->fd < 0)
+				continue;
+			/* Ignore revents for a slot whose fd was recycled. */
+			if (pfds[ctl_start + j].fd != c->fd)
+				continue;
+			rev = pfds[ctl_start + j].revents;
+
+			if (rev & (POLLIN | POLLHUP | POLLERR)) {
+				char line[256];
+				ssize_t n = recv(c->fd, line, sizeof(line) - 1, 0);
+				if (n > 0) {
+					line[n] = '\0';
+					handle_ctl_line(c->fd, line);
+					close(c->fd);
+					c->fd = -1;
+					continue;
+				}
+				if (n == 0 || (rev & (POLLHUP | POLLERR))) {
+					close(c->fd);
+					c->fd = -1;
+					continue;
+				}
+			}
+
+			if (time(NULL) > c->deadline) {
+				close(c->fd);
+				c->fd = -1;
+			}
+		}
+
+		/* ---- container client hangup ---- */
+		if (g_client_fd >= 0 && pfds[idx_client].fd == g_client_fd) {
+			short rev = pfds[idx_client].revents;
+			if (rev & (POLLHUP | POLLERR | POLLRDHUP | POLLNVAL)) {
+				logmsg("container client disconnected");
+				do_ungrab("client gone");
+				close(g_client_fd);
+				g_client_fd = -1;
+			} else if (rev & POLLIN) {
+				/* Container is not expected to send anything. Drain it. */
+				char junk[128];
+				ssize_t n = recv(g_client_fd, junk, sizeof(junk), 0);
+				if (n == 0) {
+					logmsg("container client closed");
+					do_ungrab("client gone");
+					close(g_client_fd);
+					g_client_fd = -1;
+				}
+			}
+		}
+
+		/* ---- grabbed fd error / hangup (keyboard detached) ---- */
+		if (g_ev_fd >= 0 && pfds[idx_ev].fd == g_ev_fd) {
+			short rev = pfds[idx_ev].revents;
+			if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+				logmsg("grabbed fd reported error/hangup (keyboard detached?)");
+				do_ungrab("evdev hangup");
+				g_dev_found = 0;
+				g_dev_path[0] = '\0';
+				g_dev_name[0] = '\0';
+			}
+		}
+
+		/* ---- periodic environment refresh ---- */
+		update_anland();
+		update_screen();
+
+		if (g_ev_fd >= 0) {
+			struct stat st;
+			if (stat(g_dev_path, &st) < 0) {
+				logmsg("device node %s vanished", g_dev_path);
+				do_ungrab("device vanished");
+				g_dev_found = 0;
+				g_dev_path[0] = '\0';
+				g_dev_name[0] = '\0';
+			}
+		}
+
+		if (!g_dev_found || g_ev_fd < 0)
+			discover_device();
+
+		{
+			int want = g_enabled && g_client_fd >= 0 &&
+				   g_anland_fg && g_screen_on;
+
+			if (want && g_ev_fd < 0)
+				try_grab();
+			else if (!want && g_ev_fd >= 0) {
+				const char *why = !g_enabled       ? "disabled" :
+						  g_client_fd < 0  ? "no client" :
+						  !g_anland_fg     ? "anland not foreground" :
+								     "screen off";
+				do_ungrab(why);
+			}
+		}
+	}
+
+	logmsg("shutting down");
+	do_ungrab("daemon exit");
+	if (g_client_fd >= 0) {
+		close(g_client_fd);
+		g_client_fd = -1;
+	}
+	for (i = 0; i < MAX_CTL_CONNS; i++) {
+		if (g_ctl_conns[i].fd >= 0) {
+			close(g_ctl_conns[i].fd);
+			g_ctl_conns[i].fd = -1;
+		}
+	}
+	if (g_listen_fd >= 0) {
+		close(g_listen_fd);
+		unlink(g_data_sock);
+	}
+	if (g_ctl_fd >= 0) {
+		close(g_ctl_fd);
+		unlink(g_ctl_sock);
+	}
+	if (g_pidfile)
+		unlink(g_pidfile);
+	return 0;
+}

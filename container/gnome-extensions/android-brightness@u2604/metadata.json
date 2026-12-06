@@ -1,0 +1,7 @@
+{
+  "uuid": "android-brightness@u2604",
+  "name": "Android Global Brightness",
+  "description": "Native Quick Settings slider for the Android panel's global brightness, bridged through u2604-brightnessd.",
+  "shell-version": ["50"],
+  "version": 1
+}

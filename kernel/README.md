@@ -255,7 +255,7 @@ fastboot reboot
 | C 符号 CRC 变化 | **0** |
 | `task_struct` / `module` | 4736 / 1664 |
 | `VA_BITS` | 39 |
-| `droidspaces check` | 10/10 `[MUST HAVE]` + 13/13 `[OPTIONAL]`（含 `USER_NS`） |
+| `droidspaces check` | 10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]`（缺 `devtmpfs`）+ 9/9 `[OPTIONAL]` |
 | 厂商模块加载 | 286 个全部干净加载 |
 | 现有 KernelSU LKM | 开箱即用（`ksuinit` 走 kallsyms 预绑定，CRC 完全不影响） |
 

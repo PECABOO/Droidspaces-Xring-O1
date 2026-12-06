@@ -31,6 +31,7 @@
 | [`kernel-6.18-kabi-report.md`](kernel-6.18-kabi-report.md) | GKI 6.18.21 开启 Droidspaces 所需 namespace 的完整 kABI 分析：官方补丁在 6.18 上的适配性（含 hunk offset）、5 个 CONFIG 逐个的 ABI 影响评估、`KBUILD_GENDWARFKSYMS_STABLE` 机制、KernelSU LKM 的 kallsyms 预绑定原理、推荐构建方案 |
 | [`userspace-architecture-report.md`](userspace-architecture-report.md) | 用户态全栈调研：Droidspaces v7.2.0 的 release / 安装 / 配置键 / Anland 集成、Anland 的 niri producer 与 Ubuntu 26.04 打包、Mali 栈 bundle 的 glibc 版本核对、niri/Xwayland 的构建细节 |
 | [`container-recovery.md`](container-recovery.md) | `ubuntu2604` 从零重建恢复：误删止损（路径级）、64 GB 稀疏镜像、`nosnap.pref` + PackageKit polkit 授权、`zh_CN.UTF-8` + `Asia/Shanghai`、三个「装完就可能被换掉」的复核项、容器操作红线 |
+| [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.1.0.zip` 模块与 5 守护、内置软件表、脱敏清单、许可归属 |
 
 ### 四、实测报告（`docs/reports/`）
 
