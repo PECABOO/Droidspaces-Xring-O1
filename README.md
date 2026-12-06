@@ -1,3 +1,711 @@
+<a id="top"></a>
+
+# Droidspaces on XRING O1 — GKI 6.18 kABI 安全内核 + Ubuntu 26.04 GPU 桌面 + 三架构 Wine
+
+**[English Version / Jump to English](#english)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)**
+
+> **在小米平板 7 Ultra（`jinghu`，XRING O1 SoC）上跑通 GPU 加速 Linux 桌面容器、
+> 且不破坏厂商 kABI 的完整可复现方案。**
+>
+> 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.2.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
+> 经 Zink · 原生 `niri-anland` 桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
+
+---
+
+## 摘要
+
+本仓库是小米平板 7 Ultra（`jinghu`，XRING O1 SoC，Mali-G925-Immortalis MC16 r0p1）
+上**完整跑通** Droidspaces Linux 桌面容器的可复现方案。核心难点是：厂商内核缺
+`CONFIG_PID_NS` / `CONFIG_IPC_NS` / `CONFIG_SYSVIPC`，而补开这些项会改变 `task_struct`
+布局，导致 286 个厂商预编译模块因 CRC 不符集体拒载 → bootloop。
+
+本方案的关键结论：**用 Droidspaces 官方的 GKI 6.12+ kABI 补丁，把那 24 字节搬进
+`task_struct` 已有的空洞里，配合 `KBUILD_GENDWARFKSYMS_STABLE=1`，可以做到
+2,786 个导出符号 CRC 零漂移**，同时拿到全部 namespace 支持。现有 KernelSU LKM
+`init_boot` 完全不用动。
+
+在此之上：Ubuntu 26.04 容器、O3 Mali 栈（Vulkan 1.3.278 + Zink OpenGL 4.6）、
+原生 `niri-anland` 桌面（`xwayland-satellite` + `xwayland`）、以及 Wine + DXVK 2.7.1
+的**三种 Windows 架构**（ARM64 原生 / 32 位 x86 / 64 位 x86_64）全部实测跑通硬件 D3D11。
+
+---
+
+## 目标平台
+
+| 项 | 值 |
+|---|---|
+| 设备 | 小米平板 7 Ultra — `jinghu` / `<PRODUCT-MODEL>` |
+| SoC | XRING O1（`ro.board.platform=O1_asic`） |
+| GPU | Mali-G925-Immortalis MC16 **r0p1**，厂商 Vulkan **1.3.278**，kbase **r49p1**（CSF） |
+| 系统 | Android 17（SDK 37），A/B，erofs，**4K 页** |
+| 内核 | GKI **`6.18.21`** — `6.18.21-android17-5-g284297031c53-abogki553682993-4k` |
+| 地址空间 | **`VA_BITS=39`**（512 GB 用户态范围）— **不要**改成 48，会 bootloop |
+| DRM 节点 | **只有 `/dev/dri/card0`（226:0）**；不存在 `renderD*` |
+| Root | KernelSU（`ksud 3.3.1`），模块位于 `/data/adb/modules/` |
+| 内存 | 15.9 GB + 8 GB swapfile + 16 GB zram（lzo-rle） |
+| 屏幕 | 3200×2136 @ 120 Hz，密度 360 |
+
+**原样保留：** `init_boot` 里现有的 KernelSU LKM 完全不动、继续可用。
+本项目只替换 `boot` 分区里的内核。
+
+---
+
+## 验证状态矩阵
+
+| 组件 | 结果 | 证据 |
+|---|---|---|
+| **GKI 6.18.21 `noksu-ds` 内核** | ✅ **通过** | **2,786/2,786** 原厂 `vmlinux` CRC **完全一致**（**0 漂移**，`MISMATCHED = 0`）· **0** 个 C 符号 CRC 变化 · `task_struct`=**4736**、`module`=**1664**、`VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** 个原厂模块正常加载 · 现有 KernelSU LKM 开箱即用 |
+| **Droidspaces v7.2.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行 |
+| **Ubuntu 26.04 ARM64 容器** | ✅ **通过** | 32 GB **稀疏** ext4 镜像，`systemd` 作为 PID 1，`system-is-running=degraded`→`running` |
+| **O3 Mali GPU 栈** | ✅ **通过** | `xring-o3-mali-stack-2026.11.12-v1` + 重编的 Ubuntu 26.04 `libgbm.so.1` shim + 根 cgroup 自动重启的 `vkbridge-server` KSU 模块 → **Vulkan 1.3.278**（`Mali-G925-Immortalis`，r49p1）+ **Zink OpenGL 4.6 Core / GLES 3.2** |
+| **原生 ARM64 桌面** | ✅ **通过** | `niri-anland` **26.4.0** + `xwayland-satellite` **0.8.3** + `xwayland` **24.1.10** 的 `.deb` 在 Ubuntu 26.04 上构建；`desktop-session.service` **active**，带 `ANLAND_DRM_DEVICE=/dev/dri/card0` |
+| **Wine — ARM64 原生** | ✅ **通过** | `wine-mali` / Hangover **11.16** |
+| **Wine — 32 位 x86** | ✅ **通过** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过** |
+| **Wine — 64 位 x86_64** | ✅ **通过** | `wine64-box` / **Box64 v0.4.5** + 便携版 Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过**（VRAM **15327 MB**，`D3D_FEATURE_LEVEL_11_0`） |
+| **Anland 实时上屏** | ✅ **通过** | 打补丁的 **`anland-consumer-compat-5.19.apk`**（`stride=0 → width` 修正）以 **3200×2136 @ 120 Hz** 连接，**`pacing queue_fps=117`（`queue_fail=0`）**，零拷贝 3200×2136 DMA-BUF 导入 **`Mali-G925-Immortalis`**，`zwp_linux_dmabuf_v1 v3`，`anland-0` 上实时运行 `foot` + `waybar` + `niri-anland` 热重载 `scale 2.0` |
+
+图例：✅ 已在小米平板 7 Ultra 真机上端到端验证。
+
+---
+
+## 架构
+
+```mermaid
+flowchart TD
+    subgraph ANDROID["Android 17 / XRING O1 宿主"]
+        direction TB
+        BOOT["boot_b<br/>GKI 6.18.21 noksu-ds<br/>VA_BITS=39 · 4K 页<br/>2786/2786 CRC 完全一致"]
+        INITBOOT["init_boot<br/>KernelSU LKM（未改动）"]
+        DSAPP["Droidspaces v7.2.0 APK"]
+        ANLAPP["Anland v5.24 consumer APK"]
+        KSU["KSU 模块<br/>u2604_mali_host"]
+        SUP["supervisor.sh<br/>根 cgroup · 自动重启"]
+        VKB["vkbridge-server<br/>MaliBridge 宿主"]
+        MALI[("/dev/mali0<br/>kbase r49p1 CSF")]
+        CARD0[("/dev/dri/card0<br/>226:0")]
+        DMA[("/dev/dma_heap")]
+    end
+
+    subgraph CONTAINER["Ubuntu 26.04 ARM64 容器（稀疏 ext4，systemd）"]
+        direction TB
+        DAEMON["droidspacesd<br/>SELinux Enforcing"]
+        ICD["90-droidbridge.json<br/>绝对路径 ICD"]
+        STACK["O3 Mali 栈<br/>mesa kopper + zink"]
+        GBM["libgbm.so.1 shim<br/>转发 38 个符号"]
+        NIRI["niri-anland 26.4.0<br/>desktop-session.service"]
+        XWS["xwayland-satellite 0.8.3<br/>xwayland 24.1.10"]
+        WINE["Wine + DXVK 2.7.1<br/>arm64 · x86 · x86_64"]
+    end
+
+    BOOT --> DAEMON
+    INITBOOT --> KSU
+    KSU --> SUP
+    SUP --> VKB
+    VKB --> MALI
+    DSAPP --> DAEMON
+    DAEMON -->|"/run/display.sock"| NIRI
+    ANLAPP -.->|"display.sock"| NIRI
+
+    MALI --> VKB
+    VKB -->|"mali.sock"| STACK
+    DMA --> STACK
+    CARD0 --> NIRI
+    CARD0 --> XWS
+
+    ICD --> STACK
+    STACK --> GBM
+    GBM --> NIRI
+    STACK --> WINE
+    NIRI --> XWS
+    NIRI -->|"Anland surface"| ANLAPP
+
+    style ANDROID fill:#1a2332,stroke:#4a90d9,color:#e8f0f8
+    style CONTAINER fill:#2d2416,stroke:#d9a441,color:#f8f0e8
+```
+
+### 数据流（文字说明）
+
+1. **`boot_b`** 承载自编译的 `noksu-ds` 内核。它的导出符号 CRC 与原厂内核逐字节相同，
+   因此 `vendor_dlkm` / `system_dlkm` 里全部 286 个厂商模块都能正常加载。
+2. **`init_boot`** 保留原厂 KernelSU LKM。`ksuinit` 通过 kallsyms 地址（`SHN_ABS`）绑定符号，
+   完全绕过 `check_version()` —— 所以 CRC 与它无关。
+3. **KSU 模块** `u2604_mali_host`（v1.1.0）在 `late_start` 阶段拉起 **5 个宿主守护进程**，
+   每个都由带 pidfile 守卫的 supervisor 管理。每个 supervisor 都会把自己和子进程移入
+   **根 cgroup** 且永不退出，从而同时躲过 `PR_SET_PDEATHSIG` 与 Android 的按会话 cgroup 回收。
+   `anland-sock-watch.sh` 还会在每次容器重启后重新指向 Anland 显示套接字别名，
+   `refresh-display.sh` 则在 HyperOS 强杀 presenter 后重新附着它。
+4. **`vkbridge-server`** 通过 unix 套接字（`mali.sock`）暴露 Mali 的 Vulkan，
+   该套接字位于一个 bind mount 上，容器内看到的是 `/opt/mb-sock/mali.sock`。
+5. **容器内部**，`libvulkan_droidbridge.so` 由**绝对路径 ICD** 选中；Zink 跑在 `kopper`
+   Mesa 构建上，`libgbm.so.1` 是重编的 shim。
+6. **`niri-anland`** 在 `/dev/dri/card0` 上合成，并把帧交给 `/run/display.sock` 的 Anland broker，
+   再由 Anland consumer APK 呈现在 Android surface 上。
+7. **Wine** 用三种不同方式走到 D3D11，最终都落在同一块 Mali 设备上。
+
+---
+
+## 仓库结构
+
+```
+.
+├── README.md                              # 本文件
+├── LICENSE                                # GPL-3.0
+├── .gitignore
+├── kernel/
+│   ├── README.md                          # 构建开关、校验器、重打包、刷入/回滚
+│   ├── patches/
+│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+│   │   ├── verify-kernel-artifact.py      # 离线 CRC + BTF + config 闸门
+│   │   └── repack-boot.sh                 # magiskboot 重打包，rm -f kernel_dtb + SHA256 往返校验
+├── host/
+│   ├── README.md
+│   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + 守护进程校验
+│   ├── create-ubuntu2604.sh               # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64
+│   ├── gpufreq-boost/                     # XRING O1 GPU 频率惰性加速（源码 + 容器内 CLI）
+│   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.1.0（仅源码，无 ELF）
+│       ├── README.md                      # 守护进程、refresh-display.sh 逻辑、从源码构建
+│       ├── module.prop
+│       ├── customize.sh
+│       ├── service.sh
+│       ├── sepolicy.rule
+│       ├── install-host-mali.sh
+│       └── persist/                       # 6 个 supervisor + 2 个守护进程 C 源码
+├── container/
+│   ├── README.md
+│   ├── setup-mali-stack.sh                # O3 栈 + libgbm shim + ICD + card0 + 校验
+│   ├── u2604-container-localization.sh     # nosnap 钉死 + PackageKit polkit + zh_CN/Asia-Shanghai
+│   ├── u2604-apps-arm64.sh                 # 10 款 ARM64 非 Snap 应用
+│   ├── gnome-extensions/                   # 自研 GNOME Shell 50 扩展（仅源码）
+│   │   └── android-brightness@u2604/      # 全宽 QS 亮度滑块，位于音量下方 colSpan=2
+│   │       ├── extension.js
+│   │       └── metadata.json
+│   ├── libgbm-shim/shim.c                 # 38 符号转发 shim
+│   ├── mutter-anland/                      # 4 个干净源码补丁 + 重建脚本（无二进制）
+│   │   ├── README.md                       # 补丁顺序、必须加 --prefix=/usr 的说明
+│   │   ├── prepare-source.sh               # Ubuntu src + quilt + Anland + 4 个 u2604 补丁
+│   │   ├── mutter-anland-rebuild.sh        # meson/ninja + 原子部署 + 验收
+│   │   ├── u2604-anland-scroll-invert.patch
+│   │   ├── u2604-touchpad-seat-wrappers.patch
+│   │   ├── u2604-touchpad-bridge-client.patch
+│   │   └── u2604-anland-ondemand-present.patch
+│   ├── xwayland/                           # 智能包装 + 一次性 glamor 验证
+│   │   ├── README.md
+│   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
+│   │   └── xwayland-glamor-verify.sh
+│   ├── niri-anland/
+│   │   ├── build-niri-ubuntu2604.sh       # O3 补丁 + sd-notify 0.5 修正 -> 3 个 .deb
+│   │   ├── config.kdl
+│   │   ├── ubuntu2604-desktop-session
+│   │   └── desktop-session.service
+│   └── wine/
+│       ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│       ├── bin/wine-mali
+│       ├── bin/wine64-box
+│       ├── bin/wineserver-box
+│       └── dxvk_probe.c
+├── docs/
+│   ├── README.md                          # 索引 + 上游 commit 对照
+│   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
+│   ├── kernel-6.18-kabi-report.md
+│   ├── userspace-architecture-report.md
+│   ├── container-recovery.md              # 从零重建 ubuntu2604（64 GB 稀疏）
+│   ├── assets-manifest.md
+│   └── reports/                           # 已脱敏的工程 / 验收报告
+└── repro/
+    ├── README.md
+    ├── dmabuf-test/                       # 发送端 + 接收端 + 着色器 + 脚本（无二进制）
+    └── panvk/                             # kbase-ioctl-fix.py + ICD + caps（无 .so）
+```
+
+---
+
+## 预构建产物 — GitHub Release `v1.0.0`
+
+二进制**不**在 git 里。刷机或安装所需的一切都挂在 release 上：
+
+| 资产 | 是什么 |
+|---|---|
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39） |
+| `niri-anland_26.4.0+anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
+| `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
+| `xwayland_24.1.10-1_arm64.deb` | 配套的 Xwayland server |
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs，Droidspaces App「Import rootfs」格式（约 1.6 GB） |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（约 2.0 GB） |
+
+容器 rootfs 与一键模块的说明见
+[`docs/README-IMPORT.md`](docs/README-IMPORT.md)（中英双语导入指南，含脱敏清单与许可归属）。
+
+内核 `Image` SHA256（同样内嵌在 `ci-out` summary 里）：
+
+```
+721e206940f962c3cb9c04dacd06100943801462251be8da62618ee315f8bb39
+```
+
+三个 `.deb` 由 [`container/niri-anland/build-niri-ubuntu2604.sh`](container/niri-anland/build-niri-ubuntu2604.sh) 构建；
+内核则是把 kABI 补丁与 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) 里描述的 CI 改动
+应用到 `shu0011/dijun-kernel-ci` @ `298abc34`，再跑它的 CI 得到。
+
+---
+
+## 复现指南
+
+下面每一步都对应仓库里的一个脚本，没有任何「然后魔法发生了」。
+
+### 0. 前置条件
+
+```bash
+# 宿主工具链
+sudo apt install -y android-tools-adb android-tools-fastboot python3 bpftool \
+                    magiskboot build-essential
+
+# 设备：KernelSU 可用，boot_b 已备份
+adb shell su -c 'dd if=/dev/block/by-name/boot_b of=/sdcard/boot_b.stock.img'
+adb pull /sdcard/boot_b.stock.img
+```
+
+### 1. 构建并刷入内核 → [`kernel/README.md`](kernel/README.md)
+
+```bash
+# a) 在上游之上应用 CI 补丁
+git clone https://github.com/shu0011/dijun-kernel-ci && cd dijun-kernel-ci
+git checkout 298abc34
+git apply /path/to/repo/kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+# 然后按 kernel/dijun-ci-config.md 调整你的 CI fork
+
+# b) 运行 noksu-ds workflow，取回 ci-out/noksu-ds/out/
+
+# c) 过闸门 —— 必须打印 FINAL GATE: PASS
+python3 /path/to/repo/kernel/verify-kernel-artifact.py \
+    ci-out/noksu-ds/out --variant noksu-ds --stock-dir stock
+
+# d) 重打包 boot.img（剔除伪造的 kernel_dtb，并做往返校验）
+/path/to/repo/kernel/repack-boot.sh \
+    --stock boot_b.stock.img \
+    --kernel ci-out/noksu-ds/out/Image \
+    --out new-boot.img \
+    --expect-sha256 721e206940f962c3cb9c04dacd06100943801462251be8da62618ee315f8bb39
+
+# e) 刷入
+adb reboot bootloader
+fastboot flash boot_b new-boot.img
+fastboot reboot
+```
+
+内核补丁与它三个决定成败的开关
+（`KBUILD_GENDWARFKSYMS_STABLE=1`、`MODVERSIONS=y`、`MODULE_SCMVERSION=y`）在
+[`kernel/README.md`](kernel/README.md) 里有解释。
+
+### 2. 安装 Droidspaces + Anland → [`host/README.md`](host/README.md)
+
+```bash
+# 从 Droidspaces APK 里取出二进制与 boot 模块
+STAGE=/data/local/tmp/ds-install
+adb shell su -c "mkdir -p $STAGE"
+adb push droidspaces-aarch64 busybox-aarch64 boot-module Anland-v5.24.apk "$STAGE/"
+
+adb push host/install-droidspaces.sh /data/local/tmp/
+adb shell su -c 'sh /data/local/tmp/install-droidspaces.sh \
+    --stage /data/local/tmp/ds-install \
+    --anland-apk /data/local/tmp/ds-install/Anland-v5.24.apk'
+
+# 重启，让 boot 模块在正确的 SELinux 上下文里启动 droidspacesd
+adb reboot
+adb shell su -c '/data/local/Droidspaces/bin/droidspaces check'   # 期望 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL
+```
+
+### 3. 创建 Ubuntu 26.04 容器 → [`host/README.md`](host/README.md)
+
+```bash
+STAGE=/data/local/tmp/ds-u2604-stage
+adb shell su -c "mkdir -p $STAGE"
+adb push ubuntu-26.04-resolute-arm64-rootfs.tar.xz "$STAGE/rootfs.tar.xz"
+adb push post_extract_fixes.sh "$STAGE/"
+
+adb push host/create-ubuntu2604.sh /data/local/tmp/
+adb shell su -c 'sh /data/local/tmp/create-ubuntu2604.sh \
+    --stage /data/local/tmp/ds-u2604-stage --name ubuntu2604 --size-gb 32'
+```
+
+### 4. 启动 MaliBridge 宿主 supervisor → [`host/README.md`](host/README.md)
+
+```bash
+STAGE=/data/local/tmp/ds-mali-stage
+adb shell su -c "mkdir -p $STAGE"
+adb push vkbridge-server "$STAGE/"       # 来自 xring-o3-mali-host-2026.11.08-2.tar.zst
+adb push host/ksu-module/u2604_mali_host /data/local/tmp/u2604_mali_host
+adb shell su -c 'sh /data/local/tmp/u2604_mali_host/install-host-mali.sh --stage /data/local/tmp/ds-mali-stage'
+```
+
+### 5. 安装 Mali GPU 栈 → [`container/README.md`](container/README.md)
+
+```bash
+adb push container/libgbm-shim/shim.c /data/local/tmp/
+DS=/data/local/Droidspaces/bin/droidspaces
+adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-mali-stack.sh --stage /opt/mb-sock"
+# 期望：Vulkan 1.3.278 Mali-G925-Immortalis r49p1 · Zink OpenGL 4.6 Core
+```
+
+### 6. 构建桌面 → [`container/README.md`](container/README.md)
+
+```bash
+adb push container/niri-anland /data/local/tmp/niri-anland
+adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
+    'bash /opt/mb-sock/build-niri-ubuntu2604.sh --src /opt/mb-sock/anland-patched.tar.gz'"
+
+# 安装会话包装脚本与 unit，然后启动
+adb shell su -c "$DS -n ubuntu2604 run -- bash -lc '
+    install -m 755 /opt/mb-sock/ubuntu2604-desktop-session /usr/local/bin/
+    install -m 644 /opt/mb-sock/desktop-session.service /etc/systemd/system/
+    install -m 644 /opt/mb-sock/config.kdl /home/ubuntu/.config/niri/config.kdl
+    systemctl daemon-reload && systemctl enable --now desktop-session.service
+    systemctl status desktop-session.service --no-pager -l'"
+```
+
+### 7. 安装 Wine + DXVK → [`container/README.md`](container/README.md)
+
+```bash
+adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-wine-dxvk.sh --stage /opt/mb-sock"
+
+# 随时可手动复验
+adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
+    'HODLL=wowbox64.dll wine-mali Z:\\tmp\\dxvk_probe_x86.exe'"
+adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
+    'wine64-box Z:\\tmp\\dxvk_probe_x64.exe'"
+```
+
+### 8. （可选）重跑 GPU 缓冲实验 → [`repro/README.md`](repro/README.md)
+
+```bash
+bash repro/dmabuf-test/run.sh                      # dma-buf -> VkImage 导入，逐像素校验
+python3 repro/panvk/kbase-ioctl-fix.py <so> --check # PanVK ioctl 号 sanity 检查
+```
+
+---
+
+## 回滚与安全
+
+**在刷任何东西之前**，确认你有一份可读的 `boot_b` 备份：
+
+```bash
+adb shell su -c 'dd if=/dev/block/by-name/boot_b of=/sdcard/boot_b.stock.img'
+adb pull /sdcard/boot_b.stock.img
+sha256sum boot_b.stock.img      # 记录下来
+```
+
+**任何时间、任何理由都能回滚：**
+
+```bash
+adb reboot bootloader
+fastboot flash boot_b boot_b.stock.img
+fastboot reboot
+```
+
+本项目的安全属性：
+
+| 属性 | 为什么重要 |
+|---|---|
+| 绝不触碰 `boot_a` | 最后一根救命稻草的备用槽位 |
+| 绝不触碰 `init_boot` | 任何内核回滚都不会影响 KernelSU LKM |
+| 内核只替换 `boot` 的 `kernel` 载荷 | ramdisk 不会被重签名或改动 |
+| `repack-boot.sh` 往返校验 SHA256 | 损坏的重打包不可能悄悄上机 |
+| `verify-kernel-artifact.py` 以 2786 个 CRC + BTF + config 为闸门 | 会拒绝任何会导致 bootloop 的构建 |
+| 不调整任何分区大小，不用 `fastboot -w`，不用 `flashall` | 这些脚本里不存在数据丢失路径 |
+
+---
+
+## 关键工程坑点与解法
+
+### 1. `magiskboot` 在 6.18 上的 `kernel` / `kernel_dtb` 拆分 —— 两条 bootloop 路径
+
+在 GKI 6.18 上，boot 镜像里的内核载荷是**单个**未压缩 arm64 `Image`
+（内核正文加上追加的 FDT —— jinghu 上为 43,731,456 字节）。`magiskboot unpack` 不会
+把它整体保留，而是靠 DTB 扫描启发式地切开：
+
+```
+kernel      = 22,482,816 B
+kernel_dtb  = 21,248,640 B      # KERNEL_SZ = 两者之和
+```
+
+两半都是承重的。切分点只是 magiskboot 扫描的产物，并非真实边界 —— 这就造成
+**两条互相独立的 bootloop 路径**：
+
+| 错误做法 | 后果 |
+|---|---|
+| `rm kernel_dtb` 后重打包**原始** `kernel` | `KERNEL_SZ` 塌缩到 22,482,816 → `Image` 被**截断** → bootloop |
+| 把新 `Image` 写进 `kernel` 却**保留** `kernel_dtb` | `KERNEL_SZ` 变成 43,731,456 + 21,248,640 → 载荷**重复** → 损坏 |
+
+**唯一正确的组合是两件事都做**：删掉 `kernel_dtb` *并且* 把完整的 `Image` 装成 `kernel`。
+magiskboot 随后会自己重新切分新 Image，`KERNEL_SZ` 就又对了。
+
+因为切分是无损的，重打包后必须成立的不变式是：
+
+```
+sha256(cat kernel kernel_dtb) == sha256(Image)
+```
+
+[`kernel/repack-boot.sh`](kernel/repack-boot.sh) 在产出镜像前正是强制这一点 ——
+只比较 `kernel` 是错的（它只是启发式碎片），只比较大小会漏掉内容损坏。
+已端到端验证：喂给它原厂 `boot.img` 与构建出的 `Image`，能**逐字节**复现已知的
+参考镜像（`b816785a…`），而截断路径得到 `b5b58f0b…` 并被拒绝。
+
+### 2. `KBUILD_GENDWARFKSYMS_STABLE=1` 不是可选项
+
+Droidspaces 官方补丁把被移动的成员包进
+`union { char __kabi_ignored_0; struct sysv_sem sysvsem; }`。这个 `__kabi_ignored` 前缀
+**只在** stable 模式下才被认账 —— `scripts/gendwarfksyms/dwarf.c` 的
+`is_kabi_ignored()` 开头就是 `if (!stable) return false;`。
+
+若不 `export KBUILD_GENDWARFKSYMS_STABLE=1`：
+
+- 补丁仍然能干净地*打上*，
+- 运行时布局仍然*正确*，
+- 但 `task_struct` 的类型串变了，于是**每一个**签名里提到 `struct task_struct *`
+  的导出符号都会得到新 CRC（WildKernels 在 6.18 上实测 **6,388** 个漂移符号），
+  所有厂商模块都会拒载。
+
+因此 `verify-kernel-artifact.py` 会断言 `build.log` 里出现字面串
+`KBUILD_GENDWARFKSYMS_STABLE=1`。
+
+### 3. `adbd` 的 cgroup 回收会杀掉 GPU 桥 —— `PR_SET_PDEATHSIG`
+
+`vkbridge-server` 设了 `PR_SET_PDEATHSIG`，父进程一死内核就 SIGKILL 它。
+在 `adb shell su -c '...'` 下父进程是 adbd 会话，而 adb 一断开 Android 就会回收
+整个按会话的 cgroup。桥会在传帧途中消失，容器里的 Vulkan 客户端拿到
+`ECONNRESET` 或者直接卡死。
+
+**解法分两部分，缺一不可：**
+
+1. 一个**永不退出**的 supervisor，让 PDEATHSIG 永不触发，并在 server 因其他任何原因
+   死掉时重新 exec 它。
+2. 把 supervisor 和 server 都移进**根 cgroup**（把 PID 写进 `/sys/fs/cgroup/cgroup.procs`），
+   让按会话的回收够不着它们。
+
+再加上 `oom_score_adj=0`，避免内存压力时 LMKD 挑中 GPU 桥。
+见 [`host/ksu-module/u2604_mali_host/persist/supervisor.sh`](host/ksu-module/u2604_mali_host/persist/supervisor.sh)。
+
+### 4. 相对路径的 Vulkan ICD 会静默失败
+
+Mali 栈 bundle 里自带的 ICD JSON 写的是：
+
+```json
+{ "ICD": { "library_path": "../../../vkbridge/libvulkan_droidbridge.so" } }
+```
+
+Vulkan loader 会把相对 `library_path` **相对进程 CWD** 解析，而不是相对 JSON 自己所在目录。
+于是它在一个目录下能用，换个目录就返回 `VK_ERROR_INCOMPATIBLE_DRIVER` —— 且完全不提示原因。
+
+**解法：** 永远往系统 ICD 目录里装一份**绝对路径** ICD：
+
+```json
+// /usr/share/vulkan/icd.d/90-droidbridge.json
+{ "ICD": { "library_path": "/opt/mali-stack/current/vkbridge/libvulkan_droidbridge.so",
+           "api_version": "1.4.341" } }
+```
+
+### 5. `sd-notify 0.5` 的 API 变更会打断 `xwayland-satellite`
+
+`xwayland-satellite` 调的是 0.4 API：
+
+```rust
+sd_notify::notify(true, &[b"READY=1"])   // 0.4：第一个参数是 unset_environment
+```
+
+`sd-notify 0.5` 去掉了那个 `bool`。Ubuntu 26.04 带的正是 0.5，于是构建会以 `E0061`
+（参数个数不对）失败。修法是一条幂等的 `sed`（0.5 总是 unset，所以丢掉该标志在行为上等价）：
+
+```bash
+sed -i -E 's|sd_notify::notify\([[:space:]]*(true|false)[[:space:]]*,[[:space:]]*&|sd_notify::notify(\&|g' "$SAT_LIB"
+```
+
+已在 [`container/niri-anland/build-niri-ubuntu2604.sh`](container/niri-anland/build-niri-ubuntu2604.sh) 中处理。
+
+### 6. `WINEDLLOVERRIDES="mscoree,mshtml="` 防的是卡死，不只是噪音
+
+首次 `wineboot --init` 时 Wine 会尝试下载并运行 Mono/Gecko 安装器。在无头容器里这会
+永远挂住 —— `wineboot` 永不返回，prefix 停在半初始化状态。脚本化安装必须禁用这两个组件，
+而 D3D 应用也从不需要它们。
+
+### 7. Hangover 的 `libarm64ecfex.dll` 在 x86_64 上会执行 `HLT #1`
+
+ARM64EC **不是**通用的 x86_64 CPU。给 Hangover 的模拟层喂 64 位 x86 指令流，它会
+执行 `HLT #1` 直接终止进程。这就是 64 位 Windows 二进制**完全无法**走 Hangover 的原因。
+
+### 8. apt 的 Box64 0.3.8 在 39 位 VA 上会崩
+
+XRING O1 跑的是 `VA_BITS=39`（512 GB 用户态范围）。Ubuntu 26.04 打包的 `box64` 是 **0.3.8**，
+它假定 48 位地址空间 —— 一旦 guest 映射超过 512 GB，就会在 dynarec 里 `SIGSEGV`
+或者因坏 trampoline 而 `SIGILL`。**Box64 v0.4.5** 是 VA-aware 的，由 `setup-wine-dxvk.sh`
+从源码构建。
+
+**而且便携版 Wine 构建里的 `wineserver` 本身也是 x86_64**，所以它需要同样处理。
+没有 `WINESERVER=/opt/wine-x64/bin/wineserver-box`，每次 `wine` 调用都会永久阻塞，
+等一个永远不启动（或以 `Exec format error` 死掉）的 server。
+
+### 9. Mali 栈里的 `libgbm.so.1` 硬编码了一条 Arch 构建路径
+
+自带的 shim 会 `dlopen()` `/opt/mesa-kopper-retire-42194036783/candidate/usr/lib/libgbm.so.1.0.0`，
+而 Ubuntu 26.04 上不存在这个文件。`gbm_create_device()` 返回 NULL，所有 EGL/GLES 客户端
+（zink、niri、Xwayland）都以 "failed to create gbm device" 死掉。
+
+**解法：** 针对发行版自己的 libgbm 重编一个等价的转发 shim。
+[`container/libgbm-shim/shim.c`](container/libgbm-shim/shim.c) 导出同样的 **38** 个符号
+（对照随包二进制核过 38/38，无缺无多），并把真实库路径作为编译期常量传入。
+
+### 10. 没有 `renderD*` 节点 —— `card0` 必须手工创建
+
+Droidspaces 的 `--gpu` 镜像表只扫描 `/dev/dri` 里的 **`renderD` 前缀**，所以 `card0`
+永远不会被镜像进容器。而 XRING O1 根本没有 render 节点。容器必须自己建：
+
+```sh
+mknod /dev/dri/card0 c 226 0 && chmod 0666 /dev/dri/card0
+```
+
+已接入 `xring-card0.service`，带 `DefaultDependencies=no` / `Before=graphical.target`。
+
+### 11. `xring_gralloc` 对原版 Anland v5.24 返回 `stride=0`（`usage=0x900`）
+
+原版 `Anland-v5.24.apk` 通过 `ANW_API_CPU` 连接 `SurfaceView` 且不设 producer CPU usage 标志，
+于是 `xring_gralloc` 分配出一块合法的线性 `RGBA_8888` 缓冲
+（`3200×2136×4 = 27,340,800 B`，`afbc header page num 0`）、`usage=0x900` —— **但返回
+`anb->stride == 0`**。原版 Anland 会拒绝它：
+
+```text
+E Anland : buffer format/stride mismatch: requested=1 actual=1 stride=0
+E Anland : only collected 0/4
+```
+
+**解法：** 使用 **`anland-consumer-compat-5.19.apk`**（来自 `collegeming/xring-o3-droidspaces-package`
+的 release `anland-consumer-compat-5.19`，它会把 `stride=0` 回退成 `width` 并保留
+`SecondaryActivity`），并在 [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session)
+里设置 `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`。
+注意 `niri-anland` 把虚拟输出命名为 **`anland-0`**（不是 `Anland-1`）。
+
+---
+
+## 致谢与上游
+
+本项目完全站在别人的工作之上。
+
+| 项目 | 作用 | 链接 |
+|---|---|---|
+| **Droidspaces-OSS**（`ravindu644`） | 容器运行时本体、它的 GKI kABI 补丁、`post_extract_fixes.sh`，以及整个 Android 侧模型 | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) |
+| **dijun-kernel-ci**（`shu0011`） | 构建 CRC 忠实内核的 GKI 6.18 CI；本仓库补丁即对照 `298abc34` 的 diff | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) |
+| **xring-o3-droidspaces-package**（`collegeming`） | O3 Mali 栈 bundle、MaliBridge 宿主 server，以及 Anland consumer compat 构建 | [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) |
+| **anland**（`SuperTurtleDev`） | 显示 broker 与 niri producer，其构建配方产出了桌面的 `.deb` | [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) |
+| **MaliBridge** | 把 Mali 带进 glibc 容器的 Vulkan 桥（`libvulkan_droidbridge.so`） | 见上面的 O3 包 |
+| **hangover**（`AndreRH`） | 带 `wowbox64` / `libwow64fex` / `libarm64ecfex` WoW64 thunk 的 ARM64 Wine | [AndreRH/hangover](https://github.com/AndreRH/hangover) |
+| **box64**（`ptitSeb`） | x86 / x86_64 dynarec；v0.4.5 是第一个 VA-39 安全的版本 | [ptitSeb/box64](https://github.com/ptitSeb/box64) |
+| **dxvk**（`doitsujin`） | D3D8/9/10/11 → Vulkan 翻译，三种架构 | [doitsujin/dxvk](https://github.com/doitsujin/dxvk) |
+
+用到但未 vendored 的其他上游：[niri](https://github.com/YaLTeR/niri)、
+[Smithay](https://github.com/Smithay/Smithay)、
+[xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite)、
+[KernelSU](https://github.com/tiann/KernelSU)、
+[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、
+[AnyKernel3](https://github.com/osm0sis/AnyKernel3)、
+[mali-panvk](https://github.com/JimVulkan/mali-panvk)。
+
+---
+
+## 许可证（License）
+
+[GPL-3.0](LICENSE)。
+
+本仓库只包含原创脚本、补丁与文档，外加为本项目撰写、已脱敏的文档副本。
+这里不再分发任何第三方二进制；release 资产由上面列出的上游源码构建，仍遵循各自许可
+（Droidspaces-OSS 与 MaliBridge 为 GPL-3.0；Hangover、Box64、DXVK 各有自有许可）。
+
+## 贡献（Contributing）
+
+欢迎提 Issue 与 PR，尤其是：
+
+- 其他 `jinghu` 固件版本上的 CRC/BTF 结果，
+- Anland 最后一步 root 授权的真机确认，
+- 兄弟机型 XRING O1（`dijun`、`violin`）的等价方案。
+
+反馈时请附上 `uname -r`、`droidspaces version`，以及
+`python3 kernel/verify-kernel-artifact.py` 的输出。
+
+---
+
+## ⚠️ 免责声明 / Disclaimer
+
+> **本项目为非官方研究项目，与小米（Xiaomi）、玄戒（XRING）、Google 及任何上游项目官方无关。**
+>
+> 仓库内容涉及**自编内核、刷写 boot 分区、KernelSU 模块、SELinux permissive 域**等高危操作，
+> 可能导致**设备变砖、数据丢失、失去保修、无法接收 OTA**。所有操作**风险自负**，
+> 作者不对任何直接或间接损失承担责任。**请务必先完整备份、确认能救砖再动手。**
+>
+> 本项目**不包含**任何厂商专有二进制（Mali 驱动、固件等），也**不用于**规避 DRM、反作弊或任何付费机制；
+> Wine / DXVK / Box64 / FEX 仅用于运行你自己拥有合法授权的软件。
+>
+> 部分流程需要从第三方仓库下载 APK 或内核，其许可与安全性由各自发布者负责，请自行甄别。
+>
+> 若权利人认为本仓库内容侵犯其权益，请通过仓库 Issues 联系，我们会及时删除。
+>
+> 完整条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。
+
+## 许可证
+
+- 本仓库自有代码与文档：**GPL-3.0**（见 [`LICENSE`](LICENSE)）。
+- 仓库内含**第三方补丁**，各自遵循其上游许可，**不适用**本仓库的 GPL-3.0：
+  内核补丁 <code>GPL-2.0-only</code>、mutter 补丁 <code>GPL-2.0-or-later</code>、
+  Mesa 补丁 <code>MIT</code>、xwayland-satellite 相关 <code>MPL-2.0</code>。
+- 逐文件对照表见 [`LICENSES.md`](LICENSES.md)。
+
+## 参考项目与致谢
+
+本项目建立在以下公开工作的基础上。文中仅**参考**其思路、文档与接口，**未复制**任何未声明许可仓库的代码：
+
+| 项目 | 许可 | 在本项目中的作用 |
+|---|---|---|
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK 与 CLI），本仓库为其适配内容 |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 Mali 栈布局与资产校验方式 |
+| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android） |
+| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | 内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
+| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | LKM 形态的 root 方案 |
+| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU 分支参考 |
+| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | 内核 zip 打包模板（AK3） |
+| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 补丁的基础 |
+| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT（同上游） | PanVK 的 pan_kmod kbase 后端分支，本项目补丁基于它 |
+| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | PanVK for Mali 的另一条移植线，交叉验证结论 |
+| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | 内核补丁的最终上游 |
+| [YaLTeR/niri](https://github.com/YaLTeR/niri) | 见上游 | niri 合成器，`niri-anland` 桌面的基础 |
+| [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | MPL-2.0 | 在 niri 下提供 X11 支持 |
+| [Smithay/Smithay](https://github.com/Smithay/Smithay) | MIT | anland 所依赖的 Wayland 合成器框架 |
+| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 用户态翻译 |
+| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 二进制翻译（Wine 路线） |
+| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | ARM64 上的 WoW64 / Wine 支持 |
+| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D9/10/11 → Vulkan 翻译层 |
+
+致谢顺序与重要性无关。若你是上述项目的作者并希望调整署名方式，欢迎提 Issue。
+
+完整版致谢清单见 [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md)。
+
+## AI 工具使用声明
+
+本仓库的代码、脚本与文档在编写过程中使用了以下 AI 工具辅助：
+
+- **Gemini 4 Neon / Hydrogen**
+- **GLM-5.4**
+- **DeepSeek V4.1-Flash** / **DeepSeek V4.0-Pro**
+- **MiniMax M4**
+
+所有 AI 辅助产出的改动均经**人工审阅**并在真机上**实测验证**后才提交；AI 不参与最终判断，
+仓库内容的正确性与安全性仍由维护者负责。
+
+---
+
+<a id="english"></a>
+
+## English
+
+**[返回中文版 / Back to Chinese](#top)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)**
+
+> The complete original English README follows, unchanged.
+
 # Droidspaces on XRING O1 — GKI 6.18 kABI-safe kernel + Ubuntu 26.04 GPU desktop + 3-arch Wine
 
 > **A complete, reproducible recipe for running a GPU-accelerated Linux desktop container on a
