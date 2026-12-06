@@ -30,6 +30,103 @@
 
 ---
 
+## 快速上手（简易使用教程）
+
+> [!CAUTION]
+> ## ⚠️ 刷机红线警告（务必先读）
+>
+> **本教程与 `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` 内核包
+> 仅限「已解锁 Bootloader（BL）」的设备使用！**
+>
+> **未解锁 BL 的越狱 / 临时 root 设备严禁刷入本内核包 —— 否则会触发 AVB 校验失败、
+> 无法开机，直接变砖！**
+>
+> 刷入前请务必确认：① 设备已完成 **Bootloader 解锁**；② 已用 `fastboot boot` /
+> `dd` 等方式**备份原厂 `boot` 分区镜像**；③ 机型为小米平板 7 Ultra（`jinghu`）。
+> **不确定自己是否已解锁 BL 的设备，请不要执行下面第 2 步。**
+
+零基础 6 步，全部资产**直接从 [`v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)
+一个 release 下载**，无需再翻 `v1.0.0`。
+
+### 第 1 步 · 核对前提（不满足就不要往下走）
+
+- 设备：**小米平板 7 Ultra（`jinghu`，XRING O1）**，且 **Bootloader 已解锁**。
+- 已刷好 **KernelSU（LKM 模式）**，`init_boot` 里的 KSU **完全不用动**。
+- 在设备上执行 `uname -r`，输出必须**逐字匹配**：
+
+  ```text
+  6.18.21-android17-5-g284297031c53-abogki553682993-4k
+  ```
+
+  内核版本不一致就**不要刷**，否则大概率开不了机。
+- **先备份原厂 `boot` 分区**（变砖或想回退时唯一救命稻草）：
+
+  ```bash
+  adb shell su -c 'dd if=/dev/block/bootdevice/by-name/boot_b of=/data/local/tmp/boot_b-backup.img'
+  adb pull /data/local/tmp/boot_b-backup.img .
+  ```
+
+### 第 2 步 · 刷入安全内核（⚠️ 再次强调：仅限已解锁 BL 的设备）
+
+> [!CAUTION]
+> **这一步会替换 `boot` 分区里的内核。再次强调：`ak3` 内核包仅限已解锁 Bootloader（BL）的
+> 设备刷入；未解锁 BL 的越狱 / 临时 root 设备严禁刷入内核，否则会直接变砖！**
+
+1. 从 **`v1.1.0`** 下载 `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip`
+   （已从 `v1.0.0` 原样同步过来，字节与 SHA256 完全一致），并核对校验和：
+
+   ```bash
+   sha256sum ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip
+   # 期望：272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4
+   ```
+
+2. 把 zip 推到平板，用 **Kernel Flasher** 直接刷入并**重启**。
+3. 重启后 `uname -r` 应变为 `…-abogki553682993-4k`，且 KernelSU 依旧可用
+   （本内核**不破坏** `init_boot` 的 KernelSU）。
+
+### 第 3 步 · 安装客户端 App
+
+- 安装 **Droidspaces App**（**v7.2.0+**）。
+- 安装 **Anland App**（桌面呈现端）。
+
+### 第 4 步 · 刷入宿主一键模块
+
+从 **`v1.1.0`** 下载 `u2604-host-oneclick-1.1.0.zip`，在 **KernelSU 管理器**里
+「模块 → 从存储安装」选中该 zip，**重启**生效。它会自动完成：
+
+- 配置 **SELinux 规则**，让 `droidspacesd` 在 Enforcing 下正常跑；
+- 磁吸键盘**触控板独占**（仅在容器前台且亮屏时抓取，否则立刻还给 HyperOS）；
+- **亮度 / 音量同步**（含控制中心亮度条修复）；
+- **Anland 守护**与 **GPU 升频**。
+
+### 第 5 步 · 一键导入容器
+
+从 **`v1.1.0`** 下载容器 rootfs，二选一：
+
+- **App 图形界面直导（推荐）**：下载 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz`，
+  推到平板后在 Droidspaces App 里点 **Import rootfs** —— App 自动建 64 GB 稀疏 ext4、
+  解包并跑 `post_extract_fixes.sh`。
+- **命令行导入**：下载 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst`（解压更快），
+  按 [`docs/README-IMPORT.md`](docs/README-IMPORT.md) 的手动 CLI 路径操作。
+
+详细配置勾选项、默认账户与健康检查见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
+
+### 第 6 步 · 启动桌面
+
+在 **Droidspaces App** 里启动容器 → 打开 **Anland App**，即可进入
+**120Hz GNOME 50 + PanVK** 桌面（Mali-G925-Immortalis MC16，16 核全开）。
+
+> [!CAUTION]
+> ## ⚠️ 再次提醒（请反复确认）
+>
+> **严禁在未解锁 Bootloader（BL）的越狱 / 临时 root 设备上刷入 `ak3` 内核包
+> —— 否则会直接变砖！** 本内核包与上述刷机流程**仅限已解锁 BL 的设备**使用。
+>
+> 如需回滚：把第 1 步备份的原厂 `boot.img` 用 `fastboot flash boot` 刷回即可
+> （`boot` / `boot_b` 按你的槽位选对）。
+
+---
+
 ## 目标平台
 
 | 项 | 值 |
@@ -220,11 +317,11 @@ flowchart TD
 
 ---
 
-## 预构建产物 — GitHub Releases `v1.1.0`（Latest）+ `v1.0.0`（内核）
+## 预构建产物 — GitHub Releases `v1.1.0`（Latest，含内核包）+ `v1.0.0`（原始内核 release）
 
 二进制**不**在 git 里。刷机或安装所需的一切都挂在 release 上。
 
-### `v1.1.0`（Latest）— PanVK 容器 rootfs + KSU 一键模块
+### `v1.1.0`（Latest）— PanVK 容器 rootfs + KSU 一键模块 + 预构建 kABI 安全内核
 
 **[⬇ 前往 Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
 
@@ -233,14 +330,20 @@ flowchart TD
 | `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs — **Droidspaces App「Import rootfs」一键导入**格式 | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（解压更快） | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **已从 `v1.0.0` 原样同步到此，便于一站式下载**；⚠️ **仅限已解锁 Bootloader（BL）的设备刷入，未解锁 BL 的越狱 / 临时 root 设备严禁刷入，否则直接变砖** | 20,556,245 B | `272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4` |
 | `README-IMPORT.md` | 中英双语导入指南（含脱敏清单与许可归属） | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | 脱敏后的容器配置模板（`static_nat_ip` 与 `uuid` 留空） | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | 上述 5 个公开文件的校验和 | 498 B | `dae527b73b85ea57ac2e2720b4ea452475c01503f8236ea5ef35854d9b647713` |
+| `SHA256SUMS` | 上述 6 个公开文件的校验和 | 622 B | `13b70af39ed81f6ad42040196cba2141d26ee1b98f22b9f84aa4c22c88a8f72d` |
+
+> [!CAUTION]
+> **⚠️ `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` 仅限已解锁 Bootloader（BL）的
+> 设备刷入；未解锁 BL 的越狱 / 临时 root 设备严禁刷入内核，否则会触发 AVB 校验失败、直接变砖！**
+> 刷机完整流程见上文 [「快速上手（简易使用教程）」](#快速上手简易使用教程)。
 
 下载后先校验：
 
 ```bash
-sha256sum -c SHA256SUMS      # 5 项全部 OK
+sha256sum -c SHA256SUMS      # 6 项全部 OK
 ```
 
 **`v1.1.0` 亮点**
@@ -261,13 +364,14 @@ sha256sum -c SHA256SUMS      # 5 项全部 OK
 容器 rootfs 与一键模块的完整说明见
 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)（中英双语导入指南，含脱敏清单与许可归属）。
 
-### `v1.0.0` — 预构建 GKI 6.18.21 kABI 安全内核（仍在此 release）
+### `v1.0.0` — 预构建 GKI 6.18.21 kABI 安全内核（原始 release）+ `niri-anland` 路线 `.deb`
 
-**预构建内核仍然只在 `v1.0.0` 上**，`v1.1.0` 不重复分发：
+**内核包 `ak3-…zip` 现已同步到 `v1.1.0`**（字节与 SHA256 完全一致），`v1.1.0` 下即可一站式
+取齐；`v1.0.0` 仍保留原文件与三个 `niri-anland` 路线 `.deb`：
 
 | 资产 | 是什么 |
 |---|---|
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39） |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **已同步到 `v1.1.0`；⚠️ 仅限已解锁 BL 设备刷入，越狱 / 未解锁 BL 设备刷入直接变砖** |
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | 配套的 Xwayland server |
@@ -967,12 +1071,12 @@ flowchart TD
 
 ---
 
-## Prebuilt artifacts — GitHub Releases `v1.1.0` (Latest) + `v1.0.0` (kernel)
+## Prebuilt artifacts — GitHub Releases `v1.1.0` (Latest, incl. kernel) + `v1.0.0` (original kernel release)
 
 Binaries are **not** in git. Everything you need to flash or install is attached to the
 releases.
 
-### `v1.1.0` (Latest) — PanVK container rootfs + KSU one-click module
+### `v1.1.0` (Latest) — PanVK container rootfs + KSU one-click module + prebuilt kABI-safe kernel
 
 **[⬇ Go to Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
 
@@ -981,14 +1085,21 @@ releases.
 | `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs — **Droidspaces App "Import rootfs" one-click import** format | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (faster to extract) | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **synced verbatim from `v1.0.0` for one-stop downloading**; ⚠️ **unlocked-Bootloader (BL) devices ONLY — jailbroken / temporary-root devices with a locked BL must never flash it or they will be hard-bricked** | 20,556,245 B | `272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4` |
 | `README-IMPORT.md` | bilingual (ZH/EN) import guide, with the de-identification list and licence attribution | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | de-identified container config template (`static_nat_ip` and `uuid` blanked) | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | checksums of the five public files above | 498 B | `dae527b73b85ea57ac2e2720b4ea452475c01503f8236ea5ef35854d9b647713` |
+| `SHA256SUMS` | checksums of the six public files above | 622 B | `13b70af39ed81f6ad42040196cba2141d26ee1b98f22b9f84aa4c22c88a8f72d` |
+
+> [!CAUTION]
+> **⚠️ `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` may ONLY be flashed on devices
+> with an unlocked Bootloader (BL); jailbroken / temporary-root devices with a locked BL must
+> NEVER flash this kernel — it triggers an AVB verification failure and hard-bricks the device!**
+> See the [“Quick start” walkthrough](#快速上手简易使用教程) above for the full flashing flow.
 
 Verify after downloading:
 
 ```bash
-sha256sum -c SHA256SUMS      # all 5 entries OK
+sha256sum -c SHA256SUMS      # all 6 entries OK
 ```
 
 **`v1.1.0` highlights**
@@ -1014,13 +1125,15 @@ The container rootfs and the one-click module are fully documented in
 [`docs/README-IMPORT.md`](docs/README-IMPORT.md) (bilingual import guide, with the
 de-identification list and licence attribution).
 
-### `v1.0.0` — prebuilt GKI 6.18.21 kABI-safe kernel (still on this release)
+### `v1.0.0` — prebuilt GKI 6.18.21 kABI-safe kernel (original release) + `niri-anland` route `.deb`s
 
-**The prebuilt kernel is still only on `v1.0.0`**; `v1.1.0` does not redistribute it:
+**The `ak3-…zip` kernel package is now also mirrored onto `v1.1.0`** (byte-identical, same SHA256),
+so everything can be downloaded from `v1.1.0` in one stop; `v1.0.0` still keeps the original file
+plus the three `niri-anland` route `.deb`s:
 
 | Asset | What it is |
 |---|---|
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **also on `v1.1.0`; ⚠️ unlocked-BL devices ONLY, jailbroken / locked-BL devices will be hard-bricked** |
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | matching Xwayland server |
