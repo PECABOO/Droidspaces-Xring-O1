@@ -35,11 +35,14 @@
 > [!CAUTION]
 > ## ⚠️ 刷机红线警告（务必先读）
 >
-> **本教程与 `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` 内核包
+> **本教程与 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` 内核镜像
 > 仅限「已解锁 Bootloader（BL）」的设备使用！**
 >
-> **未解锁 BL 的越狱 / 临时 root 设备严禁刷入本内核包 —— 否则会触发 AVB 校验失败、
+> **未解锁 BL 的越狱 / 临时 root 设备严禁刷入本内核 —— 否则会触发 AVB 校验失败、
 > 无法开机，直接变砖！**
+>
+> **🔑 本 `boot.img` 不含 KernelSU（`noksu` 纯净内核）—— 需要通过 `init_boot` 分区实现
+> KernelSU（LKM 模式）。刷入 `boot` 分区不会影响你已经刷好的 `init_boot` KernelSU。**
 >
 > 刷入前请务必确认：① 设备已完成 **Bootloader 解锁**；② 已用 `fastboot boot` /
 > `dd` 等方式**备份原厂 `boot` 分区镜像**；③ 机型为小米平板 7 Ultra（`jinghu`）。
@@ -69,20 +72,35 @@
 ### 第 2 步 · 刷入安全内核（⚠️ 再次强调：仅限已解锁 BL 的设备）
 
 > [!CAUTION]
-> **这一步会替换 `boot` 分区里的内核。再次强调：`ak3` 内核包仅限已解锁 Bootloader（BL）的
+> **这一步会替换 `boot` 分区里的内核。再次强调：本 `boot.img` 仅限已解锁 Bootloader（BL）的
 > 设备刷入；未解锁 BL 的越狱 / 临时 root 设备严禁刷入内核，否则会直接变砖！**
+>
+> **🔑 本 `boot.img` 不含 KernelSU（`noksu` 纯净内核）—— KernelSU 需要通过 `init_boot` 分区
+> 以 LKM 模式实现。刷入 `boot` 分区不会影响你已经刷好的 `init_boot` KernelSU。**
 
-1. 从 **`v1.1.0`** 下载 `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip`
-   （已从 `v1.0.0` 原样同步过来，字节与 SHA256 完全一致），并核对校验和：
+1. 从 **`v1.1.0`** 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`
+   （GKI v4 纯内核镜像，`ramdisk_size == 0`，96 MiB / 100,663,296 字节，**无需解包**），
+   并核对校验和：
 
    ```bash
-   sha256sum ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip
-   # 期望：272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4
+   sha256sum boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img
+   # 期望：b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e
    ```
 
-2. 把 zip 推到平板，用 **Kernel Flasher** 直接刷入并**重启**。
+2. **无需解包**，直接刷入 `boot` 分区（二选一）：
+
+   ```bash
+   # 方式 A：fastboot（按你的槽位选对 boot / boot_b）
+   fastboot flash boot boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img
+   fastboot reboot
+   ```
+
+   **方式 B**：把 `.img` 推到平板，用 **Kernel Flasher** 直接选择该 `boot.img` 刷入 `boot`
+   分区并**重启**。
+
 3. 重启后 `uname -r` 应变为 `…-abogki553682993-4k`，且 KernelSU 依旧可用
-   （本内核**不破坏** `init_boot` 的 KernelSU）。
+   —— **本 `boot.img` 不含 KernelSU（`noksu`），你的 KernelSU 来自 `init_boot` 分区
+   （LKM 模式），刷 `boot` 分区不会影响它。**
 
 ### 第 3 步 · 安装客户端 App
 
@@ -119,8 +137,11 @@
 > [!CAUTION]
 > ## ⚠️ 再次提醒（请反复确认）
 >
-> **严禁在未解锁 Bootloader（BL）的越狱 / 临时 root 设备上刷入 `ak3` 内核包
-> —— 否则会直接变砖！** 本内核包与上述刷机流程**仅限已解锁 BL 的设备**使用。
+> **严禁在未解锁 Bootloader（BL）的越狱 / 临时 root 设备上刷入本 `boot.img`
+> —— 否则会直接变砖！** 本内核镜像与上述刷机流程**仅限已解锁 BL 的设备**使用。
+>
+> **🔑 本 `boot.img` 不含 KernelSU（`noksu` 纯净内核）—— KernelSU 需要通过 `init_boot` 分区
+> 以 LKM 模式实现；刷入 `boot` 分区不会影响你已经刷好的 `init_boot` KernelSU。**
 >
 > 如需回滚：把第 1 步备份的原厂 `boot.img` 用 `fastboot flash boot` 刷回即可
 > （`boot` / `boot_b` 按你的槽位选对）。
@@ -330,14 +351,18 @@ flowchart TD
 | `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs — **Droidspaces App「Import rootfs」一键导入**格式 | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（解压更快） | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **已从 `v1.0.0` 原样同步到此，便于一站式下载**；⚠️ **仅限已解锁 Bootloader（BL）的设备刷入，未解锁 BL 的越狱 / 临时 root 设备严禁刷入，否则直接变砖** | 20,556,245 B | `272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4` |
+| `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **预构建 kABI 安全内核 `boot.img`（`noksu-ds`，VA=39，GKI v4 纯内核，`ramdisk_size == 0`）— 无需解包，直接 `fastboot flash boot` 或用 Kernel Flasher 刷入 `boot` 分区**；⚠️ **本 `boot.img` 不含 KernelSU（`noksu`），需要通过 `init_boot` 分区实现 KernelSU（LKM 模式），刷 `boot` 不影响已刷好的 `init_boot` KernelSU**；⚠️ **仅限已解锁 Bootloader（BL）的设备使用，越狱 / 未解锁 BL 的设备刷入会直接变砖** | 96 MiB（100,663,296 B） | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
 | `README-IMPORT.md` | 中英双语导入指南（含脱敏清单与许可归属） | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | 脱敏后的容器配置模板（`static_nat_ip` 与 `uuid` 留空） | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | 上述 6 个公开文件的校验和 | 622 B | `13b70af39ed81f6ad42040196cba2141d26ee1b98f22b9f84aa4c22c88a8f72d` |
+| `SHA256SUMS` | 上述 6 个公开文件的校验和 | 623 B | `8c23d0d996b6b181a038de8ad6a1c66211f676d0a987c9287b279d29ca29dc48` |
 
 > [!CAUTION]
-> **⚠️ `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` 仅限已解锁 Bootloader（BL）的
+> **⚠️ `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` 仅限已解锁 Bootloader（BL）的
 > 设备刷入；未解锁 BL 的越狱 / 临时 root 设备严禁刷入内核，否则会触发 AVB 校验失败、直接变砖！**
+>
+> **🔑 本 `boot.img` 不含 KernelSU（`noksu` 纯净内核）—— 需要通过 `init_boot` 分区实现 KernelSU
+> （LKM 模式）；刷入 `boot` 分区不会影响你已经刷好的 `init_boot` KernelSU。**
+>
 > 刷机完整流程见上文 [「快速上手（简易使用教程）」](#快速上手简易使用教程)。
 
 下载后先校验：
@@ -366,12 +391,13 @@ sha256sum -c SHA256SUMS      # 6 项全部 OK
 
 ### `v1.0.0` — 预构建 GKI 6.18.21 kABI 安全内核（原始 release）+ `niri-anland` 路线 `.deb`
 
-**内核包 `ak3-…zip` 现已同步到 `v1.1.0`**（字节与 SHA256 完全一致），`v1.1.0` 下即可一站式
-取齐；`v1.0.0` 仍保留原文件与三个 `niri-anland` 路线 `.deb`：
+**`v1.1.0` 的内核资产已改为 `boot.img` 直刷格式**（`boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`，
+GKI v4 纯内核、`ramdisk_size == 0`，无需解包）；`v1.0.0` 仍保留原 AnyKernel3 zip 与三个
+`niri-anland` 路线 `.deb`：
 
 | 资产 | 是什么 |
 |---|---|
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **已同步到 `v1.1.0`；⚠️ 仅限已解锁 BL 设备刷入，越狱 / 未解锁 BL 设备刷入直接变砖** |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **仅存在于 `v1.0.0`；`v1.1.0` 已改用 `boot-…img` 直刷镜像**；⚠️ 仅限已解锁 BL 设备刷入，越狱 / 未解锁 BL 设备刷入直接变砖 |
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | 配套的 Xwayland server |
@@ -1085,15 +1111,20 @@ releases.
 | `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs — **Droidspaces App "Import rootfs" one-click import** format | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (faster to extract) | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **synced verbatim from `v1.0.0` for one-stop downloading**; ⚠️ **unlocked-Bootloader (BL) devices ONLY — jailbroken / temporary-root devices with a locked BL must never flash it or they will be hard-bricked** | 20,556,245 B | `272c9539fe00f59904cabdc1f7cb5cff22bd34f87a02c245611823131f0f63b4` |
+| `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **prebuilt kABI-safe kernel `boot.img` (`noksu-ds`, VA=39, GKI v4 pure kernel, `ramdisk_size == 0`) — no unpacking needed, flash straight to the `boot` partition with `fastboot flash boot` or Kernel Flasher**; ⚠️ **this `boot.img` does NOT contain KernelSU (`noksu`) — KernelSU must be provided through the `init_boot` partition (LKM mode), and flashing `boot` does not affect the KernelSU already in `init_boot`**; ⚠️ **unlocked-Bootloader (BL) devices ONLY — jailbroken / locked-BL devices that flash it will be hard-bricked** | 96 MiB (100,663,296 B) | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
 | `README-IMPORT.md` | bilingual (ZH/EN) import guide, with the de-identification list and licence attribution | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | de-identified container config template (`static_nat_ip` and `uuid` blanked) | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | checksums of the six public files above | 622 B | `13b70af39ed81f6ad42040196cba2141d26ee1b98f22b9f84aa4c22c88a8f72d` |
+| `SHA256SUMS` | checksums of the six public files above | 623 B | `8c23d0d996b6b181a038de8ad6a1c66211f676d0a987c9287b279d29ca29dc48` |
 
 > [!CAUTION]
-> **⚠️ `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` may ONLY be flashed on devices
+> **⚠️ `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` may ONLY be flashed on devices
 > with an unlocked Bootloader (BL); jailbroken / temporary-root devices with a locked BL must
 > NEVER flash this kernel — it triggers an AVB verification failure and hard-bricks the device!**
+>
+> **🔑 This `boot.img` does NOT contain KernelSU (a `noksu` clean kernel) — KernelSU must be
+> provided through the `init_boot` partition (LKM mode); flashing the `boot` partition does not
+> affect the KernelSU you already have in `init_boot`.**
+>
 > See the [“Quick start” walkthrough](#快速上手简易使用教程) above for the full flashing flow.
 
 Verify after downloading:
@@ -1127,13 +1158,14 @@ de-identification list and licence attribution).
 
 ### `v1.0.0` — prebuilt GKI 6.18.21 kABI-safe kernel (original release) + `niri-anland` route `.deb`s
 
-**The `ak3-…zip` kernel package is now also mirrored onto `v1.1.0`** (byte-identical, same SHA256),
-so everything can be downloaded from `v1.1.0` in one stop; `v1.0.0` still keeps the original file
-plus the three `niri-anland` route `.deb`s:
+**`v1.1.0`'s kernel asset is now a directly flashable `boot.img`**
+(`boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`, a GKI v4 pure-kernel image with
+`ramdisk_size == 0`, no unpacking needed); `v1.0.0` still keeps the original AnyKernel3 zip plus
+the three `niri-anland` route `.deb`s:
 
 | Asset | What it is |
 |---|---|
-| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **also on `v1.1.0`; ⚠️ unlocked-BL devices ONLY, jailbroken / locked-BL devices will be hard-bricked** |
+| `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **only on `v1.0.0`; `v1.1.0` now ships the directly flashable `boot-…img` image instead**; ⚠️ unlocked-BL devices ONLY, jailbroken / locked-BL devices will be hard-bricked |
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | matching Xwayland server |
