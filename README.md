@@ -220,9 +220,50 @@ flowchart TD
 
 ---
 
-## 预构建产物 — GitHub Release `v1.0.0`
+## 预构建产物 — GitHub Releases `v1.1.0`（Latest）+ `v1.0.0`（内核）
 
-二进制**不**在 git 里。刷机或安装所需的一切都挂在 release 上：
+二进制**不**在 git 里。刷机或安装所需的一切都挂在 release 上。
+
+### `v1.1.0`（Latest）— PanVK 容器 rootfs + KSU 一键模块
+
+**[⬇ 前往 Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
+
+| 资产 | 用途 | 体积 | SHA256 |
+|---|---|---|---|
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs — **Droidspaces App「Import rootfs」一键导入**格式 | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（解压更快） | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
+| `README-IMPORT.md` | 中英双语导入指南（含脱敏清单与许可归属） | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
+| `container.config.template` | 脱敏后的容器配置模板（`static_nat_ip` 与 `uuid` 留空） | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
+| `SHA256SUMS` | 上述 5 个公开文件的校验和 | 498 B | `dae527b73b85ea57ac2e2720b4ea452475c01503f8236ea5ef35854d9b647713` |
+
+下载后先校验：
+
+```bash
+sha256sum -c SHA256SUMS      # 5 项全部 OK
+```
+
+**`v1.1.0` 亮点**
+
+- **PanVK 16 核直驱开源图形栈** — rootfs 主 GPU 栈为 `GPU_STACK=panvk`（Mali-G925-Immortalis
+  **MC16** 16 核全开），全程开源 Mesa / PanVK 直驱，**宿主侧不需要任何 GPU 组件**。
+- **KSU 一键模块** `u2604-host-oneclick-1.1.0.zip` — 一个 zip 装齐 5 个宿主守护进程；含磁吸键盘
+  **触控板 `EVIOCGRAB` 独占锁定**（仅在容器 bridge 已连接 ∧ consumer 在前台 ∧ 屏幕亮时抓取，
+  否则立刻 `EVIOCREVOKE` 还给 HyperOS），以及 **`refresh-display.sh` 修复**：新的 `attached()`
+  判定要求 broker 上 **≥2 条 ESTABLISHED** 连接且 consumer 进程存活，
+  修掉了「consumer 被 HyperOS 强杀后仍判 already attached → 桌面无 presenter、无法自愈」。
+- **控制中心亮度条修复** — 自研 GNOME Shell 扩展 `android-brightness@u2604` 以 `colSpan=2`
+  全宽渲染，**紧邻音量条下方**，不再是挤在右侧的窄条。
+- **Droidspaces App `.tar.xz` 一键导入** — 把 `…-public-rootfs.tar.xz` 推到平板后在 App 里点
+  **Import rootfs** 即可，App 自动建 64 GB 稀疏 ext4、解包并跑 `post_extract_fixes.sh`，
+  PC 侧不再需要 `zstd` / GNU `tar`。
+
+容器 rootfs 与一键模块的完整说明见
+[`docs/README-IMPORT.md`](docs/README-IMPORT.md)（中英双语导入指南，含脱敏清单与许可归属）。
+
+### `v1.0.0` — 预构建 GKI 6.18.21 kABI 安全内核（仍在此 release）
+
+**预构建内核仍然只在 `v1.0.0` 上**，`v1.1.0` 不重复分发：
 
 | 资产 | 是什么 |
 |---|---|
@@ -230,12 +271,10 @@ flowchart TD
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | 配套的 Xwayland server |
-| `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） |
-| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs，Droidspaces App「Import rootfs」格式（约 1.6 GB） |
-| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（约 2.0 GB） |
 
-容器 rootfs 与一键模块的说明见
-[`docs/README-IMPORT.md`](docs/README-IMPORT.md)（中英双语导入指南，含脱敏清单与许可归属）。
+> `v1.1.0` 的 PanVK rootfs 用的是 5 补丁 `libmutter-18.so.0.0.0`（含按需呈帧
+> `ANLAND_ON_DEMAND_PRESENT`）与智能包装版 `Xwayland 2:24.1.10-1`，
+> 已内建在 rootfs 里，**不需要**上面这三个 `.deb`；它们是 `niri-anland` 路线的资产。
 
 内核 `Image` SHA256（同样内嵌在 `ci-out` summary 里）：
 
@@ -928,10 +967,56 @@ flowchart TD
 
 ---
 
-## Prebuilt artifacts — GitHub Release `v1.0.0`
+## Prebuilt artifacts — GitHub Releases `v1.1.0` (Latest) + `v1.0.0` (kernel)
 
 Binaries are **not** in git. Everything you need to flash or install is attached to the
-release:
+releases.
+
+### `v1.1.0` (Latest) — PanVK container rootfs + KSU one-click module
+
+**[⬇ Go to Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
+
+| Asset | What it is for | Size | SHA256 |
+|---|---|---|---|
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs — **Droidspaces App "Import rootfs" one-click import** format | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
+| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (faster to extract) | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
+| `README-IMPORT.md` | bilingual (ZH/EN) import guide, with the de-identification list and licence attribution | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
+| `container.config.template` | de-identified container config template (`static_nat_ip` and `uuid` blanked) | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
+| `SHA256SUMS` | checksums of the five public files above | 498 B | `dae527b73b85ea57ac2e2720b4ea452475c01503f8236ea5ef35854d9b647713` |
+
+Verify after downloading:
+
+```bash
+sha256sum -c SHA256SUMS      # all 5 entries OK
+```
+
+**`v1.1.0` highlights**
+
+- **PanVK 16-core direct-drive open-source graphics stack** — the rootfs's primary GPU stack is
+  `GPU_STACK=panvk` (Mali-G925-Immortalis **MC16**, all 16 cores), pure open-source Mesa / PanVK
+  driving the GPU directly, so **nothing is needed on the host side for graphics**.
+- **KSU one-click module** `u2604-host-oneclick-1.1.0.zip` — a single zip deploys all 5 host daemons;
+  includes magnetic-keyboard **touchpad `EVIOCGRAB` exclusive locking** (grabs only while the
+  container bridge is connected ∧ the consumer is in the foreground ∧ the screen is on, otherwise it
+  immediately `EVIOCREVOKE`s back to HyperOS), plus the **`refresh-display.sh` fix**: the new
+  `attached()` check requires **≥2 ESTABLISHED** connections on the broker *and* a live consumer
+  process, which fixes "consumer force-stopped by HyperOS but still judged already attached → no
+  presenter on the desktop, never self-healing".
+- **Control-centre brightness slider fix** — the in-house GNOME Shell extension
+  `android-brightness@u2604` renders full-width with `colSpan=2`, **immediately below the volume
+  slider**, instead of being squeezed into a narrow strip on the right.
+- **Droidspaces App `.tar.xz` one-click import** — push `…-public-rootfs.tar.xz` to the tablet, tap
+  **Import rootfs** in the App, and it creates the 64 GB sparse ext4, extracts and runs
+  `post_extract_fixes.sh` for you; `zstd` / GNU `tar` are no longer needed on the PC side.
+
+The container rootfs and the one-click module are fully documented in
+[`docs/README-IMPORT.md`](docs/README-IMPORT.md) (bilingual import guide, with the
+de-identification list and licence attribution).
+
+### `v1.0.0` — prebuilt GKI 6.18.21 kABI-safe kernel (still on this release)
+
+**The prebuilt kernel is still only on `v1.0.0`**; `v1.1.0` does not redistribute it:
 
 | Asset | What it is |
 |---|---|
@@ -939,13 +1024,10 @@ release:
 | `niri-anland_26.4.0+anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
 | `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | matching Xwayland server |
-| `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) |
-| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs, Droidspaces App "Import rootfs" format (~1.6 GB) |
-| `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (~2.0 GB) |
 
-The container rootfs and the one-click module are documented in
-[`docs/README-IMPORT.md`](docs/README-IMPORT.md) (bilingual import guide, with the
-de-identification list and licence attribution).
+> The `v1.1.0` PanVK rootfs ships the 5-patch `libmutter-18.so.0.0.0` (incl. on-demand present
+> `ANLAND_ON_DEMAND_PRESENT`) and the smart-wrapper `Xwayland 2:24.1.10-1` built in, so it does
+> **not** need the three `.deb`s above; those are the assets for the `niri-anland` route.
 
 Kernel `Image` SHA256 (also embedded in `ci-out` summary):
 
