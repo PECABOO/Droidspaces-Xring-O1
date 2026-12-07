@@ -875,28 +875,38 @@ E Anland : only collected 0/4
 
 ## 参考项目与致谢
 
-本项目建立在以下公开工作的基础上。文中仅**参考**其思路、文档与接口，**未复制**任何未声明许可仓库的代码：
+本项目建立在以下公开工作的基础上。为避免混淆，下表明确区分**「实际直接使用 / 直接上游」**与**「仅作调研参考 / 可选组件」**；文中仅**参考**未声明许可仓库的思路、文档与接口，**未复制**其代码：
 
-| 项目 | 许可 | 在本项目中的作用 |
+### 1. 实际直接使用 / 直接上游
+
+| 项目 | 许可 | 在本项目中的实际作用 |
 |---|---|---|
-| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK 与 CLI），本仓库为其适配内容 |
-| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 Mali 栈布局与资产校验方式 |
-| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android） |
-| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | 内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
-| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | LKM 形态的 root 方案 |
-| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU 分支参考 |
-| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | 内核 zip 打包模板（AK3） |
-| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 补丁的基础 |
-| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT（同上游） | PanVK 的 pan_kmod kbase 后端分支，本项目补丁基于它 |
-| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | PanVK for Mali 的另一条移植线，交叉验证结论 |
-| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | 内核补丁的最终上游 |
-| [YaLTeR/niri](https://github.com/YaLTeR/niri) | 见上游 | niri 合成器，`niri-anland` 桌面的基础 |
-| [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | MPL-2.0 | 在 niri 下提供 X11 支持 |
-| [Smithay/Smithay](https://github.com/Smithay/Smithay) | MIT | anland 所依赖的 Wayland 合成器框架 |
-| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 用户态翻译 |
-| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 二进制翻译（Wine 路线） |
-| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | ARM64 上的 WoW64 / Wine 支持 |
-| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D9/10/11 → Vulkan 翻译层 |
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK、CLI、KSU 启动模块，现役已同步 `v7.3.0`） |
+| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | GKI 6.18 CRC 忠实内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
+| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Linux GKI 内核最终上游 |
+| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM 形态 root 方案 |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 MaliBridge 宿主栈布局与资产校验方式 |
+| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android）与 `mutter-anland` 补丁基础 |
+| [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) | GPL-2.0-or-later | 现役 GNOME 50 主力桌面 `mutter-anland 50.1` 的直接上游（承载按需渲染 v2、水平滚动反向、触控板桥接补丁） |
+| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 与 Native Panfrost 的最终上游 |
+| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT（同上游） | Mali `mali_kbase` CSF 后端上游（`main` PanVK 与 `panfrost-9300` Native Panfrost；本项目已贡献 [PR #2](https://github.com/Alhkxsj/mesa/pull/2) / [PR #3](https://github.com/Alhkxsj/mesa/pull/3)） |
+| [PECABOO/mesa-panvk-xring-o1](https://github.com/PECABOO/mesa-panvk-xring-o1) | MIT | 本项目维护的 `Alhkxsj/mesa` 官方 Fork，承载 XRING O1 16 核 PanVK（`xring-o1`）与 Native Panfrost（`xring-o1-native-panfrost`）双主线补丁 |
+| [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT | Mali `/dev/mali0` kbase 下的 Xwayland DRI3 dma-buf 直通实现（解决 X11 Vulkan `vkcube --wsi xcb` swapchain 失败；本项目已贡献 [PR #1](https://github.com/eMoonT/xwayland-kbase/pull/1) / [PR #2](https://github.com/eMoonT/xwayland-kbase/pull/2) / [PR #3](https://github.com/eMoonT/xwayland-kbase/pull/3)） |
+| [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | MIT | Xwayland 上游源码基础 |
+| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | ARM64 原生 Wine（`11.16`），已落地 Steam 兼容层（含 `libarm64ecfex` / `libwow64fex` / `wowbox64`） |
+| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 用户态翻译引擎（通过 Hangover `libarm64ecfex.dll` / `libwow64fex.dll` 实际运行） |
+| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 动态重编译（通过 Hangover `wowbox64.dll` 与早期 VA=39 适配使用） |
+| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D8/9/10/11 → Vulkan 翻译层（已实测 `v2.7.1` arm64ec 经 PanVK 600 帧通过） |
+| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | `v1.0.0` AK3 内核 zip 打包模板（`v1.1.0` 起已改为直刷 `boot.img`） |
+
+### 2. 仅参考 / 交叉验证 / 可选上游（未在本项目主力 GNOME 镜像中直接使用）
+
+| 项目 | 许可 | 说明 |
+|---|---|---|
+| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | 早期 PanVK for Mali 移植线，仅用于交叉验证结论，未合入其代码 |
+| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | 早期 KernelSU 分支调研参考，未在本机或发布包中使用 |
+| [YaLTeR/niri](https://github.com/YaLTeR/niri) / [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) / [Smithay/Smithay](https://github.com/Smithay/Smithay) | GPL-3.0 / MPL-2.0 / MIT | `SuperTurtleDev/anland` 另一套可选桌面 `niri-anland` 的上游依赖；本项目主力发布镜像使用 GNOME 50 + `mutter-anland`，仅在早期对比/可选方案中提及 |
+| 酷安 `@ayyy7128`（[原帖](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)） | 社区分享 | 未解锁 BL 临时 Root 设备免刷 `boot` 加载 Droidspaces 的 KSU 模块参考（本项目未实测） |
 
 致谢顺序与重要性无关。若你是上述项目的作者并希望调整署名方式，欢迎提 Issue。
 
@@ -1708,32 +1718,44 @@ When reporting, please include `uname -r`, `droidspaces version`, and the output
   Mesa 补丁 <code>MIT</code>、xwayland-satellite 相关 <code>MPL-2.0</code>。
 - 逐文件对照表见 [`LICENSES.md`](LICENSES.md)。
 
-## 参考项目与致谢
+## References & Acknowledgements
 
-本项目建立在以下公开工作的基础上。文中仅**参考**其思路、文档与接口，**未复制**任何未声明许可仓库的代码：
+This project builds on the public work below. To keep attribution accurate, the tables explicitly separate **actually used / direct upstreams** from **research references / optional components**. For repositories without a declared license, only concepts, documentation, and interfaces are referenced — no code is copied.
 
-| 项目 | 许可 | 在本项目中的作用 |
+### 1. Actually used / direct upstreams
+
+| Project | License | Role in this project |
 |---|---|---|
-| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK 与 CLI），本仓库为其适配内容 |
-| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 Mali 栈布局与资产校验方式 |
-| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android） |
-| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | 内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
-| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | LKM 形态的 root 方案 |
-| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU 分支参考 |
-| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | 内核 zip 打包模板（AK3） |
-| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 补丁的基础 |
-| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT（同上游） | PanVK 的 pan_kmod kbase 后端分支，本项目补丁基于它 |
-| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | PanVK for Mali 的另一条移植线，交叉验证结论 |
-| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | 内核补丁的最终上游 |
-| [YaLTeR/niri](https://github.com/YaLTeR/niri) | 见上游 | niri 合成器，`niri-anland` 桌面的基础 |
-| [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | MPL-2.0 | 在 niri 下提供 X11 支持 |
-| [Smithay/Smithay](https://github.com/Smithay/Smithay) | MIT | anland 所依赖的 Wayland 合成器框架 |
-| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 用户态翻译 |
-| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 二进制翻译（Wine 路线） |
-| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | ARM64 上的 WoW64 / Wine 支持 |
-| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D9/10/11 → Vulkan 翻译层 |
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | Container runtime (APK, CLI, KSU boot module; live stack updated to `v7.3.0`) |
+| [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | Undeclared | GKI 6.18 CRC-faithful kernel CI reference (see [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md)) |
+| [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Upstream Linux GKI kernel |
+| [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM root solution |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | Undeclared | Sibling XRING O3 package referenced for MaliBridge host stack layout and asset verification |
+| [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland display protocol (Wayland on Android) and `mutter-anland` patch base |
+| [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) | GPL-2.0-or-later | Direct upstream of our primary GNOME 50 `mutter-anland 50.1` desktop (on-demand present v2, hscroll inversion, touchpad bridge) |
+| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | Upstream Mesa (foundation for PanVK and Native Panfrost) |
+| [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT | Mali `mali_kbase` CSF backend upstream (`main` PanVK & `panfrost-9300` Native Panfrost; upstreamed [PR #2](https://github.com/Alhkxsj/mesa/pull/2) & [PR #3](https://github.com/Alhkxsj/mesa/pull/3)) |
+| [PECABOO/mesa-panvk-xring-o1](https://github.com/PECABOO/mesa-panvk-xring-o1) | MIT | Official fork of `Alhkxsj/mesa` maintained by this project for XRING O1 MC16 PanVK (`xring-o1`) & Native Panfrost (`xring-o1-native-panfrost`) |
+| [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT | Xwayland DRI3 dma-buf passthrough for Mali `/dev/mali0` kbase (fixes X11 Vulkan `vkcube --wsi xcb` swapchain failure; upstreamed [PR #1](https://github.com/eMoonT/xwayland-kbase/pull/1) / [PR #2](https://github.com/eMoonT/xwayland-kbase/pull/2) / [PR #3](https://github.com/eMoonT/xwayland-kbase/pull/3)) |
+| [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | MIT | Upstream Xwayland source |
+| [AndreRH/hangover](https://github.com/AndreRH/hangover) | LGPL-2.1 | Native ARM64 Wine (`11.16`) used for our Steam compatibility layer (`libarm64ecfex` / `libwow64fex` / `wowbox64`) |
+| [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX) | MIT | x86 / x86_64 userspace emulator (used via Hangover's `libarm64ecfex.dll` / `libwow64fex.dll`) |
+| [ptitSeb/box64](https://github.com/ptitSeb/box64) | MIT | x86_64 dynarec (used via Hangover's `wowbox64.dll` and early VA=39 testing) |
+| [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | Zlib | D3D8/9/10/11 → Vulkan translation (`v2.7.1` arm64ec verified for 600 frames on PanVK) |
+| [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | See upstream | AK3 kernel zip template used in `v1.0.0` (`v1.1.0` switched to direct `boot.img`) |
 
-致谢顺序与重要性无关。若你是上述项目的作者并希望调整署名方式，欢迎提 Issue。
+### 2. References / cross-checks / optional upstreams (not directly used in our primary GNOME image)
+
+| Project | License | Notes |
+|---|---|---|
+| [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | Earlier Mali PanVK port used only for cross-checking findings; no code merged |
+| [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU fork referenced during early research; not used on-device or in releases |
+| [YaLTeR/niri](https://github.com/YaLTeR/niri) / [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) / [Smithay/Smithay](https://github.com/Smithay/Smithay) | GPL-3.0 / MPL-2.0 / MIT | Upstreams of `SuperTurtleDev/anland`'s optional `niri-anland` desktop; our primary release image uses GNOME 50 + `mutter-anland` |
+| CoolApk `@ayyy7128` ([original post](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)) | Community post | Reference for locked-BL temporary-root Droidspaces KSU module (no `boot` flashing; untested by this project) |
+
+Listing order does not imply ranking. If you are an author of any project above and would like your attribution updated, please open an Issue.
+
+Full acknowledgements list: [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md).
 
 ## AI 工具使用声明
 
