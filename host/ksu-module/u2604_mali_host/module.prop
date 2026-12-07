@@ -3,4 +3,4 @@ name=Ubuntu2604 Host Daemons (Xring-O1 oneclick)
 version=1.1.0
 versionCode=110
 author=PECABOO
-description=Starts the 5 host-side daemons the Droidspaces ubuntu2604 container needs (Anland socket watch, MaliBridge*, brightnessd, touchpad-grabd, gpufreq-boostd) and creates /data/local/tmp/mb-sock-ubuntu2604 with refresh-display.sh. Userspace only: no kernel/init_boot/SELinux-policy edits. *MaliBridge binary is NOT bundled (third-party, see README); drop it in /data/adb/u2604-mali-host/ to enable the hot-standby GPU stack.
+description=Starts the 5 host-side daemons the Droidspaces ubuntu2604 container needs (Anland socket watch, MaliBridge*, brightnessd, touchpad-grabd, gpufreq-boostd) and creates /data/local/tmp/mb-sock-ubuntu2604 with refresh-display.sh. gpufreq boost runs a three-layer guard chain (watchdog -> supervisor -> boostd), all ignoring SIGHUP and signalling exact PIDs only. Userspace only: no kernel/init_boot/SELinux-policy edits. *MaliBridge binary is NOT bundled (third-party, see README); drop it in /data/adb/u2604-mali-host/ to enable the hot-standby GPU stack.

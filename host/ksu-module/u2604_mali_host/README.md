@@ -17,7 +17,8 @@ u2604_mali_host/
     ├── refresh-display.sh          # 刷新别名 + 确保 consumer 已挂载（见 §3）
     ├── brightness-supervisor.sh    # u2604-brightnessd 守护
     ├── touchpad-grab-supervisor.sh # u2604-touchpad-grabd 守护
-    ├── gpufreq-boost-supervisor.sh # u2604-gpufreq-boostd 守护
+    ├── gpufreq-boost-supervisor.sh # u2604-gpufreq-boostd 守护（第 2 层）
+    ├── gpufreq-boost-watchdog.sh   # gpufreq-boost-supervisor.sh 的守护（第 3 层）
     ├── supervisor.sh               # MaliBridge（热备 GPU 栈）守护
     ├── u2604-brightnessd.c         # 亮度桥守护源码
     └── u2604-touchpad-grabd.c      # 触控板独占抓取守护源码
@@ -68,7 +69,8 @@ zip -r -X /tmp/u2604-host-oneclick-1.1.0.zip \
 | `refresh-display.sh` | 刷新别名并确保 `com.anland.consumer` 已挂到当前 broker | — |
 | `brightness-supervisor.sh` | Android 全局亮度桥（容器内 GNOME 滑块经 `/opt/mb-sock/brightness.sock` 读写） | `brightness.sock` |
 | `touchpad-grab-supervisor.sh` | 磁吸键盘触控板 `EVIOCGRAB` 独占（**仅** 在容器 bridge 已连接 ∧ consumer 在前台 ∧ 屏幕亮 时抓取，否则立刻 `EVIOCREVOKE` 还给 HyperOS） | `touchpad.sock`、`touchpad-ctl.sock` |
-| `gpufreq-boost-supervisor.sh` | XRING O1 GPU 频率按需升频 | `gpufreq-boost.status` |
+| `gpufreq-boost-supervisor.sh` | XRING O1 GPU 频率按需升频（第 2 层：持有 `gpufreq-boost.lock` 原子锁目录、以 1/2/4/8/16/30 s 指数退避重启 `u2604-gpufreq-boostd` 子进程，子进程存活 ≥60 s 才重置退避） | `gpufreq-boost.status` |
+| `gpufreq-boost-watchdog.sh` | 第 3 层守护：supervisor 自身被 SIGKILL / lmkd 回收 / cgroup 拆除时把它重新拉起。正常路径启动一次后阻塞在 `wait`，**零空闲开销**；检测到已有存活 supervisor 时进入 ATTACH 模式而不是再起一个（避免两层互相重启） | `gpufreq-boost-wd.pid`、`gpufreq-boost.stopping` |
 | `supervisor.sh` | MaliBridge 热备栈（仅当 `u2604-mali-bridge` 存在时启动） | `mali.sock` |
 
 **`refresh-display.sh` 的 `attached()` 判定（v1.1.0 修复）**

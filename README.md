@@ -348,13 +348,13 @@ flowchart TD
 
 | 资产 | 用途 | 体积 | SHA256 |
 |---|---|---|---|
-| `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU 一键模块：5 个宿主守护进程 + `refresh-display.sh`（**不**附带 MaliBridge 二进制） | 1,037,299 B | `70821c366880e40375d271b68e4b64d0a9c4d2643de8171f8218e2edc2cc6b56` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | 清洗后的公开容器 rootfs — **Droidspaces App「Import rootfs」一键导入**格式 | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | 同一份 rootfs，供手动 CLI 导入（解压更快） | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
 | `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **预构建 kABI 安全内核 `boot.img`（`noksu-ds`，VA=39，GKI v4 纯内核，`ramdisk_size == 0`）— 无需解包，直接 `fastboot flash boot` 或用 Kernel Flasher 刷入 `boot` 分区**；⚠️ **本 `boot.img` 不含 KernelSU（`noksu`），需要通过 `init_boot` 分区实现 KernelSU（LKM 模式），刷 `boot` 不影响已刷好的 `init_boot` KernelSU**；⚠️ **仅限已解锁 Bootloader（BL）的设备使用，越狱 / 未解锁 BL 的设备刷入会直接变砖** | 96 MiB（100,663,296 B） | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
 | `README-IMPORT.md` | 中英双语导入指南（含脱敏清单与许可归属） | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | 脱敏后的容器配置模板（`static_nat_ip` 与 `uuid` 留空） | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | 上述 6 个公开文件的校验和 | 623 B | `8c23d0d996b6b181a038de8ad6a1c66211f676d0a987c9287b279d29ca29dc48` |
+| `SHA256SUMS` | 上述 6 个公开文件的校验和 | 623 B | `5a4ef20d29b9059daff2d7a19b7d4672dc3073d369b0157a68d5c3117fcd4cd7` |
 
 > [!CAUTION]
 > **⚠️ `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` 仅限已解锁 Bootloader（BL）的
@@ -385,6 +385,29 @@ sha256sum -c SHA256SUMS      # 6 项全部 OK
 - **Droidspaces App `.tar.xz` 一键导入** — 把 `…-public-rootfs.tar.xz` 推到平板后在 App 里点
   **Import rootfs** 即可，App 自动建 64 GB 稀疏 ext4、解包并跑 `post_extract_fixes.sh`，
   PC 侧不再需要 `zstd` / GNU `tar`。
+
+**夜间优化补充（2026-12-07，`u2604-host-oneclick-1.1.0.zip` 原地更新）**
+
+- **PanVK：WFE 等待改回 opt-in**（`40e3ea3`，`panfrost/kbase: keep the AArch64 WFE wait opt-in`）—
+  `PANVK_KBASE_WAIT_WFE` 曾默认开启。但 kbase 1.30 / MC16 CSF 上 `kbase_csf_wait()` 里的 WFE 停顿
+  是由**内核完成中断**唤醒的，不是用户态 seqno 轮询，于是 250 µs 轮询窗口退化成一次
+  ~19–25 µs 的睡眠，每帧都要付：vkmark headless clear 27.4k → 18.5k、cube 33.6k → 22.8k，
+  纯 GPU 场景（phong/cel）只掉 ~3%。现已恢复 opt-in 默认（`PANVK_KBASE_WAIT_WFE=1` 才启用）。
+- **Native Panfrost：Valhall v13+ 编程 `DCD_FLAGS_2`**（`68da515`，`xring-o1: program Valhall v13+
+  DCD_FLAGS_2 instead of zeroing it`）— `csf_emit_draw_state()` 过去对 IDVS `DCD2` 写死 0，
+  而 `DCD_FLAGS_2` 承载 HSR 预通道控制位（`hsr_can_cull`、`hsr_update_operation`、
+  `hsr_prepass_kill_operation`、`enable_varying_shading_in_pre_pass`）以及读写掩码与
+  no-shader-depth/stencil-read 提示，等于**永久关掉了 HSR 层级剔除**。现按 PanVK
+  `build_dcd_flags()` 的口径，从编译器已收集的 fragment 元数据（`fs.hsr.*`、`outputs_written`、
+  `writes_coverage`、`can_discard`、`sidefx`）与 early-Z 判定填充。同二进制 ABBA
+  （Mali-G925 MC16，Wayland 800×600）：**refract +42.4%（t=+14.80）、terrain +28.5%（t=+20.29）**，
+  shadow 无变化（符合预期）；`glmark2 --validate` 与 dmesg 均无异常。`PAN_ARCH < 13` 行为不变。
+- **三层守护加固** — gpufreq boost 现在是 `gpufreq-boost-watchdog.sh` → `gpufreq-boost-supervisor.sh`
+  → `u2604-gpufreq-boostd` 三层链：watchdog 阻塞在 `wait`（零空闲开销）负责把被 SIGKILL /
+  lmkd 回收 / cgroup 拆除的 supervisor 重新拉起，检测到已有存活 supervisor 时进入 ATTACH 模式
+  避免两层互相重启；supervisor 持有 `mkdir` 原子锁目录并以 1/2/4/8/16/30 s 指数退避重启子进程。
+  `u2604-gpufreq-boostd` 的 `SIGHUP` 处理由「停止」改为 `SIG_IGN`（会话 / cgroup 挂断不再误杀守护），
+  只认 `TERM`/`INT`。全部路径只用精确 PID 发信号，无 `pkill`/`killall`。
 
 容器 rootfs 与一键模块的完整说明见
 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)（中英双语导入指南，含脱敏清单与许可归属）。
@@ -1108,13 +1131,13 @@ releases.
 
 | Asset | What it is for | Size | SHA256 |
 |---|---|---|---|
-| `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) | 1,031,955 B | `65df94222948a8e37ace45b7ac32955fa60d077e97169d0728ddd35855c6f034` |
+| `u2604-host-oneclick-1.1.0.zip` | KernelSU one-click module: the 5 host daemons + `refresh-display.sh` (MaliBridge binary **not** bundled) | 1,037,299 B | `70821c366880e40375d271b68e4b64d0a9c4d2643de8171f8218e2edc2cc6b56` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` | cleaned public container rootfs — **Droidspaces App "Import rootfs" one-click import** format | 1,595,691,468 B | `08da79008aa10bc1e1fccd0b151d0552ac2018784f8e944200a6d217d7c53618` |
 | `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst` | same rootfs for manual CLI import (faster to extract) | 1,979,925,049 B | `4d4884d67745206e705927a81dc8159e793afc481ab9c8f114d6d9bf17ee2059` |
 | `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **prebuilt kABI-safe kernel `boot.img` (`noksu-ds`, VA=39, GKI v4 pure kernel, `ramdisk_size == 0`) — no unpacking needed, flash straight to the `boot` partition with `fastboot flash boot` or Kernel Flasher**; ⚠️ **this `boot.img` does NOT contain KernelSU (`noksu`) — KernelSU must be provided through the `init_boot` partition (LKM mode), and flashing `boot` does not affect the KernelSU already in `init_boot`**; ⚠️ **unlocked-Bootloader (BL) devices ONLY — jailbroken / locked-BL devices that flash it will be hard-bricked** | 96 MiB (100,663,296 B) | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
 | `README-IMPORT.md` | bilingual (ZH/EN) import guide, with the de-identification list and licence attribution | 33,307 B | `de5da15314b49773036b068b76e24969c17646686191fe15c9691fe691578bae` |
 | `container.config.template` | de-identified container config template (`static_nat_ip` and `uuid` blanked) | 3,582 B | `02e362aa99faaa81eb3b3d902cbc3465bf6a90bada89b627dc0f9a7cddbf30a5` |
-| `SHA256SUMS` | checksums of the six public files above | 623 B | `8c23d0d996b6b181a038de8ad6a1c66211f676d0a987c9287b279d29ca29dc48` |
+| `SHA256SUMS` | checksums of the six public files above | 623 B | `5a4ef20d29b9059daff2d7a19b7d4672dc3073d369b0157a68d5c3117fcd4cd7` |
 
 > [!CAUTION]
 > **⚠️ `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` may ONLY be flashed on devices
@@ -1151,6 +1174,33 @@ sha256sum -c SHA256SUMS      # all 6 entries OK
 - **Droidspaces App `.tar.xz` one-click import** — push `…-public-rootfs.tar.xz` to the tablet, tap
   **Import rootfs** in the App, and it creates the 64 GB sparse ext4, extracts and runs
   `post_extract_fixes.sh` for you; `zstd` / GNU `tar` are no longer needed on the PC side.
+
+**Nightly optimisation addendum (2026-12-07, `u2604-host-oneclick-1.1.0.zip` updated in place)**
+
+- **PanVK: WFE wait back to opt-in** (`40e3ea3`, `panfrost/kbase: keep the AArch64 WFE wait opt-in`) —
+  `PANVK_KBASE_WAIT_WFE` had defaulted to on. On kbase 1.30 / MC16 CSF the WFE halt inside
+  `kbase_csf_wait()` is released by the **kernel completion interrupt**, not by the userspace seqno
+  poll, so the 250 µs poll window degenerated into a ~19–25 µs sleep paid every frame: vkmark
+  headless clear 27.4k → 18.5k, cube 33.6k → 22.8k, while GPU-bound scenes (phong/cel) lost only
+  ~3%. Restored to opt-in (`PANVK_KBASE_WAIT_WFE=1` enables it).
+- **Native Panfrost: program Valhall v13+ `DCD_FLAGS_2`** (`68da515`, `xring-o1: program Valhall v13+
+  DCD_FLAGS_2 instead of zeroing it`) — `csf_emit_draw_state()` used to write a literal zero to IDVS
+  `DCD2`. `DCD_FLAGS_2` carries the HSR prepass controls (`hsr_can_cull`, `hsr_update_operation`,
+  `hsr_prepass_kill_operation`, `enable_varying_shading_in_pre_pass`) plus the read/write masks and
+  the no-shader-depth/stencil-read hints, so hard-coding zero **permanently disabled HSR
+  hierarchical culling**. It is now filled from the fragment metadata the compiler already collects
+  (`fs.hsr.*`, `outputs_written`, `writes_coverage`, `can_discard`, `sidefx`) and the early-Z
+  decision, mirroring PanVK's `build_dcd_flags()`. Same-binary ABBA (Mali-G925 MC16, Wayland
+  800×600): **refract +42.4% (t=+14.80), terrain +28.5% (t=+20.29)**, shadow unchanged (as
+  expected); `glmark2 --validate` and dmesg stay clean. Behaviour is unchanged on `PAN_ARCH < 13`.
+- **Three-layer guard hardening** — gpufreq boost is now the chain `gpufreq-boost-watchdog.sh` →
+  `gpufreq-boost-supervisor.sh` → `u2604-gpufreq-boostd`. The watchdog blocks in `wait` (zero idle
+  cost) and restarts a supervisor killed by SIGKILL, lmkd reclaim or cgroup teardown; when a live
+  supervisor already exists it attaches to it instead of starting a rival, so the two layers cannot
+  restart each other forever. The supervisor owns an atomic `mkdir` lock directory and restarts its
+  child with 1/2/4/8/16/30 s exponential backoff. `u2604-gpufreq-boostd` now sets `SIGHUP` to
+  `SIG_IGN` instead of stopping on it (a session/cgroup hangup no longer kills the daemon); only
+  `TERM`/`INT` mean stop. Every path signals exact PIDs only — no `pkill`, no `killall`.
 
 The container rootfs and the one-click module are fully documented in
 [`docs/README-IMPORT.md`](docs/README-IMPORT.md) (bilingual import guide, with the
