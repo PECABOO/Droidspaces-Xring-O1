@@ -51,6 +51,15 @@
 零基础 6 步，全部资产**直接从 [`v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)
 一个 release 下载**，无需再翻 `v1.0.0`。
 
+> [!NOTE]
+> **关于未解锁 BL 的临时 Root 设备**
+>
+> 理论上可尝试配合 `@ayyy7128` 提供的 **XRING O1（玄戒 O1）Droidspaces KSU 模块（免刷 `boot`）** 来加载容器运行环境，随后再导入本项目的 Ubuntu 26.04 镜像与宿主模块（跳过下方第 2 步刷内核）。该路径本人尚未实测，**不保证可用**，请自行评估风险后斟酌尝试。
+>
+> **⚠️ 重要提醒**：临时 Root 设备加载该 KSU 模块后即可使用 Droidspaces，**切勿再额外刷入本项目的 `boot.img`**，否则会触发校验失败导致设备变砖！
+>
+> 原帖参考（酷安 `@ayyy7128`）：https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
+
 ### 第 1 步 · 核对前提（不满足就不要往下走）
 
 - 设备：**小米平板 7 Ultra（`jinghu`，XRING O1）**，且 **Bootloader 已解锁**。
@@ -1172,6 +1181,15 @@ Verify after downloading:
 ```bash
 sha256sum -c SHA256SUMS      # all 6 entries OK
 ```
+
+> [!NOTE]
+> **For locked-Bootloader (temporary-root) devices**
+>
+> In theory, you can try pairing this project with `@ayyy7128`'s **XRING O1 Droidspaces KSU module (no `boot` flashing required)** to enable the container runtime, and then import this project's Ubuntu 26.04 rootfs and host module (skipping the kernel flashing step). I have **not** tested this path myself and **cannot guarantee it will work** — please evaluate the risks and proceed at your own discretion.
+>
+> **⚠️ Important**: Once a temporary-root device loads that KSU module, Droidspaces can already run — **do NOT additionally flash this project's `boot.img`**, or the device will be hard-bricked!
+>
+> Original post by `@ayyy7128` on CoolApk: https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
 
 **`v1.1.0` highlights**
 
