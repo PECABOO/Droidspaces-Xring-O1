@@ -388,12 +388,20 @@ sha256sum -c SHA256SUMS      # 6 项全部 OK
 
 **夜间优化补充（2026-12-07，`u2604-host-oneclick-1.1.0.zip` 原地更新）**
 
-- **PanVK：WFE 等待改回 opt-in**（`40e3ea3`，`panfrost/kbase: keep the AArch64 WFE wait opt-in`）—
+- **Mesa 基线已同步到最新上游** — 两条分支都做了 rebase，跑分与功能验证全部在新基线上重做：
+  - **PanVK `xring-o1` → `d840285`**，基线 `Alhkxsj/mesa@main 8a8f36e`（6 个提交）。
+    **`PANVK_KBASE_WAIT_WFE` 保持 opt-in**（默认关，`=1` 才启用）。
+  - **Native Panfrost `xring-o1-native-panfrost` → `7e6aeeb`**，基线
+    `Alhkxsj/mesa@panfrost-9300 b3f0e42`（5 个提交），含 **GL 4.6 扩展解锁**与
+    **Valhall v13+ `DCD_FLAGS_2` HSR**，并合入 `main@8a8f36e` 的 KRAID 编译器与
+    `1eb9b80` Wave 1 kbase 调优。
+- **PanVK：WFE 等待保持 opt-in**（`d840285`，`panfrost/kbase: keep the AArch64 WFE wait opt-in`）—
   `PANVK_KBASE_WAIT_WFE` 曾默认开启。但 kbase 1.30 / MC16 CSF 上 `kbase_csf_wait()` 里的 WFE 停顿
   是由**内核完成中断**唤醒的，不是用户态 seqno 轮询，于是 250 µs 轮询窗口退化成一次
   ~19–25 µs 的睡眠，每帧都要付：vkmark headless clear 27.4k → 18.5k、cube 33.6k → 22.8k，
-  纯 GPU 场景（phong/cel）只掉 ~3%。现已恢复 opt-in 默认（`PANVK_KBASE_WAIT_WFE=1` 才启用）。
-- **Native Panfrost：Valhall v13+ 编程 `DCD_FLAGS_2`**（`68da515`，`xring-o1: program Valhall v13+
+  纯 GPU 场景（phong/cel）只掉 ~3%。现已恢复 opt-in 默认（`PANVK_KBASE_WAIT_WFE=1` 才启用），
+  rebase 后复核 `vkmark headless` 与基线持平（`−0.41%`，`clear +0.04%` / `cube −0.21%`），**零 WFE 回退**。
+- **Native Panfrost：Valhall v13+ 编程 `DCD_FLAGS_2`**（`7e6aeeb`，`xring-o1: program Valhall v13+
   DCD_FLAGS_2 instead of zeroing it`）— `csf_emit_draw_state()` 过去对 IDVS `DCD2` 写死 0，
   而 `DCD_FLAGS_2` 承载 HSR 预通道控制位（`hsr_can_cull`、`hsr_update_operation`、
   `hsr_prepass_kill_operation`、`enable_varying_shading_in_pre_pass`）以及读写掩码与
@@ -402,6 +410,15 @@ sha256sum -c SHA256SUMS      # 6 项全部 OK
   `writes_coverage`、`can_discard`、`sidefx`）与 early-Z 判定填充。同二进制 ABBA
   （Mali-G925 MC16，Wayland 800×600）：**refract +42.4%（t=+14.80）、terrain +28.5%（t=+20.29）**，
   shadow 无变化（符合预期）；`glmark2 --validate` 与 dmesg 均无异常。`PAN_ARCH < 13` 行为不变。
+- **rebase 到 `b3f0e42` 后的增量收益** — Native Panfrost `68da515 → 7e6aeeb` 同机 ABBA
+  （Wayland 800×600，单场景 n=4 交错）：**`refract` 再涨 `+15.41%`（Welch `t=+7.42`，高度显著）**、
+  `shadow +6.59%`、`terrain +4.96%`，三个重点场景**全部正向、零回退**；
+  8 场景总分 **`2,410 → 2,476`（`+2.57%`）**。`PANFROST_KBASE_LOG_SYNC=1` 复核
+  `async_ok=1 fallback_cpu_wait=0`，异步 KCPU `sync_file` 路径 100% 命中、零 CPU 阻塞回退。
+- **横向对比：Native 直驱领先 Zink 转译层 `+35.05%`** — 同会话、同 Wayland、同 8 场景
+  （`duration=3.0`）：**Native Panfrost `7e6aeeb` 总分 `2,476`** vs **PanVK+Zink `d840285` `1,833`**，
+  **8 场景 7 胜 1 负**。差距最大的是重负载几何/光照场景 `ideas +340.9%`、`terrain +105.1%`、
+  `bump +42.3%`，唯一落后项 `refract −8.10%`。这正是 Native 直驱相对 Zink 转译的结构性优势。
 - **三层守护加固** — gpufreq boost 现在是 `gpufreq-boost-watchdog.sh` → `gpufreq-boost-supervisor.sh`
   → `u2604-gpufreq-boostd` 三层链：watchdog 阻塞在 `wait`（零空闲开销）负责把被 SIGKILL /
   lmkd 回收 / cgroup 拆除的 supervisor 重新拉起，检测到已有存活 supervisor 时进入 ATTACH 模式
@@ -1177,13 +1194,22 @@ sha256sum -c SHA256SUMS      # all 6 entries OK
 
 **Nightly optimisation addendum (2026-12-07, `u2604-host-oneclick-1.1.0.zip` updated in place)**
 
-- **PanVK: WFE wait back to opt-in** (`40e3ea3`, `panfrost/kbase: keep the AArch64 WFE wait opt-in`) —
+- **Mesa baselines synced to the latest upstream** — both branches were rebased and every benchmark
+  and functional check was redone on the new baseline:
+  - **PanVK `xring-o1` → `d840285`**, based on `Alhkxsj/mesa@main 8a8f36e` (6 commits).
+    **`PANVK_KBASE_WAIT_WFE` stays opt-in** (off by default, `=1` enables it).
+  - **Native Panfrost `xring-o1-native-panfrost` → `7e6aeeb`**, based on
+    `Alhkxsj/mesa@panfrost-9300 b3f0e42` (5 commits), with **GL 4.6 extension unlock** and
+    **Valhall v13+ `DCD_FLAGS_2` HSR**, plus `main@8a8f36e`'s KRAID compiler and the
+    `1eb9b80` Wave 1 kbase tuning.
+- **PanVK: WFE wait stays opt-in** (`d840285`, `panfrost/kbase: keep the AArch64 WFE wait opt-in`) —
   `PANVK_KBASE_WAIT_WFE` had defaulted to on. On kbase 1.30 / MC16 CSF the WFE halt inside
   `kbase_csf_wait()` is released by the **kernel completion interrupt**, not by the userspace seqno
   poll, so the 250 µs poll window degenerated into a ~19–25 µs sleep paid every frame: vkmark
   headless clear 27.4k → 18.5k, cube 33.6k → 22.8k, while GPU-bound scenes (phong/cel) lost only
-  ~3%. Restored to opt-in (`PANVK_KBASE_WAIT_WFE=1` enables it).
-- **Native Panfrost: program Valhall v13+ `DCD_FLAGS_2`** (`68da515`, `xring-o1: program Valhall v13+
+  ~3%. Restored to opt-in (`PANVK_KBASE_WAIT_WFE=1` enables it); after the rebase `vkmark headless`
+  is level with the baseline (`−0.41%`, `clear +0.04%` / `cube −0.21%`), **zero WFE regression**.
+- **Native Panfrost: program Valhall v13+ `DCD_FLAGS_2`** (`7e6aeeb`, `xring-o1: program Valhall v13+
   DCD_FLAGS_2 instead of zeroing it`) — `csf_emit_draw_state()` used to write a literal zero to IDVS
   `DCD2`. `DCD_FLAGS_2` carries the HSR prepass controls (`hsr_can_cull`, `hsr_update_operation`,
   `hsr_prepass_kill_operation`, `enable_varying_shading_in_pre_pass`) plus the read/write masks and
@@ -1193,6 +1219,18 @@ sha256sum -c SHA256SUMS      # all 6 entries OK
   decision, mirroring PanVK's `build_dcd_flags()`. Same-binary ABBA (Mali-G925 MC16, Wayland
   800×600): **refract +42.4% (t=+14.80), terrain +28.5% (t=+20.29)**, shadow unchanged (as
   expected); `glmark2 --validate` and dmesg stay clean. Behaviour is unchanged on `PAN_ARCH < 13`.
+- **Incremental gain from rebasing onto `b3f0e42`** — Native Panfrost `68da515 → 7e6aeeb`, same-machine
+  ABBA (Wayland 800×600, per-scene n=4 interleaved): **`refract` gains a further `+15.41%`
+  (Welch `t=+7.42`, highly significant)**, `shadow +6.59%`, `terrain +4.96%` — all three key scenes
+  positive, **zero regressions**. The 8-scene total goes **`2,410 → 2,476` (`+2.57%`)**.
+  `PANFROST_KBASE_LOG_SYNC=1` re-confirms `async_ok=1 fallback_cpu_wait=0`: the async KCPU
+  `sync_file` path is hit 100% of the time with no CPU-blocking fallback.
+- **Head-to-head: native driver leads the Zink translation layer by `+35.05%`** — same session, same
+  Wayland compositor, same 8 scenes (`duration=3.0`): **Native Panfrost `7e6aeeb` totals `2,476`**
+  vs **PanVK+Zink `d840285` `1,833`**, i.e. **7 wins out of 8 scenes**. The largest gaps are the
+  geometry/lighting-heavy scenes `ideas +340.9%`, `terrain +105.1%` and `bump +42.3%`; the only loss
+  is `refract −8.10%`. This is the structural advantage of driving the hardware directly instead of
+  going through Zink's translation layer.
 - **Three-layer guard hardening** — gpufreq boost is now the chain `gpufreq-boost-watchdog.sh` →
   `gpufreq-boost-supervisor.sh` → `u2604-gpufreq-boostd`. The watchdog blocks in `wait` (zero idle
   cost) and restarts a supervisor killed by SIGKILL, lmkd reclaim or cgroup teardown; when a live
