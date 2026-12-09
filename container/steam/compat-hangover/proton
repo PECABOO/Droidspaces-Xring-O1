@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u2604 Hangover compatibility tool — minimal Proton-compatible entry point.
+# Steam invokes: <tool>/proton <verb> <args...>
+# Verbs: run, waitforexitandrun, runinprefix, waitforexitandruninprefix,
+#        createprefix, destroyprefix, getcompatpath, getnativepath.
+# Backend: /usr/local/bin/wine-mali (Hangover 11.16 ARM64 wine + FEX + DXVK 2.7.1 on PanVK).
+
+set -u
+
+VERB="${1:-}"
+[ $# -gt 0 ] && shift
+
+DATA="${STEAM_COMPAT_DATA_PATH:-$HOME/.local/share/Steam/steamapps/compatdata/u2604-hangover}"
+PREFIX="$DATA/pfx"
+export WINEPREFIX="$PREFIX"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+export STEAM_COMPAT_DATA_PATH="$DATA"
+
+if [ "${PROTON_LOG:-0}" = "1" ]; then
+  export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"
+  export DXVK_LOG_PATH="${DXVK_LOG_PATH:-/tmp/u2604-proton-logs}"
+  mkdir -p "$DXVK_LOG_PATH"
+fi
+
+WINELOADER="${U2604_WINELOADER:-/usr/local/bin/wine-mali}"
+DXVK_SRC="${U2604_DXVK_SRC:-/opt/dxvk-2.7.1/arm64ec}"
+
+log() {
+  [ "${PROTON_LOG:-0}" = "1" ] && printf '[u2604-proton] %s\n' "$*" >&2
+  return 0
+}
+
+# Install DXVK (arm64ec build) into the prefix like Proton ships its D3D DLLs.
+install_dxvk() {
+  local p="$1" f
+  [ -d "$DXVK_SRC" ] || { log "DXVK source $DXVK_SRC missing"; return 1; }
+  mkdir -p "$p/drive_c/windows/system32"
+  for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+    [ -f "$DXVK_SRC/$f" ] || continue
+    if [ ! -f "$p/drive_c/windows/system32/$f" ] || ! cmp -s "$DXVK_SRC/$f" "$p/drive_c/windows/system32/$f"; then
+      mkdir -p "$DATA/dxvk-builtin-backup"
+      if [ -f "$p/drive_c/windows/system32/$f" ] && [ ! -f "$DATA/dxvk-builtin-backup/$f" ]; then
+        cp -f "$p/drive_c/windows/system32/$f" "$DATA/dxvk-builtin-backup/$f" 2>/dev/null || true
+      fi
+      cp -f "$DXVK_SRC/$f" "$p/drive_c/windows/system32/$f"
+    fi
+  done
+  log "DXVK installed into $p (source $DXVK_SRC)"
+}
+
+# Initialise a prefix without blocking forever: wineboot -u stays resident
+# while ARM64/FEX services remain alive, so wait until the prefix is usable
+# and stop init processes for this exact WINEPREFIX by exact PID.
+boot_prefix() {
+  local p="$1" i bp
+  mkdir -p "$p"
+  "$WINELOADER" wineboot -u >/dev/null 2>&1 &
+  bp=$!
+  for i in $(seq 1 240); do
+    [ -f "$p/system.reg" ] && [ -f "$p/user.reg" ] && [ -d "$p/drive_c/windows/system32" ] && break
+    sleep 0.5
+  done
+  sleep 2
+  kill -TERM "$bp" 2>/dev/null || true
+  sleep 1
+  kill -KILL "$bp" 2>/dev/null || true
+
+  local d pid
+  local -a pids=()
+  for d in /proc/[0-9]*; do
+    pid="${d#/proc/}"
+    [ -r "$d/cmdline" ] || continue
+    tr '\0' ' ' < "$d/cmdline" 2>/dev/null \
+      | grep -qE 'wineboot\.exe --init|rundll32\.exe setupapi|winedevice\.exe|bin/wineserver$' || continue
+    if tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qx "WINEPREFIX=$p"; then
+      pids+=("$pid")
+    fi
+  done
+  log "boot_prefix lingering pids=[${pids[*]:-}]"
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  [ "${#pids[@]}" -gt 0 ] && sleep 1
+  for pid in "${pids[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
+case "$VERB" in
+  run|waitforexitandrun)
+    log "verb=$VERB prefix=$WINEPREFIX args=$*"
+    install_dxvk "$PREFIX" || true
+    exec "$WINELOADER" "$@"
+    ;;
+  runinprefix|waitforexitandruninprefix)
+    log "verb=$VERB prefix=$WINEPREFIX"
+    exec "$WINELOADER" cmd /c "$*"
+    ;;
+  createprefix)
+    log "createprefix $WINEPREFIX"
+    mkdir -p "$DATA"
+    if [ -f "$PREFIX/system.reg" ] && [ -d "$PREFIX/drive_c/windows/system32" ]; then
+      log "prefix already initialised"
+    else
+      boot_prefix "$PREFIX"
+    fi
+    install_dxvk "$PREFIX" || true
+    exit 0
+    ;;
+  destroyprefix)
+    log "destroyprefix $PREFIX"
+    rm -rf "$PREFIX"
+    exit 0
+    ;;
+  getcompatpath)
+    p="${1:-}"
+    printf 'Z:%s\n' "${p//\//\\}"
+    exit 0
+    ;;
+  getnativepath)
+    p="${1:-}"
+    p="${p#Z:}"
+    printf '%s\n' "${p//\\//}"
+    exit 0
+    ;;
+  *)
+    echo "u2604-proton: unsupported verb '$VERB'" >&2
+    exit 2
+    ;;
+esac

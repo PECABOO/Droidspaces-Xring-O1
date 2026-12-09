@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Steam (One-Click)
+Name[zh_CN]=一键安装 Steam
+GenericName=Steam Setup Script
+GenericName[zh_CN]=Steam 一键安装脚本
+Comment=Download official ARM64 Steam, configure steam-panvk launcher, official icon, and Hangover 11.16 + DXVK compatibility layer
+Comment[zh_CN]=在线下载官方 ARM64 Steam，并自动配置 steam-panvk 启动器、官方图标与 Hangover 11.16 + DXVK 兼容层
+Exec=/usr/local/bin/u2604-install-steam --pause
+TryExec=/usr/local/bin/u2604-install-steam
+Icon=text-x-script
+Terminal=true
+Categories=System;Utility;
+Keywords=steam;install;setup;script;hangover;dxvk;安装;脚本;
+StartupNotify=true

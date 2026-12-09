@@ -1,0 +1,13 @@
+"compatibilitytools"
+{
+	"compat_tools"
+	{
+		"u2604-hangover-11.16"
+		{
+			"install_path" "."
+			"display_name" "Hangover 11.16 (ARM64 wine + FEX + DXVK 2.7.1, PanVK)"
+			"from_oslist" "windows"
+			"to_oslist" "linux"
+		}
+	}
+}

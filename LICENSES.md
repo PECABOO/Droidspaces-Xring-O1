@@ -9,6 +9,7 @@
 | `container/mutter-anland/*.patch` | **GPL-2.0-or-later** | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) | 对 mutter 的补丁，沿用 mutter 许可 |
 | `container/niri-anland/*`（`config.kdl`、`ubuntu2604-desktop-session`、`build-*.sh`） | **GPL-3.0** | 本仓库原创（受 [niri](https://github.com/YaLTeR/niri) 配置格式影响） | 本仓库代码 |
 | `kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch` | **GPL-3.0-only** | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) 发布的 GKI kABI 补丁 | 用于把新字段搬进 `task_struct` 空洞，保持 CRC 零漂移；已带 SPDX 头 |
+| `container/steam/*`（`u2604-install-steam`、`steam-panvk`、`deploy-steam-installer.sh`、`compat-hangover/*`） | **GPL-3.0-or-later** | 本仓库原创（零 Valve 闭源二进制分发） | 运行时从 Valve 官方 CDN 拉取并按官方 manifest 校验，图标从官方解压包本地提取 |
 | 其余 `kernel/`、`host/`、`docs/`、根目录脚本 | **GPL-3.0** | 本仓库原创 | 仅**参考**第三方流程，未复制其代码 |
 | xwayland-satellite 相关构建脚本引用的上游源码 | **MPL-2.0** | [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | 仅在构建时下载，不随本仓库分发 |
 

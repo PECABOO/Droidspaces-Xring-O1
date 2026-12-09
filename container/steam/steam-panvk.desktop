@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Steam
+Name[zh_CN]=Steam
+GenericName=Game Library
+GenericName[zh_CN]=游戏库
+Comment=Launch Steam (X11/CEF client UI; Windows games use Hangover 11.16 + DXVK on PanVK)
+Comment[zh_CN]=启动 Steam（客户端 UI 走 X11/CEF，Windows 游戏通过 Hangover 11.16 + DXVK 走 PanVK）
+Exec=/usr/local/bin/steam-panvk
+TryExec=/usr/local/bin/steam-panvk
+Icon=steam-panvk
+Terminal=false
+Categories=Game;Network;
+Keywords=steam;game;valve;login;sign in;游戏;登录;
+StartupNotify=true
+StartupWMClass=steam

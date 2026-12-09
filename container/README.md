@@ -12,12 +12,19 @@ container/
 │   ├── config.kdl                          # niri 配置（3200x2136 scale 2.0）
 │   ├── ubuntu2604-desktop-session          # 会话启动包装（环境变量全在这）
 │   └── desktop-session.service             # systemd unit
-└── wine/
-    ├── setup-wine-dxvk.sh                  # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
-    ├── bin/wine-mali                       # ARM64 原生 + x86 32-bit（WoW64）
-    ├── bin/wine64-box                      # x86_64（Box64 + Wine 11.23）
-    ├── bin/wineserver-box                  # x86_64 wineserver 的 Box64 包装
-    └── dxvk_probe.c                        # D3D11 硬件探针（x86 / x64 通用）
+├── wine/
+│   ├── setup-wine-dxvk.sh                  # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   ├── bin/wine-mali                       # ARM64 原生 + x86 32-bit（WoW64）
+│   ├── bin/wine64-box                      # x86_64（Box64 + Wine 11.23）
+│   ├── bin/wineserver-box                  # x86_64 wineserver 的 Box64 包装
+│   └── dxvk_probe.c                        # D3D11 硬件探针（x86 / x64 通用）
+└── steam/                                  # 原生 ARM64 Steam 一键安装器 + PanVK 兼容层（见 steam/README.md）
+    ├── u2604-install-steam                 # 在线从 Valve 官方 CDN 拉取校验并一键复现完整环境
+    ├── u2604-install-steam.desktop         # 桌面/菜单一键安装入口（标准脚本图标 Icon=text-x-script）
+    ├── steam-panvk                         # Steam 桌面启动器（X11/CEF + -nobigpicture）
+    ├── steam-panvk.desktop                 # 安装后生成的 Steam 启动入口（Icon=steam-panvk）
+    ├── deploy-steam-installer.sh           # rootfs 打包辅助：把一键脚本部署到系统与桌面
+    └── compat-hangover/                    # Hangover 11.16 + DXVK 2.7.1 (arm64ec) Steam Play 注册模板
 ```
 
 ## 1. Mali 图形栈

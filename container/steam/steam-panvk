@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# steam-panvk — 在 Xiaomi Pad 7 Ultra / ubuntu2604 桌面上启动可见的 Steam 登录/主窗口
+#
+# 设计要点（均为实测结论）：
+#  1) SDL_VIDEODRIVER=x11 必须显式覆盖：桌面会话导出的是 wayland，而 Steam 自带
+#     SDL 不支持本机 wayland -> steamwebhelper 报 "SDL_Init failed: wayland not
+#     available" 并每 10 s 重启一次。
+#  2) 必须把 PanVK / Mali-bridge 的 Mesa 注入从 Steam 客户端进程环境中剔除：
+#     桌面会话（GPU_STACK=panvk）导出 LD_LIBRARY_PATH=/opt/u2604-panvk/lib 等，
+#     Steam 自身的 CEF UI 跑在这套栈上会崩溃（无窗口 + webhelper 循环重启）。
+#     Steam UI 不需要 PanVK —— 实际运行 Windows 游戏时由兼容工具
+#     u2604-hangover-11.16/proton -> wine-mali -> panvk-run 自动启用 PanVK。
+#  3) -nobigpicture：Big Picture（-gamepadui）在 GLX 下会触发 GLXBadPixmap 无画面。
+
+set -euo pipefail
+
+STEAM_USER="${STEAM_USER:-ubuntu}"
+
+# 需要以桌面用户身份运行（X 授权、DBus 会话、Steam 目录都在该用户下）
+if [ "$(id -un)" != "$STEAM_USER" ]; then
+    exec su - "$STEAM_USER" -s /bin/bash -c "$(printf '%q ' "$0" "$@")"
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DISPLAY="${DISPLAY:-:0}"
+for _wl in wayland-0 wayland-anland; do
+    if [ -S "$XDG_RUNTIME_DIR/$_wl" ]; then
+        export WAYLAND_DISPLAY="$_wl"
+        break
+    fi
+done
+
+_XA=""
+_XA_MTIME=0
+for _cand in "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*; do
+    [ -e "$_cand" ] || continue
+    _mt=$(stat -c '%Y' -- "$_cand" 2>/dev/null || printf '0')
+    if [ "$_mt" -ge "$_XA_MTIME" ]; then
+        _XA="$_cand"
+        _XA_MTIME="$_mt"
+    fi
+done
+[ -n "$_XA" ] && export XAUTHORITY="$_XA"
+[ -S "$XDG_RUNTIME_DIR/bus" ] && export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+
+# --- (2) 剔除 PanVK / Mali-bridge 注入（仅针对 Steam CEF UI 进程） ---
+unset PANVK_ROOT VK_ICD_FILENAMES VK_DRIVER_FILES VKBRIDGE_SOCKET \
+      GBM_BACKENDS_PATH LIBGL_DRIVERS_PATH __EGL_VENDOR_LIBRARY_FILENAMES \
+      __GLX_VENDOR_LIBRARY_NAME GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE \
+      PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE \
+      U2604_ACTIVE_GPU_STACK
+
+# --- (1) SDL 强制走 X11 ---
+export SDL_VIDEODRIVER=x11
+export SDL_VIDEO_X11_DGAMOUSE=0
+export NODEVICE_SELECT=1
+_hard_nofile=$(ulimit -Hn 2>/dev/null || true)
+[ -n "$_hard_nofile" ] && ulimit -Sn "$_hard_nofile" 2>/dev/null || true
+
+S="${STEAM_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/Steam}"
+export STEAMROOT="$S"
+export LD_LIBRARY_PATH="$S/steamrtarm64:$S/steamrtarm64/panorama"
+
+if [ ! -x "$S/steamrtarm64/steam" ]; then
+    echo "steam-panvk: 未找到 $S/steamrtarm64/steam，请先运行 u2604-install-steam" >&2
+    exit 1
+fi
+
+# 已在运行则直接返回（避免双实例把 SingletonLock 抢坏）
+_alive=$(ps -eo pid,comm | awk '$2=="steam"{print $1}' | paste -sd, - || true)
+if [ -n "$_alive" ]; then
+    echo "steam-panvk: Steam 已在运行 (pid=$_alive)，无需重复启动"
+    exit 0
+fi
+
+# 清理上次异常退出的残留（仅在无 steam 进程时）
+rm -f "$S/.crash" "$S/steam.pid" \
+      "$S/config/htmlcache/SingletonLock" \
+      "$S/config/htmlcache/SingletonCookie" \
+      "$S/config/htmlcache/SingletonSocket" 2>/dev/null || true
+
+# Steam Runtime 检查器 shim（与 u2604-install-steam 共用同一路径）
+SHIM_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/u2604-steamrt-shim"
+if [ ! -x "$SHIM_DIR/bin/steam-runtime-check-requirements" ] || \
+   [ ! -x "$SHIM_DIR/bin/steam-runtime-steamrt" ]; then
+    mkdir -p "$SHIM_DIR/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$SHIM_DIR/bin/steam-runtime-check-requirements"
+    printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    --) shift; exec "$@" ;;\n    *) shift ;;\n  esac\ndone\nexit 0\n' > "$SHIM_DIR/bin/steam-runtime-steamrt"
+    chmod 0755 "$SHIM_DIR/bin/steam-runtime-check-requirements" "$SHIM_DIR/bin/steam-runtime-steamrt"
+fi
+export STEAM_RUNTIME=1
+export STEAM_STEAMRT_RECURSION_GUARD=1
+export STEAM_RUNTIME_STEAMRT="$SHIM_DIR"
+export PATH="$SHIM_DIR/bin:$PATH"
+
+LOG="${STEAM_PANVK_LOG:-/tmp/steam-panvk.log}"
+cd "$S" || exit 1
+setsid nohup "$S/steamrtarm64/steam" \
+    -nobigpicture \
+    -no-cef-sandbox \
+    -cef-ozone-platform=x11 \
+    -cef-disable-gpu \
+    -cef-disable-gpu-compositing \
+    -clientbeta steamdeck_publicbeta \
+    "$@" \
+    > "$LOG" 2>&1 < /dev/null &
+_new=$!
+echo "steam-panvk: 已启动 Steam (pid=$_new)，日志 $LOG"
+echo "steam-panvk: 登录窗口通常 3–8 s 内出现"
+exit 0

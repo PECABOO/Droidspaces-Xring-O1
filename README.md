@@ -190,6 +190,7 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 | **Wine — ARM64 原生** | ✅ **通过** | `wine-mali` / Hangover **11.16** |
 | **Wine — 32 位 x86** | ✅ **通过** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过** |
 | **Wine — 64 位 x86_64** | ✅ **通过** | `wine64-box` / **Box64 v0.4.5** + 便携版 Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过**（VRAM **15327 MB**，`D3D_FEATURE_LEVEL_11_0`） |
+| **原生 ARM64 Steam** | ✅ **通过** | [`container/steam/`](container/steam/) 一键在线安装（零 Valve 二进制分发）+ `steam-panvk`（X11/CEF 可见登录窗 + 官方图标）+ **Hangover 11.16 + DXVK 2.7.1 `arm64ec`**（`u2604-hangover-11.16` 兼容工具，PanVK 硬件 D3D11 真窗口 600 帧 present 全通） |
 | **Anland 实时上屏** | ✅ **通过** | 打补丁的 **`anland-consumer-compat-5.19.apk`**（`stride=0 → width` 修正）以 **3200×2136 @ 120 Hz** 连接，**`pacing queue_fps=117`（`queue_fail=0`）**，零拷贝 3200×2136 DMA-BUF 导入 **`Mali-G925-Immortalis`**，`zwp_linux_dmabuf_v1 v3`，`anland-0` 上实时运行 `foot` + `waybar`（`niri-anland` 热重载
 `scale 2.0`；该行证据取自早期 niri 对比路线，主线 GNOME 50 + `mutter-anland` 复用同一 Anland 呈现链路） |
 
@@ -333,12 +334,20 @@ flowchart TD
 │   │   ├── config.kdl
 │   │   ├── ubuntu2604-desktop-session
 │   │   └── desktop-session.service
-│   └── wine/
-│       ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
-│       ├── bin/wine-mali
-│       ├── bin/wine64-box
-│       ├── bin/wineserver-box
-│       └── dxvk_probe.c
+│   ├── wine/
+│   │   ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   │   ├── bin/wine-mali
+│   │   ├── bin/wine64-box
+│   │   ├── bin/wineserver-box
+│   │   └── dxvk_probe.c
+│   └── steam/                             # 原生 ARM64 Steam 一键安装器 + PanVK 兼容层（零闭源二进制）
+│       ├── README.md                      # 安装步骤、与 Wine/PanVK 关系、公开包桌面预置指南
+│       ├── u2604-install-steam            # 在线从 Valve 官方 CDN 拉取校验并一键复现完整状态
+│       ├── u2604-install-steam.desktop    # 桌面一键安装入口（标准脚本图标 Icon=text-x-script）
+│       ├── steam-panvk                    # 桌面启动器（X11/CEF + -nobigpicture + 剔除 UI PanVK 冲突）
+│       ├── steam-panvk.desktop            # 安装后生成的 Steam 启动入口（自动提取官方 128x128 图标）
+│       ├── deploy-steam-installer.sh      # 容器/镜像打包辅助：把一键安装脚本部署到系统与桌面
+│       └── compat-hangover/               # Hangover 11.16 + DXVK 2.7.1 arm64ec 兼容工具模板
 ├── docs/
 │   ├── README.md                          # 索引 + 上游 commit 对照
 │   ├── README-IMPORT.md                   # 中英双语 rootfs 导入指南
@@ -598,7 +607,7 @@ adb shell su -c "$DS -n ubuntu2604 run -- bash -lc '
     systemctl status desktop-session.service --no-pager -l'"
 ```
 
-### 7. 安装 Wine + DXVK → [`container/README.md`](container/README.md)
+### 7. 安装 Wine + DXVK 与原生 ARM64 Steam → [`container/README.md`](container/README.md) · [`container/steam/README.md`](container/steam/README.md)
 
 ```bash
 adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-wine-dxvk.sh --stage /opt/mb-sock"
@@ -608,6 +617,10 @@ adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
     'HODLL=wowbox64.dll wine-mali Z:\\tmp\\dxvk_probe_x86.exe'"
 adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
     'wine64-box Z:\\tmp\\dxvk_probe_x64.exe'"
+
+# 原生 ARM64 Steam 一键安装（零 Valve 二进制分发；自动配置 steam-panvk、官方图标与 Hangover 11.16 兼容层）
+sudo bash container/steam/deploy-steam-installer.sh
+u2604-install-steam
 ```
 
 ### 8. （可选）重跑 GPU 缓冲实验 → [`repro/README.md`](repro/README.md)
@@ -1013,6 +1026,7 @@ This project only replaces the kernel inside the `boot` partition.
 | **Wine — ARM64 native** | ✅ **PASS** | `wine-mali` / Hangover **11.16** |
 | **Wine — 32-bit x86** | ✅ **PASS** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** |
 | **Wine — 64-bit x86_64** | ✅ **PASS** | `wine64-box` / **Box64 v0.4.5** + portable Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** (VRAM **15327 MB**, `D3D_FEATURE_LEVEL_11_0`) |
+| **Native ARM64 Steam** | ✅ **PASS** | [`container/steam/`](container/steam/) one-click online installer (zero Valve binaries redistributed) + `steam-panvk` (X11/CEF visible sign-in window + official icon) + **Hangover 11.16 + DXVK 2.7.1 `arm64ec`** (`u2604-hangover-11.16` compat tool, 600-frame hardware D3D11 swapchain present on PanVK) |
 | **Anland live on-screen** | ✅ **PASS** | Mali-patched **`anland-consumer-compat-5.19.apk`** (`stride=0 → width` fix) connected at **3200×2136 @ 120 Hz**, **`pacing queue_fps=117` (`queue_fail=0`)**, zero-copy 3200×2136 DMA-BUF imported into **`Mali-G925-Immortalis`**, `zwp_linux_dmabuf_v1 v3`, live `foot` + `waybar` on `anland-0` (`niri-anland` hot-reload `scale 2.0`; this evidence was captured on the early niri comparison route — the primary GNOME 50 + `mutter-anland` desktop reuses the same Anland presentation pipeline) |
 
 Legend: ✅ verified end-to-end on real Xiaomi Pad 7 Ultra hardware.
@@ -1159,12 +1173,20 @@ flowchart TD
 │   │   ├── config.kdl
 │   │   ├── ubuntu2604-desktop-session
 │   │   └── desktop-session.service
-│   └── wine/
-│       ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
-│       ├── bin/wine-mali
-│       ├── bin/wine64-box
-│       ├── bin/wineserver-box
-│       └── dxvk_probe.c
+│   ├── wine/
+│   │   ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   │   ├── bin/wine-mali
+│   │   ├── bin/wine64-box
+│   │   ├── bin/wineserver-box
+│   │   └── dxvk_probe.c
+│   └── steam/                             # native ARM64 Steam one-click installer + PanVK compat layer (zero closed-source binaries)
+│       ├── README.md                      # install guide, Wine/PanVK notes, desktop pre-seeding checklist
+│       ├── u2604-install-steam            # online Valve CDN fetch + SHA256 verify + full state reproduction
+│       ├── u2604-install-steam.desktop    # desktop one-click entry (standard script icon Icon=text-x-script)
+│       ├── steam-panvk                    # desktop launcher (X11/CEF + -nobigpicture, strips UI PanVK conflict)
+│       ├── steam-panvk.desktop            # post-install Steam entry (extracts official 128x128 icon)
+│       ├── deploy-steam-installer.sh      # rootfs packaging helper: deploys installer to system & desktop
+│       └── compat-hangover/               # Hangover 11.16 + DXVK 2.7.1 arm64ec Steam Play tool template
 ├── docs/
 │   ├── README.md                          # index + upstream commit map
 │   ├── README-IMPORT.md                   # bilingual (ZH/EN) rootfs import guide
@@ -1452,7 +1474,7 @@ adb shell su -c "$DS -n ubuntu2604 run -- bash -lc '
     systemctl status desktop-session.service --no-pager -l'"
 ```
 
-### 7. Install Wine + DXVK → [`container/README.md`](container/README.md)
+### 7. Install Wine + DXVK & native ARM64 Steam → [`container/README.md`](container/README.md) · [`container/steam/README.md`](container/steam/README.md)
 
 ```bash
 adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-wine-dxvk.sh --stage /opt/mb-sock"
@@ -1462,6 +1484,10 @@ adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
     'HODLL=wowbox64.dll wine-mali Z:\\tmp\\dxvk_probe_x86.exe'"
 adb shell su -c "$DS -n ubuntu2604 run -- su - ubuntu -c \
     'wine64-box Z:\\tmp\\dxvk_probe_x64.exe'"
+
+# Native ARM64 Steam one-click setup (zero Valve binaries redistributed; configures steam-panvk, official icon & Hangover 11.16 compat layer)
+sudo bash container/steam/deploy-steam-installer.sh
+u2604-install-steam
 ```
 
 ### 8. (Optional) Re-run the GPU buffer experiments → [`repro/README.md`](repro/README.md)

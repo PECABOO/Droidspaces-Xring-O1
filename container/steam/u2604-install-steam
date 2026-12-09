@@ -1,0 +1,1619 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  u2604-install-steam
+#  原生 ARM64 Steam 官方在线一键安装器 / Native ARM64 Steam online installer
+#
+#  Copyright (C) 2026  u2604-steam-installer contributors
+#
+#  This program is free software: you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation, either version 3 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  You should have received a copy of the GNU General Public License
+#  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+#  SPDX-License-Identifier: GPL-3.0-or-later
+# =============================================================================
+#
+#  设计要点 / Design notes
+#  ---------------------------------------------------------------------------
+#  * 不内置、不分发任何 Valve 闭源二进制：所有 Steam 客户端文件都在运行时从
+#    Valve 官方 CDN 下载，并按官方 manifest 里的 size + sha2 强制校验。
+#    No Valve binary is bundled or redistributed; everything is fetched at
+#    run time from Valve's official CDN and verified against the official
+#    manifest (size + sha256) before anything is unpacked.
+#  * 只依赖 bash + coreutils + curl + unzip + python3（标准库）。
+#  * 下载 -> 校验（全部通过）-> 解压，校验失败时安装目录完全不被触碰。
+#  * 绝不删除 steamapps/、userdata/、config/、compatibilitytools.d/。
+#  * 不批量结束任何用户进程（脚本内完全没有进程终止调用）。
+# =============================================================================
+
+set -euo pipefail
+
+readonly PROG_NAME="${0##*/}"
+readonly SCRIPT_VERSION="1.1.0"
+
+readonly HANGOVER_VERSION="11.16"
+readonly HANGOVER_TAR_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_ubuntu2604_resolute_arm64.tar"
+readonly HANGOVER_TAR_SHA256="bdf7d91d67367a3dc6e856be3c6ab16e8d3b9049e7cd197844df20a7e4b45c52"
+readonly DXVK_VERSION="2.7.1"
+readonly DXVK_TAR_SHA256="36be8b5803d800abc3f707e36256c77b374a108d73c03a7e34fb42b5f71be8aa"
+
+readonly DEFAULT_CHANNEL="steamdeck_publicbeta"
+readonly DEFAULT_MANIFEST_URL="https://client-update.steamstatic.com/steam_client_steamdeck_publicbeta_linuxarm64"
+readonly MIRROR_MANIFEST_URLS=(
+  "https://client-update.akamai.steamstatic.com/steam_client_steamdeck_publicbeta_linuxarm64"
+  "https://client-update.fastly.steamstatic.com/steam_client_steamdeck_publicbeta_linuxarm64"
+)
+
+# ---------------------------------------------------------------------------
+# 颜色 / 日志
+# ---------------------------------------------------------------------------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
+  C_BLUE=$'\033[34m'; C_BOLD=$'\033[1m'; C_RESET=$'\033[0m'
+else
+  C_RED=''; C_GREEN=''; C_YELLOW=''; C_BLUE=''; C_BOLD=''; C_RESET=''
+fi
+
+info() { printf '%s[*]%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok()   { printf '%s[+]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s[!]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+die()  { printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# 全局状态
+# ---------------------------------------------------------------------------
+MODE="install"                 # install | check | dryrun | help | version
+FORCE=0
+ALLOW_ROOT=0
+PAUSE=0
+SKIP_HANGOVER=0
+HANGOVER_TAR=""
+NO_DESKTOP=0
+MANIFEST_URL="$DEFAULT_MANIFEST_URL"
+MANIFEST_URL_EXPLICIT=0
+STEAM_ROOT=""
+TMP_WORK=""
+MANIFEST_VERSION=""
+MANIFEST_SECTION=""
+MANIFEST_USED=""
+CHANNEL="$DEFAULT_CHANNEL"
+
+PKG_NAMES=(); PKG_FILES=(); PKG_SIZES=(); PKG_SHAS=()
+
+ORIG_ARGS=("$@")
+SELF="$0"
+if command -v readlink >/dev/null 2>&1; then
+  _self=$(readlink -f -- "$0" 2>/dev/null || true)
+  [ -n "$_self" ] && SELF="$_self"
+  unset _self
+fi
+
+cleanup_work() {
+  local rc=$?
+  if [ -n "${TMP_WORK:-}" ] && [ -d "$TMP_WORK" ]; then
+    rm -rf -- "$TMP_WORK"
+  fi
+  TMP_WORK=""
+  if [ "${PAUSE:-0}" -eq 1 ] && [ -t 0 ] && [ -t 1 ]; then
+    printf '\n'
+    if [ "$rc" -eq 0 ]; then
+      printf '%s[完成]%s 按 Enter 键关闭窗口...' "$C_GREEN" "$C_RESET"
+    else
+      printf '%s[已退出 rc=%d]%s 按 Enter 键关闭窗口...' "$C_RED" "$rc" "$C_RESET"
+    fi
+    read -r _ || true
+  fi
+}
+trap 'cleanup_work' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---------------------------------------------------------------------------
+# 帮助
+# ---------------------------------------------------------------------------
+usage() {
+  cat <<EOF
+${C_BOLD}${PROG_NAME} ${SCRIPT_VERSION}${C_RESET} — 原生 ARM64 Steam 官方在线安装器
+
+用法 / Usage:
+  ${PROG_NAME} [选项]
+
+选项 / Options:
+  -h, --help              显示本帮助并退出
+      --version           显示脚本版本并退出
+      --check             仅检查依赖与已安装状态，不下载、不写盘
+      --dry-run           拉取并解析官方 manifest，列出待下载包与校验和，
+                          不写盘（不创建安装目录、不建软链）
+      --force             强制重新下载并覆盖客户端文件；
+                          steamapps/ 游戏库、userdata/ 存档、config/ 与
+                          compatibilitytools.d/ 始终保留
+      --manifest-url URL  覆盖 manifest 地址（离线/自建镜像/测试用）
+                          默认: ${DEFAULT_MANIFEST_URL}
+      --steam-root DIR    指定 Steam 安装目录
+                          默认: \${XDG_DATA_HOME:-\$HOME/.local/share}/Steam
+      --allow-root        允许以 root 身份安装（默认会自动降权到
+                          \$SUDO_USER 或 ubuntu）
+      --skip-hangover     跳过 Hangover 11.16 + DXVK 2.7.1 系统包检查/安装
+                          （仍会注册 Steam 兼容工具目录）
+      --hangover-tar FILE 使用本地已下载的 hangover_11.16_ubuntu2604_resolute_arm64.tar
+      --no-desktop        仅写入应用菜单，不在桌面创建 Steam 快捷方式
+      --pause             退出前等待按 Enter（供桌面脚本图标在终端窗口运行）
+
+环境变量 / Environment:
+  http_proxy / https_proxy / all_proxy   由 curl 自动使用（支持大小写）
+  NO_COLOR=1                             关闭彩色输出
+  TMPDIR                                 临时下载目录的父目录
+
+说明 / Notes:
+  * 本脚本不内置、不分发任何 Valve 闭源二进制。所有文件在运行时从 Valve
+    官方 CDN 下载，并用官方 manifest 中的 size 与 sha2 强制校验。
+  * 校验全部通过后才开始解压；任一校验失败立即中止，已装目录不受影响。
+  * 安装完成后自动完成全部复现步骤（不含任何个人账号或登录隐私）：
+    1) 创建 8 条软链与统一 Steam Runtime shim；
+    2) 部署 steam-panvk 启动器、提取 Valve 官方 128x128 图标并创建菜单/桌面图标；
+    3) 注册 compatibilitytools.d/u2604-hangover-11.16 兼容工具；
+    4) 若尚未安装 Hangover 11.16 + DXVK 2.7.1 arm64ec + wine-mali，按官方 SHA256
+       校验下载并部署（可通过 --skip-hangover 跳过）。
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# 工具函数
+# ---------------------------------------------------------------------------
+abspath() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$1" && return 0
+  fi
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *)  printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
+default_steam_root() {
+  printf '%s/Steam' "${XDG_DATA_HOME:-$HOME/.local/share}"
+}
+
+human_size() {
+  local b=${1:-0}
+  if [ "$b" -ge 1073741824 ]; then
+    printf '%d.%02d GiB' $((b / 1073741824)) $(((b % 1073741824) * 100 / 1073741824))
+  elif [ "$b" -ge 1048576 ]; then
+    printf '%d.%01d MiB' $((b / 1048576)) $(((b % 1048576) * 10 / 1048576))
+  elif [ "$b" -ge 1024 ]; then
+    printf '%d.%01d KiB' $((b / 1024)) $(((b % 1024) * 10 / 1024))
+  else
+    printf '%d B' "$b"
+  fi
+}
+
+# 从 manifest URL 推导频道名：steam_client_<channel>_linuxarm64
+channel_from_url() {
+  local base=${1##*/}
+  base=${base#steam_client_}
+  base=${base%_linuxarm64}
+  case "$base" in
+    ""|"$1") printf '%s' "$DEFAULT_CHANNEL" ;;
+    *) printf '%s' "$base" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help)       MODE="help"; shift ;;
+      --version)       MODE="version"; shift ;;
+      --check)         MODE="check"; shift ;;
+      --dry-run|--dryrun) MODE="dryrun"; shift ;;
+      --force)         FORCE=1; shift ;;
+      --allow-root)    ALLOW_ROOT=1; shift ;;
+      --pause)         PAUSE=1; shift ;;
+      --skip-hangover) SKIP_HANGOVER=1; shift ;;
+      --no-desktop)    NO_DESKTOP=1; shift ;;
+      --hangover-tar)
+        [ $# -ge 2 ] || die "--hangover-tar 需要一个文件路径参数"
+        HANGOVER_TAR="$2"; shift 2 ;;
+      --hangover-tar=*)
+        HANGOVER_TAR="${1#*=}"; shift ;;
+      --manifest-url)
+        [ $# -ge 2 ] || die "--manifest-url 需要一个 URL 参数"
+        MANIFEST_URL="$2"; MANIFEST_URL_EXPLICIT=1; shift 2 ;;
+      --manifest-url=*)
+        MANIFEST_URL="${1#*=}"; MANIFEST_URL_EXPLICIT=1; shift ;;
+      --steam-root)
+        [ $# -ge 2 ] || die "--steam-root 需要一个目录参数"
+        STEAM_ROOT="$2"; shift 2 ;;
+      --steam-root=*)
+        STEAM_ROOT="${1#*=}"; shift ;;
+      --) shift; break ;;
+      -*)
+        printf '%s[x]%s 未知选项: %s\n' "$C_RED" "$C_RESET" "$1" >&2
+        printf '使用 %s --help 查看用法。\n' "$PROG_NAME" >&2
+        exit 2 ;;
+      *)
+        printf '%s[x]%s 多余的参数: %s\n' "$C_RED" "$C_RESET" "$1" >&2
+        exit 2 ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
+# root 处理：自动降权
+# ---------------------------------------------------------------------------
+maybe_drop_privileges() {
+  [ "$(id -u)" -eq 0 ] || return 0
+  if [ "$ALLOW_ROOT" -eq 1 ]; then
+    warn "以 root 身份运行（已显式指定 --allow-root）。"
+    return 0
+  fi
+
+  local target="${SUDO_USER:-}" tgt_uid tgt_gid tgt_home
+  if [ -z "$target" ] || [ "$target" = "root" ]; then
+    if id -u ubuntu >/dev/null 2>&1; then
+      target="ubuntu"
+    else
+      target=""
+    fi
+  fi
+
+  if [ -n "$target" ]; then
+    tgt_uid=$(id -u "$target")
+    tgt_gid=$(id -g "$target")
+    tgt_home=""
+    if command -v getent >/dev/null 2>&1; then
+      tgt_home=$(getent passwd "$target" | cut -d: -f6)
+    fi
+    [ -n "$tgt_home" ] || tgt_home="/home/$target"
+
+    info "检测到以 root 运行，自动降权到普通用户 '$target' ..."
+    if command -v setpriv >/dev/null 2>&1; then
+      exec setpriv --reuid "$tgt_uid" --regid "$tgt_gid" --init-groups \
+        env HOME="$tgt_home" USER="$target" LOGNAME="$target" \
+        "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+    elif command -v runuser >/dev/null 2>&1; then
+      exec runuser -u "$target" -- \
+        env HOME="$tgt_home" USER="$target" LOGNAME="$target" \
+        "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+    else
+      # shellcheck disable=SC2016
+      exec su -s /bin/bash "$target" -c \
+        "$(printf '%q ' "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"})"
+    fi
+  fi
+
+  if [ -t 0 ] && [ -t 2 ]; then
+    printf '%s[!]%s 当前以 root 运行，且未找到可降权的普通用户。继续以 root 安装? [y/N] ' \
+      "$C_YELLOW" "$C_RESET" >&2
+    local ans=""
+    read -r ans || ans=""
+    case "$ans" in
+      y|Y|yes|YES) ALLOW_ROOT=1; warn "用户确认以 root 继续安装。"; return 0 ;;
+      *) die "已取消。请用普通用户运行，或显式加 --allow-root。" ;;
+    esac
+  fi
+
+  die "拒绝以 root 运行：请用普通用户执行，或显式加 --allow-root。"
+}
+
+# ---------------------------------------------------------------------------
+# 依赖检查
+# ---------------------------------------------------------------------------
+DEP_MISSING_HARD=0
+DEP_MISSING_GTK=0
+DEP_LINES=()
+
+check_deps() {
+  local c path need_unzip=1
+  [ "$MODE" = "dryrun" ] && need_unzip=0
+
+  DEP_MISSING_HARD=0
+  DEP_MISSING_GTK=0
+  DEP_LINES=()
+
+  local core=(curl python3)
+  [ "$need_unzip" -eq 1 ] && core+=(unzip)
+
+  for c in "${core[@]}"; do
+    if path=$(command -v "$c" 2>/dev/null); then
+      DEP_LINES+=("$c|ok|$path")
+    else
+      DEP_LINES+=("$c|missing|")
+      DEP_MISSING_HARD=1
+    fi
+  done
+
+  # libgtk-x11-2.0.so.0：Steam 的 32/64 位 UI 依赖；缺失只告警，不改动系统。
+  local gtk_path="" d
+  if command -v ldconfig >/dev/null 2>&1; then
+    gtk_path=$(ldconfig -p 2>/dev/null | grep -m1 'libgtk-x11-2\.0\.so\.0' | awk '{print $NF}' || true)
+  fi
+  if [ -z "$gtk_path" ]; then
+    for d in /usr/lib/*/ /usr/lib/ /lib/*/ /lib/ /usr/lib64/ /usr/local/lib/; do
+      if [ -e "${d}libgtk-x11-2.0.so.0" ]; then
+        gtk_path="${d}libgtk-x11-2.0.so.0"
+        break
+      fi
+    done
+  fi
+  if [ -n "$gtk_path" ]; then
+    DEP_LINES+=("libgtk-x11-2.0.so.0|ok|$gtk_path")
+  else
+    DEP_LINES+=("libgtk-x11-2.0.so.0|missing|")
+    DEP_MISSING_GTK=1
+  fi
+}
+
+report_deps() {
+  local line name state path
+  for line in "${DEP_LINES[@]}"; do
+    name=${line%%|*}
+    line=${line#*|}
+    state=${line%%|*}
+    path=${line#*|}
+    if [ "$state" = "ok" ]; then
+      printf '  %s[ok]%s   %-24s %s\n' "$C_GREEN" "$C_RESET" "$name" "$path"
+    else
+      printf '  %s[缺失]%s %-24s\n' "$C_RED" "$C_RESET" "$name"
+    fi
+  done
+}
+
+require_deps() {
+  check_deps
+  if [ "$DEP_MISSING_HARD" -eq 1 ]; then
+    printf '%s[x]%s 缺少必需依赖：\n' "$C_RED" "$C_RESET" >&2
+    report_deps >&2
+    printf '\n请先安装：\n  sudo apt update && sudo apt install -y curl unzip python3\n' >&2
+    exit 1
+  fi
+  if [ "$DEP_MISSING_GTK" -eq 1 ]; then
+    warn "未找到 libgtk-x11-2.0.so.0（Steam 界面需要它）。"
+    warn "建议执行：sudo apt install -y libgtk2.0-0t64"
+    warn "本脚本不会自动修改系统，安装仍会继续。"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# manifest 获取与解析
+# ---------------------------------------------------------------------------
+proxy_note() {
+  local v
+  for v in https_proxy HTTPS_PROXY http_proxy HTTP_PROXY all_proxy ALL_PROXY; do
+    if [ -n "${!v:-}" ]; then
+      info "使用代理 $v=${!v}"
+    fi
+  done
+}
+
+fetch_manifest() {
+  local out=$1 url
+  local -a candidates=()
+  if [ "$MANIFEST_URL_EXPLICIT" -eq 1 ]; then
+    candidates=("$MANIFEST_URL")
+  else
+    candidates=("$MANIFEST_URL" "${MIRROR_MANIFEST_URLS[@]}")
+  fi
+
+  for url in "${candidates[@]}"; do
+    info "获取 manifest: $url"
+    if curl -fsSL --connect-timeout 15 --max-time 90 \
+         --retry 2 --retry-delay 2 -o "$out" "$url"; then
+      MANIFEST_USED="$url"
+      ok "manifest 已下载（$(human_size "$(wc -c <"$out" | tr -d ' ')")）"
+      return 0
+    fi
+    warn "manifest 获取失败: $url"
+  done
+  return 1
+}
+
+write_manifest_parser() {
+  local dest=$1
+  cat >"$dest" <<'PYEOF'
+"""Parse a Valve Steam client VDF manifest; emit ARM64 package records as TSV.
+
+Output lines (tab separated):
+  #version <version>
+  #section <section-name>
+  pkg      <block> <file> <size> <sha256>
+"""
+import sys
+
+
+def tokenize(text):
+    tokens = []
+    i, n = 0, len(text)
+    escapes = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c in "{}":
+            tokens.append((c, c))
+            i += 1
+            continue
+        if c == '"':
+            i += 1
+            buf = []
+            while i < n:
+                ch = text[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    buf.append(escapes.get(nxt, nxt))
+                    i += 2
+                    continue
+                if ch == '"':
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            tokens.append(("str", "".join(buf)))
+            continue
+        j = i
+        while j < n and text[j] not in ' \t\r\n{}"':
+            j += 1
+        tokens.append(("str", text[i:j]))
+        i = j
+    return tokens
+
+
+def parse(tokens):
+    pos = 0
+    total = len(tokens)
+
+    def block():
+        nonlocal pos
+        items = []
+        while pos < total:
+            kind, val = tokens[pos]
+            if kind == "}":
+                pos += 1
+                return items
+            if kind == "{":
+                pos += 1
+                items.append(("", block()))
+                continue
+            key = val
+            pos += 1
+            if pos < total and tokens[pos][0] == "{":
+                pos += 1
+                items.append((key, block()))
+            elif pos < total:
+                items.append((key, tokens[pos][1]))
+                pos += 1
+            else:
+                items.append((key, ""))
+        return items
+
+    return block()
+
+
+def is_sha256(value):
+    if len(value) != 64:
+        return False
+    return all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def main(argv):
+    if len(argv) != 2:
+        sys.stderr.write("usage: parse_manifest.py <manifest-file>\n")
+        return 2
+    try:
+        with open(argv[1], "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as exc:
+        sys.stderr.write("manifest: cannot read: %s\n" % exc)
+        return 2
+
+    root = parse(tokenize(text))
+
+    section = None
+    section_name = ""
+    for key, val in root:
+        if isinstance(val, list) and key.endswith("linuxarm64"):
+            section, section_name = val, key
+            break
+    if section is None:
+        for key, val in root:
+            if isinstance(val, list):
+                section, section_name = val, key
+                break
+    if section is None:
+        sys.stderr.write("manifest: no top-level section found\n")
+        return 3
+
+    version = ""
+    records = []
+    skipped = []
+    for key, val in section:
+        if not isinstance(val, list):
+            if key == "version":
+                version = val
+            continue
+        # 参考文档 §2.4：只取 *_all 与 *_linuxarm64_linuxarm64 两类组件，
+        # 它们合起来就是 arm64 客户端所需的全部文件。
+        if not (key.endswith("_all") or key.endswith("_linuxarm64_linuxarm64")):
+            continue
+        fields = {}
+        for k, v in val:
+            if isinstance(v, str):
+                fields[k] = v
+        fname = fields.get("file", "")
+        size = fields.get("size", "")
+        sha2 = fields.get("sha2", "")
+        if (not fname or "/" in fname or "\\" in fname or fname.startswith(".")
+                or not size.isdigit() or not is_sha256(sha2)):
+            skipped.append(key)
+            continue
+        records.append((key, fname, size, sha2.lower()))
+
+    for name in skipped:
+        sys.stderr.write("manifest: 跳过字段不完整的组件: %s\n" % name)
+
+    if not records:
+        sys.stderr.write("manifest: 未找到任何 ARM64 客户端组件\n")
+        return 4
+
+    out = sys.stdout
+    out.write("#version\t%s\n" % version)
+    out.write("#section\t%s\n" % section_name)
+    for name, fname, size, sha2 in sorted(records):
+        out.write("pkg\t%s\t%s\t%s\t%s\n" % (name, fname, size, sha2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+PYEOF
+}
+
+parse_manifest() {
+  local mf=$1 parser="$TMP_WORK/parse_manifest.py" tsv="$TMP_WORK/packages.tsv"
+  write_manifest_parser "$parser"
+  if ! python3 "$parser" "$mf" >"$tsv"; then
+    return 1
+  fi
+
+  PKG_NAMES=(); PKG_FILES=(); PKG_SIZES=(); PKG_SHAS=()
+  MANIFEST_VERSION=""
+  MANIFEST_SECTION=""
+
+  local kind a b c d
+  while IFS=$'\t' read -r kind a b c d; do
+    case "$kind" in
+      '#version') MANIFEST_VERSION="$a" ;;
+      '#section') MANIFEST_SECTION="$a" ;;
+      'pkg')
+        PKG_NAMES+=("$a")
+        PKG_FILES+=("$b")
+        PKG_SIZES+=("$c")
+        PKG_SHAS+=("$d")
+        ;;
+    esac
+  done <"$tsv"
+
+  [ "${#PKG_FILES[@]}" -gt 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# 下载 + 强制校验
+# ---------------------------------------------------------------------------
+download_one() {
+  local base=$1 idx=$2
+  local file=${PKG_FILES[$idx]} name=${PKG_NAMES[$idx]}
+  local want_size=${PKG_SIZES[$idx]} want_sha=${PKG_SHAS[$idx]}
+  local url="$base/$file" dest="$TMP_WORK/dl/$file"
+  local got_size got_sha
+
+  info "[$((idx + 1))/${#PKG_FILES[@]}] 下载 $name ($(human_size "$want_size"))"
+
+  local -a resume=()
+  # 仅在存在非空半成品时启用断点续传，避免对不支持 Range 的服务端报错。
+  if [ -s "$dest" ]; then
+    resume=(-C -)
+  fi
+  if ! curl -fL --globoff ${resume[@]+"${resume[@]}"} \
+        --connect-timeout 20 --max-time 3600 \
+        --retry 3 --retry-delay 2 \
+        --speed-limit 4096 --speed-time 120 \
+        -o "$dest" "$url"; then
+    die "下载失败: $url"
+  fi
+
+  [ -f "$dest" ] || die "下载后文件不存在: $dest"
+  got_size=$(wc -c <"$dest" | tr -d ' ')
+  if [ "$got_size" != "$want_size" ]; then
+    die "文件大小校验失败: $file (期望 $want_size 字节，实际 $got_size 字节)"
+  fi
+
+  got_sha=$(sha256sum -- "$dest" | cut -d' ' -f1)
+  if [ "$got_sha" != "$want_sha" ]; then
+    printf '%s[x]%s SHA256 校验失败: %s\n' "$C_RED" "$C_RESET" "$file" >&2
+    printf '    期望: %s\n    实际: %s\n' "$want_sha" "$got_sha" >&2
+    printf '    已中止，安装目录未被修改。\n' >&2
+    exit 1
+  fi
+  ok "校验通过 $file"
+}
+
+# ---------------------------------------------------------------------------
+# 解压
+# ---------------------------------------------------------------------------
+fix_backslashes() {
+  local root=$1 p rel new
+  while IFS= read -r -d '' p; do
+    rel=${p#"$root"/}
+    new=${rel//\\//}
+    [ "$rel" = "$new" ] && continue
+    mkdir -p -- "$root/$(dirname -- "$new")"
+    if [ -e "$root/$new" ]; then
+      rm -rf -- "$p"
+    else
+      mv -f -- "$p" "$root/$new" || warn "重命名失败: $rel"
+    fi
+  done < <(find "$root" -depth -name '*\\*' -print0 2>/dev/null)
+}
+
+extract_package() {
+  local zip=$1 name=$2
+  local stage="$STEAM_ROOT/.u2604-staging"
+
+  rm -rf -- "$stage"
+  mkdir -p -- "$stage"
+  if ! unzip -q -o "$zip" -d "$stage" >/dev/null; then
+    rm -rf -- "$stage"
+    die "解压失败: $name ($zip)"
+  fi
+  fix_backslashes "$stage"
+  cp -a -- "$stage/." "$STEAM_ROOT/"
+  rm -rf -- "$stage"
+  ok "已解压 $name"
+}
+
+# ---------------------------------------------------------------------------
+# 已装版本探测（兼容本脚本 / DroidDeck / Valve 官方 manifest 三种来源）
+# ---------------------------------------------------------------------------
+detect_installed_version() {
+  local sr=$1 f v m
+  for f in package/u2604-installed package/droiddeck-installed; do
+    if [ -f "$sr/$f" ]; then
+      v=$(tr -d '[:space:]' <"$sr/$f" 2>/dev/null || true)
+      if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    fi
+  done
+  m=""
+  for f in "$sr"/package/steam_client_*_linuxarm64.manifest; do
+    if [ -f "$f" ]; then m="$f"; break; fi
+  done
+  if [ -n "$m" ] && [ -f "$m" ]; then
+    v=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*"\([0-9][0-9]*\)".*/\1/p' "$m" | head -n 1)
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+  fi
+  printf ''
+}
+
+# 软链比较：既接受字面目标，也接受解析后的等价目标（相对软链）
+link_matches() {
+  local link=$1 want=$2 cur cur_abs want_abs
+  cur=$(readlink -- "$link" 2>/dev/null || true)
+  [ "$cur" = "$want" ] && return 0
+  cur_abs=$(readlink -f -- "$link" 2>/dev/null || true)
+  case "$want" in
+    /*) want_abs=$(readlink -f -- "$want" 2>/dev/null || true) ;;
+    *)  want_abs=$(readlink -f -- "$(dirname -- "$link")/$want" 2>/dev/null || true) ;;
+  esac
+  [ -n "$cur_abs" ] && [ -n "$want_abs" ] && [ "$cur_abs" = "$want_abs" ]
+}
+
+# ---------------------------------------------------------------------------
+# 软链 / 标记 / shim
+# ---------------------------------------------------------------------------
+make_link() {
+  local target=$1 link=$2 cur=""
+  mkdir -p -- "$(dirname -- "$link")"
+  if [ -L "$link" ]; then
+    link_matches "$link" "$target" && return 0
+    rm -f -- "$link"
+  elif [ -e "$link" ]; then
+    warn "已存在同名真实路径，跳过软链: $link"
+    return 0
+  fi
+  ln -s -- "$target" "$link"
+}
+
+ensure_links() {
+  local sr=$STEAM_ROOT
+  mkdir -p -- "$HOME/.steam"
+  # 参考文档 §2.5：8 条软链，缺一不可。
+  make_link "steamrtarm64"          "$sr/steamrtarm32"
+  make_link "$sr"                   "$HOME/.steam/root"
+  make_link "$sr"                   "$HOME/.steam/steam"
+  make_link "$sr/steamrtarm64"      "$HOME/.steam/bin64"
+  make_link "$sr/steamrtarm64"      "$HOME/.steam/binarm64"
+  make_link "$sr/linux64"           "$HOME/.steam/sdk64"
+  make_link "$sr/linuxarm64"        "$HOME/.steam/sdkarm64"
+  make_link "$sr/linux32"           "$HOME/.steam/sdk32"
+  ok "已就位 8 条软链（$sr/steamrtarm32 + ~/.steam/{root,steam,bin64,binarm64,sdk64,sdkarm64,sdk32}）"
+}
+
+write_stamps() {
+  local sr=$STEAM_ROOT
+  mkdir -p -- "$sr/package"
+  printf '%s\n' "$CHANNEL" >"$sr/package/beta"
+  printf '%s\n' "$MANIFEST_VERSION" >"$sr/package/u2604-installed"
+  printf '%s\n' "$CHANNEL" >"$sr/package/u2604-channel"
+  printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$sr/package/u2604-installed-at"
+  ok "已写入 package/beta=$CHANNEL，版本标记=$MANIFEST_VERSION"
+}
+
+ensure_steamrt_shim() {
+  local shim="${XDG_DATA_HOME:-$HOME/.local/share}/u2604-steamrt-shim"
+
+  mkdir -p -- "$shim/bin"
+  cat >"$shim/bin/steam-runtime-check-requirements" <<'SH'
+#!/bin/sh
+# u2604-install-steam / steam-panvk 共用占位 shim：
+# 声明 Steam Runtime 已就位，避免容器内无 pv-runtime 时客户端循环重入。
+exit 0
+SH
+  cat >"$shim/bin/steam-runtime-steamrt" <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; exec "$@" ;;
+    *) shift ;;
+  esac
+done
+exit 0
+SH
+  chmod 0755 "$shim/bin/steam-runtime-check-requirements" "$shim/bin/steam-runtime-steamrt"
+
+  cat >"$shim/env.sh" <<SH
+# 由 $PROG_NAME 生成：把 Steam Runtime 指向本目录。
+# 用法： . "$shim/env.sh"
+export STEAM_RUNTIME=1
+export STEAM_STEAMRT_RECURSION_GUARD=1
+export STEAM_RUNTIME_STEAMRT="$shim"
+export PATH="$shim/bin:\$PATH"
+SH
+
+  ok "已就位统一 steamrt-shim: $shim"
+}
+
+script_dir() {
+  dirname -- "$SELF"
+}
+
+write_embedded_steam_panvk() {
+  local target=$1
+  cat >"$target" <<'STEAM_PANVK_EOF'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# steam-panvk — 在 Xiaomi Pad 7 Ultra / ubuntu2604 桌面上启动可见的 Steam 窗口
+set -euo pipefail
+
+STEAM_USER="${STEAM_USER:-ubuntu}"
+if [ "$(id -un)" != "$STEAM_USER" ]; then
+    exec su - "$STEAM_USER" -s /bin/bash -c "$(printf '%q ' "$0" "$@")"
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DISPLAY="${DISPLAY:-:0}"
+for _wl in wayland-0 wayland-anland; do
+    if [ -S "$XDG_RUNTIME_DIR/$_wl" ]; then
+        export WAYLAND_DISPLAY="$_wl"
+        break
+    fi
+done
+
+_XA=""
+_XA_MTIME=0
+for _cand in "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*; do
+    [ -e "$_cand" ] || continue
+    _mt=$(stat -c '%Y' -- "$_cand" 2>/dev/null || printf '0')
+    if [ "$_mt" -ge "$_XA_MTIME" ]; then
+        _XA="$_cand"
+        _XA_MTIME="$_mt"
+    fi
+done
+[ -n "$_XA" ] && export XAUTHORITY="$_XA"
+[ -S "$XDG_RUNTIME_DIR/bus" ] && export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+
+unset PANVK_ROOT VK_ICD_FILENAMES VK_DRIVER_FILES VKBRIDGE_SOCKET \
+      GBM_BACKENDS_PATH LIBGL_DRIVERS_PATH __EGL_VENDOR_LIBRARY_FILENAMES \
+      __GLX_VENDOR_LIBRARY_NAME GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE \
+      PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE \
+      U2604_ACTIVE_GPU_STACK
+
+export SDL_VIDEODRIVER=x11
+export SDL_VIDEO_X11_DGAMOUSE=0
+export NODEVICE_SELECT=1
+_hard_nofile=$(ulimit -Hn 2>/dev/null || true)
+[ -n "$_hard_nofile" ] && ulimit -Sn "$_hard_nofile" 2>/dev/null || true
+
+S="${STEAM_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/Steam}"
+export STEAMROOT="$S"
+export LD_LIBRARY_PATH="$S/steamrtarm64:$S/steamrtarm64/panorama"
+
+if [ ! -x "$S/steamrtarm64/steam" ]; then
+    echo "steam-panvk: 未找到 $S/steamrtarm64/steam，请先运行 u2604-install-steam" >&2
+    exit 1
+fi
+
+_alive=$(ps -eo pid,comm | awk '$2=="steam"{print $1}' | paste -sd, - || true)
+if [ -n "$_alive" ]; then
+    echo "steam-panvk: Steam 已在运行 (pid=$_alive)，无需重复启动"
+    exit 0
+fi
+
+rm -f "$S/.crash" "$S/steam.pid" \
+      "$S/config/htmlcache/SingletonLock" \
+      "$S/config/htmlcache/SingletonCookie" \
+      "$S/config/htmlcache/SingletonSocket" 2>/dev/null || true
+
+SHIM_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/u2604-steamrt-shim"
+if [ ! -x "$SHIM_DIR/bin/steam-runtime-check-requirements" ] || \
+   [ ! -x "$SHIM_DIR/bin/steam-runtime-steamrt" ]; then
+    mkdir -p "$SHIM_DIR/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$SHIM_DIR/bin/steam-runtime-check-requirements"
+    printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    --) shift; exec "$@" ;;\n    *) shift ;;\n  esac\ndone\nexit 0\n' > "$SHIM_DIR/bin/steam-runtime-steamrt"
+    chmod 0755 "$SHIM_DIR/bin/steam-runtime-check-requirements" "$SHIM_DIR/bin/steam-runtime-steamrt"
+fi
+export STEAM_RUNTIME=1
+export STEAM_STEAMRT_RECURSION_GUARD=1
+export STEAM_RUNTIME_STEAMRT="$SHIM_DIR"
+export PATH="$SHIM_DIR/bin:$PATH"
+
+LOG="${STEAM_PANVK_LOG:-/tmp/steam-panvk.log}"
+cd "$S" || exit 1
+setsid nohup "$S/steamrtarm64/steam" \
+    -nobigpicture \
+    -no-cef-sandbox \
+    -cef-ozone-platform=x11 \
+    -cef-disable-gpu \
+    -cef-disable-gpu-compositing \
+    -clientbeta steamdeck_publicbeta \
+    "$@" \
+    > "$LOG" 2>&1 < /dev/null &
+_new=$!
+echo "steam-panvk: 已启动 Steam (pid=$_new)，日志 $LOG"
+echo "steam-panvk: 登录窗口通常 3–8 s 内出现"
+exit 0
+STEAM_PANVK_EOF
+  chmod 0755 "$target"
+}
+
+STEAM_LAUNCHER_PATH=""
+
+ensure_steam_launcher() {
+  local sdir sibling
+  sdir=$(script_dir)
+  sibling="$sdir/steam-panvk"
+
+  if [ -x /usr/local/bin/steam-panvk ]; then
+    STEAM_LAUNCHER_PATH="/usr/local/bin/steam-panvk"
+    ok "steam-panvk 启动器已在位: $STEAM_LAUNCHER_PATH"
+    return 0
+  fi
+
+  local tmp_launcher="$TMP_WORK/steam-panvk"
+  if [ -f "$sibling" ]; then
+    cp -f -- "$sibling" "$tmp_launcher"
+    chmod 0755 "$tmp_launcher"
+  else
+    write_embedded_steam_panvk "$tmp_launcher"
+  fi
+
+  if [ "$(id -u)" -eq 0 ] && [ -w /usr/local/bin ]; then
+    install -m 0755 "$tmp_launcher" /usr/local/bin/steam-panvk
+    STEAM_LAUNCHER_PATH="/usr/local/bin/steam-panvk"
+    ok "已安装 steam-panvk 启动器: $STEAM_LAUNCHER_PATH"
+    return 0
+  fi
+
+  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo install -m 0755 "$tmp_launcher" /usr/local/bin/steam-panvk
+    STEAM_LAUNCHER_PATH="/usr/local/bin/steam-panvk"
+    ok "已安装 steam-panvk 启动器: $STEAM_LAUNCHER_PATH"
+    return 0
+  fi
+
+  mkdir -p -- "$HOME/.local/bin"
+  install -m 0755 "$tmp_launcher" "$HOME/.local/bin/steam-panvk"
+  STEAM_LAUNCHER_PATH="$HOME/.local/bin/steam-panvk"
+  ok "已安装用户级 steam-panvk 启动器: $STEAM_LAUNCHER_PATH"
+}
+
+ensure_steam_icon_and_desktop() {
+  local sr=$STEAM_ROOT
+  local launcher="${STEAM_LAUNCHER_PATH:-/usr/local/bin/steam-panvk}"
+  local icon_dir="$HOME/.local/share/icons/hicolor/128x128/apps"
+  local app_dir="$HOME/.local/share/applications"
+  local icon_installed=0
+
+  # 保留已有 steam-panvk.svg，同时提取 Valve 官方 128x128 PNG 供 Icon=steam-panvk 解析
+  if [ -f "$sr/public/steam_tray_posix.png" ]; then
+    mkdir -p -- "$icon_dir"
+    cp -f -- "$sr/public/steam_tray_posix.png" "$icon_dir/steam-panvk.png"
+    chmod 0644 "$icon_dir/steam-panvk.png"
+    icon_installed=1
+    ok "已提取官方 Steam 128x128 图标: $icon_dir/steam-panvk.png"
+  elif [ -f "$HOME/.local/share/icons/hicolor/scalable/apps/steam-panvk.svg" ] || \
+       [ -f /usr/share/icons/hicolor/scalable/apps/steam-panvk.svg ]; then
+    icon_installed=1
+    ok "检测到已有 steam-panvk.svg 图标，继续沿用"
+  else
+    warn "未在 $sr/public/steam_tray_posix.png 找到官方图标，桌面条目将回退主题名 steam-panvk"
+  fi
+
+  if [ "$icon_installed" -eq 1 ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+  fi
+
+  mkdir -p -- "$app_dir"
+  local desktop_file="$app_dir/steam-panvk.desktop"
+  cat >"$desktop_file" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Steam
+Name[zh_CN]=Steam
+GenericName=Game Library
+GenericName[zh_CN]=游戏库
+Comment=Launch Steam (X11/CEF client UI; Windows games use Hangover 11.16 + DXVK on PanVK)
+Comment[zh_CN]=启动 Steam（客户端 UI 走 X11/CEF，Windows 游戏通过 Hangover 11.16 + DXVK 走 PanVK）
+Exec=${launcher}
+TryExec=${launcher}
+Icon=steam-panvk
+Terminal=false
+Categories=Game;Network;
+Keywords=steam;game;valve;login;sign in;游戏;登录;
+StartupNotify=true
+StartupWMClass=steam
+EOF
+  chmod 0644 "$desktop_file"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$app_dir" >/dev/null 2>&1 || true
+  fi
+  ok "已写入应用菜单入口: $desktop_file"
+
+  if [ "$NO_DESKTOP" -eq 1 ]; then
+    return 0
+  fi
+
+  local d xdg_desk="" placed=0
+  if command -v xdg-user-dir >/dev/null 2>&1; then
+    xdg_desk=$(xdg-user-dir DESKTOP 2>/dev/null || true)
+  fi
+  for d in "$xdg_desk" "$HOME/桌面" "$HOME/Desktop"; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    if [ -f "$d/steam-panvk.desktop" ] && cmp -s "$desktop_file" "$d/steam-panvk.desktop"; then
+      chmod 0755 "$d/steam-panvk.desktop"
+      placed=1
+      continue
+    fi
+    cp -f -- "$desktop_file" "$d/steam-panvk.desktop"
+    chmod 0755 "$d/steam-panvk.desktop"
+    if command -v gio >/dev/null 2>&1; then
+      gio set "$d/steam-panvk.desktop" metadata::trusted true >/dev/null 2>&1 || true
+    fi
+    ok "已生成桌面 Steam 图标: $d/steam-panvk.desktop"
+    placed=1
+  done
+  if [ "$placed" -eq 0 ]; then
+    info "未检测到桌面目录，已在应用菜单就位 Steam 图标"
+  fi
+}
+
+ensure_compat_tool() {
+  local sr=$STEAM_ROOT
+  local tool_dir="$sr/compatibilitytools.d/u2604-hangover-${HANGOVER_VERSION}"
+  local sdir cand_dir=""
+  sdir=$(script_dir)
+
+  mkdir -p -- "$tool_dir"
+
+  for cand_dir in "$sdir/compat-hangover" "/usr/local/share/u2604-steam/compat-hangover"; do
+    if [ -f "$cand_dir/compatibilitytool.vdf" ] && \
+       [ -f "$cand_dir/toolmanifest.vdf" ] && \
+       [ -f "$cand_dir/proton" ]; then
+      cp -f -- "$cand_dir/compatibilitytool.vdf" "$tool_dir/compatibilitytool.vdf"
+      cp -f -- "$cand_dir/toolmanifest.vdf" "$tool_dir/toolmanifest.vdf"
+      cp -f -- "$cand_dir/proton" "$tool_dir/proton"
+      printf '%s\n' "$HANGOVER_VERSION" > "$tool_dir/version"
+      chmod 0755 "$tool_dir/proton"
+      ok "已从模板注册 Steam 兼容工具: $tool_dir"
+      return 0
+    fi
+  done
+
+  cat >"$tool_dir/compatibilitytool.vdf" <<'VDF1'
+"compatibilitytools"
+{
+	"compat_tools"
+	{
+		"u2604-hangover-11.16"
+		{
+			"install_path" "."
+			"display_name" "Hangover 11.16 (ARM64 wine + FEX + DXVK 2.7.1, PanVK)"
+			"from_oslist" "windows"
+			"to_oslist" "linux"
+		}
+	}
+}
+VDF1
+
+  cat >"$tool_dir/toolmanifest.vdf" <<'VDF2'
+"manifest"
+{
+	"version" "2"
+	"commandline" "/proton"
+	"use_sessions" "1"
+}
+VDF2
+
+  printf '%s\n' "$HANGOVER_VERSION" > "$tool_dir/version"
+
+  cat >"$tool_dir/proton" <<'PROTON_EOF'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u2604 Hangover compatibility tool — minimal Proton-compatible entry point.
+set -u
+
+VERB="${1:-}"
+[ $# -gt 0 ] && shift
+
+DATA="${STEAM_COMPAT_DATA_PATH:-$HOME/.local/share/Steam/steamapps/compatdata/u2604-hangover}"
+PREFIX="$DATA/pfx"
+export WINEPREFIX="$PREFIX"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+export STEAM_COMPAT_DATA_PATH="$DATA"
+
+if [ "${PROTON_LOG:-0}" = "1" ]; then
+  export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"
+  export DXVK_LOG_PATH="${DXVK_LOG_PATH:-/tmp/u2604-proton-logs}"
+  mkdir -p "$DXVK_LOG_PATH"
+fi
+
+WINELOADER="${U2604_WINELOADER:-/usr/local/bin/wine-mali}"
+DXVK_SRC="${U2604_DXVK_SRC:-/opt/dxvk-2.7.1/arm64ec}"
+
+log() {
+  [ "${PROTON_LOG:-0}" = "1" ] && printf '[u2604-proton] %s\n' "$*" >&2
+  return 0
+}
+
+install_dxvk() {
+  local p="$1" f
+  [ -d "$DXVK_SRC" ] || { log "DXVK source $DXVK_SRC missing"; return 1; }
+  mkdir -p "$p/drive_c/windows/system32"
+  for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+    [ -f "$DXVK_SRC/$f" ] || continue
+    if [ ! -f "$p/drive_c/windows/system32/$f" ] || ! cmp -s "$DXVK_SRC/$f" "$p/drive_c/windows/system32/$f"; then
+      mkdir -p "$DATA/dxvk-builtin-backup"
+      if [ -f "$p/drive_c/windows/system32/$f" ] && [ ! -f "$DATA/dxvk-builtin-backup/$f" ]; then
+        cp -f "$p/drive_c/windows/system32/$f" "$DATA/dxvk-builtin-backup/$f" 2>/dev/null || true
+      fi
+      cp -f "$DXVK_SRC/$f" "$p/drive_c/windows/system32/$f"
+    fi
+  done
+  log "DXVK installed into $p (source $DXVK_SRC)"
+}
+
+boot_prefix() {
+  local p="$1" i bp
+  mkdir -p "$p"
+  "$WINELOADER" wineboot -u >/dev/null 2>&1 &
+  bp=$!
+  for i in $(seq 1 240); do
+    [ -f "$p/system.reg" ] && [ -f "$p/user.reg" ] && [ -d "$p/drive_c/windows/system32" ] && break
+    sleep 0.5
+  done
+  sleep 2
+  kill -TERM "$bp" 2>/dev/null || true
+  sleep 1
+  kill -KILL "$bp" 2>/dev/null || true
+
+  local d pid
+  local -a pids=()
+  for d in /proc/[0-9]*; do
+    pid="${d#/proc/}"
+    [ -r "$d/cmdline" ] || continue
+    tr '\0' ' ' < "$d/cmdline" 2>/dev/null \
+      | grep -qE 'wineboot\.exe --init|rundll32\.exe setupapi|winedevice\.exe|bin/wineserver$' || continue
+    if tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qx "WINEPREFIX=$p"; then
+      pids+=("$pid")
+    fi
+  done
+  log "boot_prefix lingering pids=[${pids[*]:-}]"
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  [ "${#pids[@]}" -gt 0 ] && sleep 1
+  for pid in "${pids[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
+case "$VERB" in
+  run|waitforexitandrun)
+    log "verb=$VERB prefix=$WINEPREFIX args=$*"
+    install_dxvk "$PREFIX" || true
+    exec "$WINELOADER" "$@"
+    ;;
+  runinprefix|waitforexitandruninprefix)
+    log "verb=$VERB prefix=$WINEPREFIX"
+    exec "$WINELOADER" cmd /c "$*"
+    ;;
+  createprefix)
+    log "createprefix $WINEPREFIX"
+    mkdir -p "$DATA"
+    if [ -f "$PREFIX/system.reg" ] && [ -d "$PREFIX/drive_c/windows/system32" ]; then
+      log "prefix already initialised"
+    else
+      boot_prefix "$PREFIX"
+    fi
+    install_dxvk "$PREFIX" || true
+    exit 0
+    ;;
+  destroyprefix)
+    log "destroyprefix $PREFIX"
+    rm -rf "$PREFIX"
+    exit 0
+    ;;
+  getcompatpath)
+    p="${1:-}"
+    printf 'Z:%s\n' "${p//\//\\}"
+    exit 0
+    ;;
+  getnativepath)
+    p="${1:-}"
+    p="${p#Z:}"
+    printf '%s\n' "${p//\\//}"
+    exit 0
+    ;;
+  *)
+    echo "u2604-proton: unsupported verb '$VERB'" >&2
+    exit 2
+    ;;
+esac
+PROTON_EOF
+  chmod 0755 "$tool_dir/proton"
+  ok "已注册 Steam 兼容工具: $tool_dir"
+}
+
+write_panvk_wine_mali() {
+  local target=$1
+  cat >"$target" <<'WINEMALI_EOF'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wine-mali — 通过 Hangover 11.16 + PanVK + DXVK 2.7.1 运行 Windows 程序
+set -euo pipefail
+
+export HODLL="${HODLL:-wowbox64.dll}"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml=}"
+_hard_nofile=$(ulimit -Hn 2>/dev/null || true)
+[ -n "$_hard_nofile" ] && ulimit -Sn "$_hard_nofile" 2>/dev/null || true
+
+if [ -x /opt/u2604-panvk/panvk-run ]; then
+  exec /opt/u2604-panvk/panvk-run /usr/bin/wine "$@"
+fi
+exec /usr/bin/wine "$@"
+WINEMALI_EOF
+  chmod 0755 "$target"
+}
+
+ensure_hangover_and_dxvk() {
+  if [ "$SKIP_HANGOVER" -eq 1 ]; then
+    info "已指定 --skip-hangover，跳过 Hangover ${HANGOVER_VERSION} / DXVK ${DXVK_VERSION} 检查"
+    return 0
+  fi
+
+  local need_wine=0 need_dxvk=0 need_wrapper=0
+  if [ ! -x /usr/bin/wine ] || [ ! -f /usr/lib/wine/aarch64-windows/libarm64ecfex.dll ]; then
+    need_wine=1
+  fi
+  if [ ! -f "/opt/dxvk-${DXVK_VERSION}/arm64ec/d3d11.dll" ] || \
+     [ ! -f "/opt/dxvk-${DXVK_VERSION}/arm64ec/dxgi.dll" ]; then
+    need_dxvk=1
+  fi
+  if [ ! -x /usr/local/bin/wine-mali ]; then
+    need_wrapper=1
+  fi
+
+  if [ "$need_wine" -eq 0 ] && [ "$need_dxvk" -eq 0 ] && [ "$need_wrapper" -eq 0 ]; then
+    ok "Hangover ${HANGOVER_VERSION} + DXVK ${DXVK_VERSION} (arm64ec) + wine-mali 已全部就位"
+    return 0
+  fi
+
+  local -a root_cmd=()
+  if [ "$(id -u)" -eq 0 ]; then
+    root_cmd=()
+  elif command -v sudo >/dev/null 2>&1; then
+    if sudo -n true 2>/dev/null; then
+      root_cmd=(sudo)
+    elif [ -t 0 ] && [ -t 1 ]; then
+      info "需要管理员权限安装 Hangover ${HANGOVER_VERSION} 与 DXVK ${DXVK_VERSION}（如提示请输入密码）"
+      if sudo -v; then
+        root_cmd=(sudo)
+      else
+        warn "sudo 授权取消，跳过 Hangover/DXVK 安装（Steam 客户端本身已完成安装）"
+        return 0
+      fi
+    else
+      warn "非交互终端且无免密 sudo，跳过 Hangover ${HANGOVER_VERSION} / DXVK ${DXVK_VERSION} 安装"
+      warn "可稍后在交互终端再次运行 ${PROG_NAME} 补齐兼容层"
+      return 0
+    fi
+  else
+    warn "未找到 sudo 且非 root，跳过 Hangover ${HANGOVER_VERSION} / DXVK ${DXVK_VERSION} 安装"
+    return 0
+  fi
+
+  if [ "$need_wine" -eq 1 ] || [ "$need_dxvk" -eq 1 ]; then
+    local tar_path="$HANGOVER_TAR"
+    if [ -n "$tar_path" ]; then
+      [ -f "$tar_path" ] || die "指定的 --hangover-tar 不存在: $tar_path"
+    else
+      tar_path="$TMP_WORK/hangover_${HANGOVER_VERSION}_ubuntu2604_resolute_arm64.tar"
+      info "下载 Hangover ${HANGOVER_VERSION} 官方发布包（~292 MiB）: $HANGOVER_TAR_URL"
+      if ! curl -fL --connect-timeout 20 --max-time 3600 --retry 3 --retry-delay 2 \
+            -o "$tar_path" "$HANGOVER_TAR_URL"; then
+        warn "Hangover ${HANGOVER_VERSION} 下载失败（网络受限时可用 --hangover-tar 指定本地包）；Steam 客户端已完成安装"
+        return 0
+      fi
+    fi
+
+    local got_sha
+    got_sha=$(sha256sum -- "$tar_path" | cut -d' ' -f1)
+    if [ "$got_sha" != "$HANGOVER_TAR_SHA256" ]; then
+      die "Hangover tar SHA256 校验失败: 期望 $HANGOVER_TAR_SHA256，实际 $got_sha"
+    fi
+    ok "Hangover ${HANGOVER_VERSION} 官方包 SHA256 校验通过"
+
+    local hdir="$TMP_WORK/hangover"
+    mkdir -p -- "$hdir"
+    tar -xf "$tar_path" -C "$hdir"
+
+    if [ "$need_wine" -eq 1 ]; then
+      info "安装 Hangover ${HANGOVER_VERSION}（4 个官方 arm64 .deb）..."
+      "${root_cmd[@]}" dpkg -i \
+        "$hdir/hangover-libarm64ecfex_${HANGOVER_VERSION}_arm64.deb" \
+        "$hdir/hangover-libwow64fex_${HANGOVER_VERSION}_arm64.deb" \
+        "$hdir/hangover-wowbox64_${HANGOVER_VERSION}_arm64.deb" \
+        "$hdir/hangover-wine_${HANGOVER_VERSION}~resolute_arm64.deb" || {
+        info "补齐 dpkg 依赖..."
+        "${root_cmd[@]}" apt-get -f install -y --no-install-recommends
+      }
+      ok "Hangover ${HANGOVER_VERSION} 已安装"
+    fi
+
+    if [ "$need_dxvk" -eq 1 ]; then
+      local dxvk_tar="$hdir/dxvk-v${DXVK_VERSION}.tar.gz"
+      [ -f "$dxvk_tar" ] || die "Hangover 包内缺少 $dxvk_tar"
+      local dxvk_sha
+      dxvk_sha=$(sha256sum -- "$dxvk_tar" | cut -d' ' -f1)
+      if [ "$dxvk_sha" != "$DXVK_TAR_SHA256" ]; then
+        die "DXVK ${DXVK_VERSION} SHA256 校验失败: 期望 $DXVK_TAR_SHA256，实际 $dxvk_sha"
+      fi
+      "${root_cmd[@]}" mkdir -p "/opt/dxvk-${DXVK_VERSION}"
+      "${root_cmd[@]}" tar -xzf "$dxvk_tar" -C "/opt/dxvk-${DXVK_VERSION}" --strip-components=1
+      ok "DXVK ${DXVK_VERSION} (arm64ec) 已解包到 /opt/dxvk-${DXVK_VERSION}"
+    fi
+  fi
+
+  if [ "$need_wrapper" -eq 1 ]; then
+    local tmp_wm="$TMP_WORK/wine-mali"
+    write_panvk_wine_mali "$tmp_wm"
+    "${root_cmd[@]}" install -m 0755 "$tmp_wm" /usr/local/bin/wine-mali
+    ok "已安装 PanVK 版 /usr/local/bin/wine-mali"
+  fi
+}
+
+post_install() {
+  local sr=$STEAM_ROOT d
+
+  for d in "$sr/steamrtarm64" "$sr/linuxarm64" "$sr/linux64" "$sr/linux32"; do
+    [ -d "$d" ] || continue
+    chmod -R a+x -- "$d" 2>/dev/null || warn "chmod 失败: $d"
+  done
+  [ -f "$sr/steamrtarm64/steam" ] && chmod a+x -- "$sr/steamrtarm64/steam" 2>/dev/null || true
+
+  ensure_links
+  ensure_steamrt_shim
+  write_stamps
+  ensure_steam_launcher
+  ensure_steam_icon_and_desktop
+  ensure_compat_tool
+  ensure_hangover_and_dxvk
+
+  if [ ! -x "$sr/steamrtarm64/steam" ]; then
+    warn "未找到可执行的 $sr/steamrtarm64/steam —— 官方 manifest 结构可能已变更。"
+  fi
+}
+
+print_hints() {
+  local sr=$STEAM_ROOT
+  cat <<EOF
+
+${C_BOLD}============================================================${C_RESET}
+${C_GREEN} Steam（原生 ARM64 + PanVK 兼容层）安装与配置完成${C_RESET}
+${C_BOLD}============================================================${C_RESET}
+ 版本      : ${MANIFEST_VERSION:-未知}
+ 频道      : ${CHANNEL}
+ 安装目录  : ${sr}
+ 启动命令  : ${STEAM_LAUNCHER_PATH:-/usr/local/bin/steam-panvk}
+ 软链      : ~/.steam/{root,steam,bin64,binarm64,sdk32,sdk64,sdkarm64}
+ 兼容工具  : ${sr}/compatibilitytools.d/u2604-hangover-${HANGOVER_VERSION}
+
+${C_BOLD}如何打开 Steam${C_RESET}
+  1) 桌面图标 / 应用菜单：直接点击 “Steam”（已配置官方图标）
+  2) 命令行（推荐）：
+       steam-panvk
+  （说明：客户端 UI 走 X11/CEF + -nobigpicture；Windows 游戏经兼容工具
+    u2604-hangover-${HANGOVER_VERSION}/proton -> wine-mali -> panvk-run 自动启用 PanVK。）
+
+${C_BOLD}首次登录后启用兼容层（玩 Windows 游戏）${C_RESET}
+  Steam → 设置 → 兼容性
+    [x] 为所有其他产品启用 Steam Play
+    兼容工具选择 “Hangover 11.16 (ARM64 wine + FEX + DXVK 2.7.1, PanVK)”
+  然后重启 Steam 生效。
+
+${C_BOLD}提示${C_RESET}
+  * 本脚本不包含任何账号或登录隐私，且绝不改动已有 steamapps/、userdata/、config/。
+  * 重装/更新客户端: ${PROG_NAME} --force
+  * 仅检查状态:     ${PROG_NAME} --check
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# --check
+# ---------------------------------------------------------------------------
+run_check() {
+  local sr=$STEAM_ROOT rc=0
+  printf '%s%s %s%s\n' "$C_BOLD" "$PROG_NAME" "$SCRIPT_VERSION" "$C_RESET"
+  printf '\n依赖检查:\n'
+  check_deps
+  report_deps
+  if [ "$DEP_MISSING_HARD" -eq 1 ]; then
+    printf '\n请安装缺失依赖：\n  sudo apt update && sudo apt install -y curl unzip python3\n'
+    rc=2
+  fi
+  if [ "$DEP_MISSING_GTK" -eq 1 ]; then
+    printf '\n提示：缺少 libgtk-x11-2.0.so.0，Steam 界面将无法启动。\n'
+    printf '  sudo apt install -y libgtk2.0-0t64\n'
+  fi
+
+  printf '\n安装状态:\n'
+  printf '  安装目录: %s\n' "$sr"
+  if [ -d "$sr" ]; then
+    printf '  目录存在: 是\n'
+  else
+    printf '  目录存在: 否（尚未安装）\n'
+  fi
+  local iv
+  iv=$(detect_installed_version "$sr")
+  if [ -n "$iv" ]; then
+    printf '  已装版本: %s\n' "$iv"
+  else
+    printf '  已装版本: 未安装\n'
+  fi
+  if [ -f "$sr/package/beta" ]; then
+    printf '  频道标记: %s\n' "$(cat "$sr/package/beta")"
+  fi
+  if [ -x "$sr/steamrtarm64/steam" ]; then
+    printf '  Steam 可执行: 是\n'
+  else
+    printf '  Steam 可执行: 否\n'
+  fi
+
+  printf '\n软链状态:\n'
+  local pair link want cur
+  for pair in \
+    "$sr/steamrtarm32|steamrtarm64" \
+    "$HOME/.steam/root|$sr" \
+    "$HOME/.steam/steam|$sr" \
+    "$HOME/.steam/bin64|$sr/steamrtarm64" \
+    "$HOME/.steam/binarm64|$sr/steamrtarm64" \
+    "$HOME/.steam/sdk64|$sr/linux64" \
+    "$HOME/.steam/sdkarm64|$sr/linuxarm64" \
+    "$HOME/.steam/sdk32|$sr/linux32"; do
+    link=${pair%%|*}
+    want=${pair#*|}
+    if [ -L "$link" ]; then
+      cur=$(readlink -- "$link" || true)
+      if link_matches "$link" "$want"; then
+        printf '  %s[ok]%s   %s -> %s\n' "$C_GREEN" "$C_RESET" "$link" "$cur"
+      else
+        printf '  %s[错]%s   %s -> %s（期望 %s）\n' "$C_YELLOW" "$C_RESET" "$link" "$cur" "$want"
+      fi
+    else
+      printf '  %s[缺]%s   %s\n' "$C_YELLOW" "$C_RESET" "$link"
+    fi
+  done
+
+  printf '\n启动器、图标与兼容层:\n'
+  if [ -x /usr/local/bin/steam-panvk ]; then
+    printf '  %s[ok]%s   steam-panvk -> /usr/local/bin/steam-panvk\n' "$C_GREEN" "$C_RESET"
+  elif [ -x "$HOME/.local/bin/steam-panvk" ]; then
+    printf '  %s[ok]%s   steam-panvk -> %s/.local/bin/steam-panvk\n' "$C_GREEN" "$C_RESET" "$HOME"
+  else
+    printf '  %s[缺]%s   steam-panvk 启动器\n' "$C_YELLOW" "$C_RESET"
+  fi
+  if [ -f "$HOME/.local/share/icons/hicolor/128x128/apps/steam-panvk.png" ] || \
+     [ -f "$HOME/.local/share/icons/hicolor/scalable/apps/steam-panvk.svg" ]; then
+    printf '  %s[ok]%s   Steam 图标 (steam-panvk)\n' "$C_GREEN" "$C_RESET"
+  else
+    printf '  %s[缺]%s   Steam 图标 (steam-panvk)\n' "$C_YELLOW" "$C_RESET"
+  fi
+  if [ -x "$sr/compatibilitytools.d/u2604-hangover-${HANGOVER_VERSION}/proton" ]; then
+    printf '  %s[ok]%s   Steam 兼容工具 u2604-hangover-%s\n' "$C_GREEN" "$C_RESET" "$HANGOVER_VERSION"
+  else
+    printf '  %s[缺]%s   Steam 兼容工具 u2604-hangover-%s\n' "$C_YELLOW" "$C_RESET" "$HANGOVER_VERSION"
+  fi
+  if [ -x /usr/bin/wine ] && [ -f /usr/lib/wine/aarch64-windows/libarm64ecfex.dll ]; then
+    printf '  %s[ok]%s   Hangover %s (/usr/bin/wine + libarm64ecfex.dll)\n' "$C_GREEN" "$C_RESET" "$HANGOVER_VERSION"
+  else
+    printf '  %s[缺]%s   Hangover %s\n' "$C_YELLOW" "$C_RESET" "$HANGOVER_VERSION"
+  fi
+  if [ -f "/opt/dxvk-${DXVK_VERSION}/arm64ec/d3d11.dll" ]; then
+    printf '  %s[ok]%s   DXVK %s arm64ec (/opt/dxvk-%s/arm64ec)\n' "$C_GREEN" "$C_RESET" "$DXVK_VERSION" "$DXVK_VERSION"
+  else
+    printf '  %s[缺]%s   DXVK %s arm64ec\n' "$C_YELLOW" "$C_RESET" "$DXVK_VERSION"
+  fi
+
+  return "$rc"
+}
+
+# ---------------------------------------------------------------------------
+# --dry-run
+# ---------------------------------------------------------------------------
+run_dryrun() {
+  local sr=$STEAM_ROOT base total=0 i
+
+  TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/u2604-install-steam.XXXXXXXX") \
+    || die "无法创建临时目录"
+
+  printf '%s%s %s%s（dry-run：只读，不写盘）\n' \
+    "$C_BOLD" "$PROG_NAME" "$SCRIPT_VERSION" "$C_RESET"
+  printf '目标目录: %s\n' "$sr"
+  proxy_note
+
+  fetch_manifest "$TMP_WORK/manifest" || die "无法获取官方 manifest: $MANIFEST_URL"
+  parse_manifest "$TMP_WORK/manifest" || die "manifest 解析失败: $MANIFEST_USED"
+
+  CHANNEL=$(channel_from_url "$MANIFEST_USED")
+  base=${MANIFEST_USED%/*}
+
+  printf '\nmanifest : %s\n' "$MANIFEST_USED"
+  printf '版本     : %s\n' "${MANIFEST_VERSION:-未知}"
+  printf '频道     : %s\n' "$CHANNEL"
+  printf '组件数   : %s\n\n' "${#PKG_FILES[@]}"
+
+  printf '%-42s %12s  %s\n' "组件" "大小" "SHA256"
+  printf '%-42s %12s  %s\n' "------------------------------------------" "------------" "----------------------------------------------------------------"
+  for ((i = 0; i < ${#PKG_FILES[@]}; i++)); do
+    total=$((total + PKG_SIZES[i]))
+    printf '%-42s %12s  %s\n' "${PKG_NAMES[i]}" "$(human_size "${PKG_SIZES[i]}")" "${PKG_SHAS[i]}"
+  done
+  printf '\n合计大小 : %s（%s 字节）\n' "$(human_size "$total")" "$total"
+  printf '下载基址 : %s\n' "$base"
+  printf '\n%s[dry-run]%s 未写入任何文件（安装目录与 ~/.steam 均未创建）。\n' \
+    "$C_GREEN" "$C_RESET"
+}
+
+# ---------------------------------------------------------------------------
+# 安装
+# ---------------------------------------------------------------------------
+run_install() {
+  local sr=$STEAM_ROOT base installed="" i total=0
+
+  TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/u2604-install-steam.XXXXXXXX") \
+    || die "无法创建临时目录"
+
+  printf '%s%s %s%s\n' "$C_BOLD" "$PROG_NAME" "$SCRIPT_VERSION" "$C_RESET"
+  printf '安装目录: %s\n' "$sr"
+  proxy_note
+
+  installed=$(detect_installed_version "$sr")
+
+  if ! fetch_manifest "$TMP_WORK/manifest"; then
+    if [ -n "$installed" ] && [ "$FORCE" -eq 0 ]; then
+      warn "无法获取 manifest，但本地已安装版本 $installed，继续使用现有安装。"
+      CHANNEL=$(cat "$sr/package/u2604-channel" 2>/dev/null || printf '%s' "$DEFAULT_CHANNEL")
+      MANIFEST_VERSION="$installed"
+      post_install
+      print_hints
+      exit 0
+    fi
+    die "无法获取官方 manifest: $MANIFEST_URL"
+  fi
+
+  parse_manifest "$TMP_WORK/manifest" || die "manifest 解析失败: $MANIFEST_USED"
+  CHANNEL=$(channel_from_url "$MANIFEST_USED")
+  base=${MANIFEST_USED%/*}
+
+  info "manifest 版本 ${MANIFEST_VERSION:-未知}，频道 $CHANNEL，组件 ${#PKG_FILES[@]} 个"
+
+  if [ "$FORCE" -eq 0 ] && [ -n "$installed" ] && [ "$installed" = "$MANIFEST_VERSION" ]; then
+    ok "已安装版本 $installed 与官方 manifest 一致，跳过下载（--force 可强制重装）。"
+    post_install
+    print_hints
+    exit 0
+  fi
+
+  for i in "${PKG_SIZES[@]}"; do total=$((total + i)); done
+  info "待下载合计 $(human_size "$total")"
+
+  mkdir -p -- "$TMP_WORK/dl"
+
+  # 阶段 1：全部下载并强制校验（任何失败都在触碰安装目录之前中止）
+  for ((i = 0; i < ${#PKG_FILES[@]}; i++)); do
+    download_one "$base" "$i"
+  done
+  ok "全部 ${#PKG_FILES[@]} 个组件的 size 与 SHA256 校验通过"
+
+  # 阶段 2：解压落位
+  mkdir -p -- "$sr"
+  for ((i = 0; i < ${#PKG_FILES[@]}; i++)); do
+    extract_package "$TMP_WORK/dl/${PKG_FILES[i]}" "${PKG_NAMES[i]}"
+  done
+
+  # 阶段 3：收尾
+  post_install
+  print_hints
+}
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+main() {
+  parse_args "$@"
+
+  case "$MODE" in
+    help)    usage; exit 0 ;;
+    version) printf '%s %s\n' "$PROG_NAME" "$SCRIPT_VERSION"; exit 0 ;;
+  esac
+
+  maybe_drop_privileges
+
+  if [ -z "$STEAM_ROOT" ]; then
+    STEAM_ROOT=$(default_steam_root)
+  fi
+  STEAM_ROOT=$(abspath "$STEAM_ROOT")
+  STEAM_ROOT=${STEAM_ROOT%/}
+  [ -n "$STEAM_ROOT" ] || die "安装目录不能为空"
+
+  case "$MODE" in
+    check)
+      run_check
+      exit $?
+      ;;
+    dryrun)
+      require_deps
+      run_dryrun
+      ;;
+    install)
+      require_deps
+      run_install
+      ;;
+    *)
+      die "内部错误：未知模式 $MODE"
+      ;;
+  esac
+}
+
+main "$@"
