@@ -32,6 +32,7 @@
 | [`userspace-architecture-report.md`](userspace-architecture-report.md) | 用户态全栈调研：Droidspaces v7.2.0 的 release / 安装 / 配置键 / Anland 集成、Anland 的 niri producer 与 Ubuntu 26.04 打包、Mali 栈 bundle 的 glibc 版本核对、niri/Xwayland 的构建细节 |
 | [`container-recovery.md`](container-recovery.md) | `ubuntu2604` 从零重建恢复：误删止损（路径级）、64 GB 稀疏镜像、`nosnap.pref` + PackageKit polkit 授权、`zh_CN.UTF-8` + `Asia/Shanghai`、三个「装完就可能被换掉」的复核项、容器操作红线 |
 | [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.1.0.zip` 模块与 5 守护、内置软件表、脱敏清单、许可归属 |
+| [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：直刷 `noksu-ds` 内核 vs 姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（USER_NS 增强档）与 `stable-nouserns-v1.2.6`（无 USER_NS 稳定档）对比、资产 SHA-256、配合 `v1.1.0` 安装流程与熔断运维命令 |
 
 ### 四、实测报告（`docs/reports/`）
 
@@ -61,6 +62,8 @@
 
 **想快速上手** → 根 [`README.md`](../README.md) 的状态矩阵 + 复现步骤，然后
 `02-适配要点.md`。
+
+**不想刷 `boot`（含锁 BL 临时 Root 设备）** → [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md)（`v1.2.6-antibrick` 增强档与 `stable-nouserns-v1.2.6` 稳定档双档选型与配合步骤）。
 
 **想理解内核为什么这么改** → `kernel-6.18-kabi-report.md` 第 2、3 节（补丁适配性 +
 逐 CONFIG ABI 影响），配合 [`kernel/README.md`](../kernel/README.md) 的构建开关说明。

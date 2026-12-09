@@ -53,13 +53,16 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 一个 release 下载**，无需再翻 `v1.0.0`。
 
 > [!NOTE]
-> **关于未解锁 BL 的临时 Root 设备**
+> **免刷 `boot` 路线（支持未解锁 BL 的临时 Root 设备，已真机闭环验证 ✅）**
 >
-> 理论上可尝试配合 `@ayyy7128` 提供的 **XRING O1（玄戒 O1）Droidspaces KSU 模块（免刷 `boot`）** 来加载容器运行环境，随后再导入本项目的 Ubuntu 26.04 镜像与宿主模块（跳过下方第 2 步刷内核）。该路径本人尚未实测，**不保证可用**，请自行评估风险后斟酌尝试。
+> 不刷写 `boot` 分区即可使用本项目的 Ubuntu 26.04 容器镜像与宿主模块：请从姊妹仓库 **[`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM)**（与 `@ayyy7128` 联合维护）的 Release **[`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)** 安装防砖 KernelSU 模块，随后**直接跳过下方第 2 步刷内核**并继续执行第 3–6 步：
 >
-> **⚠️ 重要提醒**：临时 Root 设备加载该 KSU 模块后即可使用 Droidspaces，**切勿再额外刷入本项目的 `boot.img`**，否则会触发校验失败导致设备变砖！
+> - **增强档 `v1.2.6-antibrick`（推荐）**：补齐真 `USER_NS` / `bwrap`（`droidspaces check` **35/35**），内置 kCFI 16B 桩、`css_rstat_flush` 防护与内核层 `PIDFD_GET_USER_NAMESPACE` 放行——**全新 Ubuntu 26.04（systemd 259）免手动修 `233` 报错开箱即用**；默认 `mode=l0` 开机仅预检，每次重启后在 KernelSU 点一次「运行」激活；
+> - **稳定档 `stable-nouserns-v1.2.6`**：无 `USER_NS`、仅 15 个内核 hook、开机自动加载（`34/35`，已实证稳跑 GNOME 50 桌面）；内置 `bin/ds-fix-container-systemd`，全新 Ubuntu 26.04 容器运行一次即可解决 `233/RUNTIME_DIRECTORY`。
 >
-> 原帖参考（酷安 `@ayyy7128`）：https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
+> **⚠️ 重要提醒**：走免刷 `boot` 路线时**切勿再额外刷入本项目的 `boot.img`**（锁 BL 设备刷内核会触发 AVB 校验失败直接变砖）；两档 LKM 互斥，不可同时启用。
+>
+> 完整双档对比、SHA-256 校验与运维命令见 **[`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md)** · 酷安 `@ayyy7128` 早期原帖：https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
 
 ### 第 1 步 · 核对前提（不满足就不要往下走）
 
@@ -351,6 +354,7 @@ flowchart TD
 ├── docs/
 │   ├── README.md                          # 索引 + 上游 commit 对照
 │   ├── README-IMPORT.md                   # 中英双语 rootfs 导入指南
+│   ├── no-flash-boot-lkm-guide.md         # 中英双语免刷 boot LKM 双档指南（v1.2.6 / stable-nouserns-v1.2.6）
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
@@ -937,7 +941,7 @@ E Anland : only collected 0/4
 | [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | 早期 PanVK for Mali 移植线，仅用于交叉验证结论，未合入其代码 |
 | [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | 早期 KernelSU 分支调研参考，未在本机或发布包中使用 |
 | [YaLTeR/niri](https://github.com/YaLTeR/niri) / [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) / [Smithay/Smithay](https://github.com/Smithay/Smithay) | GPL-3.0 / MPL-2.0 / MIT | `SuperTurtleDev/anland` 另一套可选桌面 `niri-anland` 的上游依赖；本项目主力发布镜像使用 GNOME 50 + `mutter-anland`，仅在早期对比/可选方案中提及 |
-| 酷安 `@ayyy7128`（[原帖](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)） | 社区分享 | 未解锁 BL 临时 Root 设备免刷 `boot` 加载 Droidspaces 的 KSU 模块参考（本项目未实测） |
+| [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM)（与 `@ayyy7128` 联合维护；[酷安原帖](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)） | GPL-2.0 | 免刷 `boot`（含锁 BL 临时 Root）双档防砖 LKM 姊妹仓库（`v1.2.6-antibrick` / `stable-nouserns-v1.2.6`，已实机验证闭环，详见 [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md)） |
 
 致谢顺序与重要性无关。若你是上述项目的作者并希望调整署名方式，欢迎提 Issue。
 
@@ -1190,6 +1194,7 @@ flowchart TD
 ├── docs/
 │   ├── README.md                          # index + upstream commit map
 │   ├── README-IMPORT.md                   # bilingual (ZH/EN) rootfs import guide
+│   ├── no-flash-boot-lkm-guide.md         # bilingual (ZH/EN) no-flash-boot LKM dual-tier guide (v1.2.6 / stable-nouserns-v1.2.6)
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
@@ -1241,13 +1246,16 @@ sha256sum -c SHA256SUMS      # all 6 entries OK
 ```
 
 > [!NOTE]
-> **For locked-Bootloader (temporary-root) devices**
+> **No-flash-`boot` LKM route (supports locked-Bootloader temporary-root devices — verified on-device ✅)**
 >
-> In theory, you can try pairing this project with `@ayyy7128`'s **XRING O1 Droidspaces KSU module (no `boot` flashing required)** to enable the container runtime, and then import this project's Ubuntu 26.04 rootfs and host module (skipping the kernel flashing step). I have **not** tested this path myself and **cannot guarantee it will work** — please evaluate the risks and proceed at your own discretion.
+> You can use this repository's `v1.1.0` Ubuntu 26.04 rootfs and host module **without flashing `boot`**: install an antibrick KernelSU module from our sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM)** (co-authored with `@ayyy7128`, Release **[`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)**), **skip Step 2 (kernel flashing) completely**, and follow Steps 3–6:
 >
-> **⚠️ Important**: Once a temporary-root device loads that KSU module, Droidspaces can already run — **do NOT additionally flash this project's `boot.img`**, or the device will be hard-bricked!
+> - **Enhanced tier `v1.2.6-antibrick` (recommended)**: restores real `USER_NS` / `bwrap` (`droidspaces check` **35/35**), includes the 16B kCFI stub, `css_rstat_flush` guard, and kernel-level `PIDFD_GET_USER_NAMESPACE` support — **fresh Ubuntu 26.04 (systemd 259) containers work out of the box with zero `233` workarounds**; defaults to `mode=l0` (boot preflight only, tap "Run" in KernelSU after each reboot to activate);
+> - **Stable tier `stable-nouserns-v1.2.6`**: no `USER_NS`, only 15 kernel hooks, auto-loads at boot (`34/35`, GNOME 50 desktop verified); bundles `bin/ds-fix-container-systemd` so fresh Ubuntu 26.04 containers fix `233/RUNTIME_DIRECTORY` with one command.
 >
-> Original post by `@ayyy7128` on CoolApk: https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
+> **⚠️ Important**: Do **NOT** additionally flash this repository's `boot.img` when using the LKM route (flashing `boot` on a locked-BL device triggers an AVB failure and hard-bricks the device). The two LKM tiers are mutually exclusive and must never be enabled simultaneously.
+>
+> Full comparison, SHA-256 checksums, and maintenance commands: **[`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md#english)** · Original CoolApk post by `@ayyy7128`: https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673
 
 **`v1.1.0` highlights**
 
@@ -1814,7 +1822,7 @@ This project builds on the public work below. To keep attribution accurate, the 
 | [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | MIT | Earlier Mali PanVK port used only for cross-checking findings; no code merged |
 | [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU fork referenced during early research; not used on-device or in releases |
 | [YaLTeR/niri](https://github.com/YaLTeR/niri) / [Supreeeme/xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) / [Smithay/Smithay](https://github.com/Smithay/Smithay) | GPL-3.0 / MPL-2.0 / MIT | Upstreams of `SuperTurtleDev/anland`'s optional `niri-anland` desktop; our primary release image uses GNOME 50 + `mutter-anland` |
-| CoolApk `@ayyy7128` ([original post](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)) | Community post | Reference for locked-BL temporary-root Droidspaces KSU module (no `boot` flashing; untested by this project) |
+| [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) (co-authored with `@ayyy7128`; [original CoolApk post](https://www.coolapk.com/feed/75402077?s=NjgxMTEzNTQzNmZlNDZnNmIxNmIxMTV6a1673)) | GPL-2.0 | Sister repository for the no-flash-`boot` (incl. locked-BL temp-root) dual-tier antibrick LKM route (`v1.2.6-antibrick` / `stable-nouserns-v1.2.6`, verified on-device; see [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md#english)) |
 
 Listing order does not imply ranking. If you are an author of any project above and would like your attribution updated, please open an Issue.
 

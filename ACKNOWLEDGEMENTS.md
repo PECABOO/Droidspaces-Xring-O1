@@ -12,6 +12,7 @@
 | [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 | KernelSU 分支，参考其模块安装流程 |
 | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | 内核 CI 构建流程参考；见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
 | [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) | 见上游 | 内核 zip 打包模板 |
+| [PECABOO/XringO1-Droidspaces-LKM](https://github.com/PECABOO/XringO1-Droidspaces-LKM)（与 `@ayyy7128` 联合维护） | GPL-2.0 | 免刷 `boot` 双档防砖 LKM 姊妹仓库（`v1.2.6-antibrick` / `stable-nouserns-v1.2.6`，支持锁 BL 临时 Root） |
 
 ## 图形栈
 
