@@ -1,7 +1,7 @@
 # Task 3 Engineering Report: XRING O1 `gpufreq` Frequency-Weighted Lazy Boost Daemon (`u2604-gpufreq-boostd` v2.1)
 
-**Date:** 2026-12-05 (+08:00)  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`, `/sys/class/devfreq/gpufreq`, `/sys/devices/platform/soc/e9f80000.gpu`)  
+**Date:** 2026-12-05 (+08:00)\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`, `/sys/class/devfreq/gpufreq`, `/sys/devices/platform/soc/e9f80000.gpu`)\
 **Container:** Droidspaces v7.2.0 `ubuntu2604` · Side-by-side PanVK `/opt/u2604-panvk/`
 
 ---

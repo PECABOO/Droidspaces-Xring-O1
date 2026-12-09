@@ -21,7 +21,8 @@ u2604_mali_host/
     ├── gpufreq-boost-watchdog.sh   # gpufreq-boost-supervisor.sh 的守护（第 3 层）
     ├── supervisor.sh               # MaliBridge（热备 GPU 栈）守护
     ├── u2604-brightnessd.c         # 亮度桥守护源码
-    └── u2604-touchpad-grabd.c      # 触控板独占抓取守护源码
+    ├── u2604-touchpad-grabd.c      # 触控板独占抓取守护源码
+    └── u2604_tp_proto.h            # 触控板桥协议头（与 mutter 补丁内副本逐字节同源）
 ```
 
 ## 1. 关于编译产物（重要）
@@ -109,14 +110,21 @@ aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra \
 ```
 
 > 预编译二进制必须与目标设备的 glibc / 内核 ABI 兼容；用 Release zip 里的版本
-> 最省事。`u2604-brightnessd.c` 用了 `-lm`（`round()`）。
+> 最省事。`u2604-brightnessd.c` 用了 `-lm`（`round()`）。编译
+> `u2604-touchpad-grabd.c` 需要 `persist/u2604_tp_proto.h`（已随仓库提供，
+> 与 `container/mutter-anland/u2604-touchpad-bridge-client.patch` 内副本
+> 逐字节同源，无需手工解补丁）；实测
+> `aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra` 零 error、零 warning。
 
 ## 5. 设计约束
 
 - **不使用 `pkill -f` / `killall`**：每个 supervisor 只对**自己启动的那个精确 PID** 发信号，
   且先用 `/proc/<pid>/cmdline` 复核进程名，防止 PID 复用后误杀。
-- 全部守护 `echo $$ > /sys/fs/cgroup/cgroup.procs` 迁到**根 cgroup**，
-  `oom_score_adj=0`，避免 adb 会话断开 / LMKD 内存压力时被回收。
+- 全部守护 `echo $$ > /sys/fs/cgroup/cgroup.procs` 迁到**根 cgroup**，避免 adb 会话
+  断开 / LMKD 内存压力时被回收。`oom_score_adj` 分两档（实测值）：
+  **`gpufreq` 守护链（`gpufreq-boost-watchdog.sh`、`gpufreq-boost-supervisor.sh`
+  及其 boostd 子进程）为 `-900`**（-1000 是内核保留值，不可写）；
+  **其余守护（brightness、touchpad-grab、MaliBridge supervisor）为 `0`**。
 - `anland-sock-watch.sh` **不向任何进程发信号**；别名用 `ln + mv`（`rename(2)`）原子替换，
   consumer 任何时刻看到的要么是旧目标要么是新目标，不会出现路径消失。
 - 所有脚本通过 `sh -n` 与 `bash -n`。

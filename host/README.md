@@ -7,7 +7,7 @@
 host/
 ├── install-droidspaces.sh                  # Droidspaces v7.2.0 + Anland v5.24 + 守护验证
 ├── create-ubuntu2604.sh                    # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64 容器
-├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（源码 + 容器内 CLI）
+├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（boostd 源码 + 容器内 CLI）
 └── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.1.0（见其 README.md）
     ├── module.prop                         # KernelSU 模块元数据（id / version / versionCode）
     ├── customize.sh                        # 安装钩子：persist/ → /data/adb/u2604-mali-host
@@ -20,10 +20,12 @@ host/
         ├── refresh-display.sh              # 刷新别名 + 确保 com.anland.consumer 已挂载
         ├── brightness-supervisor.sh        # u2604-brightnessd 守护
         ├── touchpad-grab-supervisor.sh     # u2604-touchpad-grabd 守护
-        ├── gpufreq-boost-supervisor.sh     # u2604-gpufreq-boostd 守护
+        ├── gpufreq-boost-supervisor.sh     # u2604-gpufreq-boostd 守护（192 行加固版，oom=-900）
+        ├── gpufreq-boost-watchdog.sh       # 第 3 层守护：supervisor 被杀时重新拉起
         ├── supervisor.sh                   # MaliBridge（热备 GPU 栈）守护
         ├── u2604-brightnessd.c             # 亮度桥守护源码
-        └── u2604-touchpad-grabd.c          # 触控板独占抓取守护源码
+        ├── u2604-touchpad-grabd.c          # 触控板独占抓取守护源码
+        └── u2604_tp_proto.h                # 触控板桥协议头（与 mutter 补丁内副本逐字节同源）
 ```
 
 > **v1.0.0 → v1.1.0**：模块从「只常驻 MaliBridge 一个 supervisor」升级为
@@ -158,7 +160,16 @@ cgroup 回收 —— GPU 桥在渲染中途消失，容器里的 Vulkan 客户�
 2. **迁移到根 cgroup**：把 supervisor 和 server 的 PID 都写进
    `/sys/fs/cgroup/cgroup.procs`，Android 的「按会话回收 cgroup」就收不到它们。
 
-另外 `oom_score_adj = 0`，避免 LMKD 在内存压力下挑 GPU 桥开刀。
+另外 MaliBridge 守护链 `oom_score_adj = 0`，避免 LMKD 在内存压力下挑 GPU 桥开刀。
+（注意：`gpufreq` 守护链例外 —— `gpufreq-boost-watchdog.sh` /
+`gpufreq-boost-supervisor.sh` / `u2604-gpufreq-boostd` 全链为 `-900`，
+见 [`ksu-module/u2604_mali_host/README.md`](ksu-module/u2604_mali_host/README.md) §5。）
+
+> **supervisor 统一归口**：`gpufreq-boostd` 的守护只有一份 ——
+> `persist/gpufreq-boost-supervisor.sh`（192 行加固版：原子锁目录、指数退避、
+> `oom_score_adj=-900`，且 **SIGHUP 不是停止信号**）。`gpufreq-boost/` 下不再
+> 保留 48 行简版副本；`gpufreq-boost/` 目录只放 `u2604-gpufreq-boostd.c` 源码
+> 与容器内 CLI `u2604-gpufreq-boost`。
 
 ### 3.2 安装
 

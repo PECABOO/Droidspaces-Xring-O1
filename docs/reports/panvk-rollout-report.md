@@ -1,8 +1,8 @@
 # Task 1 Engineering Report: PanVK kbase + Zink/kopper Full Rollout (Apps, Chromium & GNOME Desktop)
 
-**Date:** 2026-12-05 (+08:00)  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`)  
-**Container:** Droidspaces v7.2.0 `ubuntu2604` (Ubuntu 26.04.1 LTS arm64, GNOME Shell 50.1 / `mutter-anland`)  
+**Date:** 2026-12-05 (+08:00)\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`)\
+**Container:** Droidspaces v7.2.0 `ubuntu2604` (Ubuntu 26.04.1 LTS arm64, GNOME Shell 50.1 / `mutter-anland`)\
 **Side-by-side GPU Stack:** `/opt/u2604-panvk/` (`Alhkxsj/mesa` 26.3.0-devel PanVK 1.4 + Zink/kopper + EGL/GLES/GL)
 
 ---

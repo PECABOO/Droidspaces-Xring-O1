@@ -1,7 +1,7 @@
 # PanVK `502c65c` 上游合入、`mutter-anland` 按需渲染与外设/仓库收尾报告
 
-**日期**：2026-12-05  
-**设备**：Xiaomi Pad 7 Ultra（`jinghu` / XRING O1，Mali-G925-Immortalis MC16 `0x0D080300`），Android 17 / GKI `6.18.21`  
+**日期**：2026-12-05\
+**设备**：Xiaomi Pad 7 Ultra（`jinghu` / XRING O1，Mali-G925-Immortalis MC16 `0x0D080300`），Android 17 / GKI `6.18.21`\
 **容器**：Droidspaces v7.2.0 `ubuntu2604`（Ubuntu 26.04.1 LTS `arm64`，GNOME 50.1 / `mutter-anland`，Anland 120Hz Wayland）
 
 ---

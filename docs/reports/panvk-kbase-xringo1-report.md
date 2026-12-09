@@ -1,9 +1,9 @@
 # PanVK (`Alhkxsj/mesa` kbase) on XRING O1 (`Mali-G925-Immortalis MC16`) — Engineering Report
 
-**Date:** 2026-12-04  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, serial `<ADB-SERIAL>`)  
-**SoC / GPU:** XRING O1 — `Mali-G925-Immortalis 16 cores r0p1 0x0D080300`  
-**Kernel / OS:** Android 17 / GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`, Droidspaces `ubuntu2604` (Ubuntu 26.04.1 LTS arm64 on Anland Wayland)  
+**Date:** 2026-12-04\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, serial `<ADB-SERIAL>`)\
+**SoC / GPU:** XRING O1 — `Mali-G925-Immortalis 16 cores r0p1 0x0D080300`\
+**Kernel / OS:** Android 17 / GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`, Droidspaces `ubuntu2604` (Ubuntu 26.04.1 LTS arm64 on Anland Wayland)\
 **Upstream Source:** `https://github.com/Alhkxsj/mesa` (`main` @ `ccb8bdf`)
 
 ---

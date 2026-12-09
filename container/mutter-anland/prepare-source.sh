@@ -30,7 +30,11 @@ set -euo pipefail
 # ---- inputs ----------------------------------------------------------------
 MUTTER_VERSION="${MUTTER_VERSION:-50.1-0ubuntu2.5}"
 ANLAND_REPO="${ANLAND_REPO:-https://github.com/SuperTurtleDev/anland.git}"
-ANLAND_REF="${ANLAND_REF:-}"            # optional tag/commit; default = default branch
+# ANLAND_REF is pinned by default to the verified legacy HEAD commit used for
+# the v1.x builds (manifest `source_commit=3e7eb528…`, see
+# docs/userspace-architecture-report.md). Override it freely, e.g.
+#   ANLAND_REF=main ./prepare-source.sh
+ANLAND_REF="${ANLAND_REF:-3e7eb52890726f735609b249467f2477d00dccea}"
 WORKDIR="${WORKDIR:-$PWD/mutter-anland-src}"
 PATCH_DIR="${PATCH_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 JOBS="${JOBS:-$(nproc)}"
@@ -69,8 +73,20 @@ log "2. applying the Debian patch series"
 # ---- 3. Anland backend: patch + overlay -----------------------------------
 log "3. applying the Anland backend (SuperTurtleDev/anland)"
 if [ ! -d anland ]; then
-  git clone --depth 1 ${ANLAND_REF:+--branch "$ANLAND_REF"} "$ANLAND_REPO" anland \
-    || die "anland clone failed"
+  if [ -n "${ANLAND_REF}" ]; then
+    # Fast path: tags / branches can be cloned shallowly via --branch.
+    git clone --depth 1 --branch "$ANLAND_REF" "$ANLAND_REPO" anland \
+      || {
+        # Raw commit SHAs are not valid for clone --branch: fall back to a full
+        # clone and detach onto the pinned commit.
+        log "   --branch clone failed; falling back to full clone + checkout"
+        rm -rf anland
+        git clone "$ANLAND_REPO" anland || die "anland clone failed"
+        git -C anland checkout --detach "$ANLAND_REF" || die "anland checkout $ANLAND_REF failed"
+      }
+  else
+    git clone --depth 1 "$ANLAND_REPO" anland || die "anland clone failed"
+  fi
 fi
 ANLAND_GNOME="$WORKDIR/anland/producers/gnome"
 ANLAND_PATCH="$ANLAND_GNOME/Ubuntu2604_v5/mutter.patch"

@@ -45,7 +45,6 @@ echo "=================================================================="
 hr() { echo; echo "############ $* ############"; }
 
 LIB=/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0
-FRAMES=/usr/libexec/mutter-x11-frames
 STAGE="${STAGE:-/opt/mb-sock}"
 DEB="${DEB:-$STAGE/xwayland_24.1.10-1_arm64.deb}"
 WRAP_SRC="${WRAP_SRC:-$STAGE/Xwayland}"
@@ -145,13 +144,13 @@ echo "gpu_stack_rc=$?"
 
 echo "-- 2c. wait for gnome-shell (max 20s) --"
 GS0=""
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
     GS0=$(pgrep -x gnome-shell | head -n 1 || true)
     [ -n "$GS0" ] && break
     sleep 0.5
 done
 if [ -z "${GS0:-}" ]; then
-    for i in $(seq 1 10); do
+    for _ in $(seq 1 10); do
         GS0=$(pgrep -x gnome-shell | head -n 1 || true)
         [ -n "$GS0" ] && break
         sleep 1
@@ -320,7 +319,7 @@ hr "5. WPS OFFICE LIVE LAUNCH + WINDOW ADOPTION + CLEAN SHUTDOWN"
 setsid /usr/bin/wps </dev/null > /tmp/xw_wps.out 2>&1 &
 echo "wps launcher (session leader) pid=$!"
 W=""
-for i in $(seq 1 15); do
+for _ in $(seq 1 15); do
   sleep 1
   W=$(pgrep -x wpsoffice 2>/dev/null | head -n 1 || true)
   [ -n "$W" ] && break

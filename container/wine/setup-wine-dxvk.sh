@@ -45,7 +45,6 @@ WINE_VERSION=${WINE_VERSION:-11.23}
 DXVK_VERSION=${DXVK_VERSION:-2.7.1}
 DESKTOP_USER=${DESKTOP_USER:-ubuntu}
 SKIP_TESTS=0
-REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 WINE_X64=/opt/wine-x64

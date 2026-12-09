@@ -8,7 +8,7 @@
 > 且不破坏厂商 kABI 的完整可复现方案。**
 >
 > 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.2.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
-> 经 Zink · 原生 `niri-anland` 桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
+> 经 Zink · GNOME 50 + `mutter-anland` 主线桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
 
 ---
 
@@ -25,7 +25,8 @@
 `init_boot` 完全不用动。
 
 在此之上：Ubuntu 26.04 容器、O3 Mali 栈（Vulkan 1.3.278 + Zink OpenGL 4.6）、
-原生 `niri-anland` 桌面（`xwayland-satellite` + `xwayland`）、以及 Wine + DXVK 2.7.1
+GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
+`niri-anland` 对比路线见 [§ legacy](#v100--预构建-gki-61821-kabi-安全内核原始-release-niri-anland-路线-deb)）、以及 Wine + DXVK 2.7.1
 的**三种 Windows 架构**（ARM64 原生 / 32 位 x86 / 64 位 x86_64）全部实测跑通硬件 D3D11。
 
 ---
@@ -161,7 +162,7 @@
 
 | 项 | 值 |
 |---|---|
-| 设备 | 小米平板 7 Ultra — `jinghu` / `<PRODUCT-MODEL>` |
+| 设备 | 小米平板 7 Ultra — `jinghu` / `25032RP42C` |
 | SoC | XRING O1（`ro.board.platform=O1_asic`） |
 | GPU | Mali-G925-Immortalis MC16 **r0p1**，厂商 Vulkan **1.3.278**，kbase **r49p1**（CSF） |
 | 系统 | Android 17（SDK 37），A/B，erofs，**4K 页** |
@@ -185,11 +186,12 @@
 | **Droidspaces v7.2.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行 |
 | **Ubuntu 26.04 ARM64 容器** | ✅ **通过** | 32 GB **稀疏** ext4 镜像，`systemd` 作为 PID 1，`system-is-running=degraded`→`running` |
 | **O3 Mali GPU 栈** | ✅ **通过** | `xring-o3-mali-stack-2026.11.12-v1` + 重编的 Ubuntu 26.04 `libgbm.so.1` shim + 根 cgroup 自动重启的 `vkbridge-server` KSU 模块 → **Vulkan 1.3.278**（`Mali-G925-Immortalis`，r49p1）+ **Zink OpenGL 4.6 Core / GLES 3.2** |
-| **原生 ARM64 桌面** | ✅ **通过** | `niri-anland` **26.4.0** + `xwayland-satellite` **0.8.3** + `xwayland` **24.1.10** 的 `.deb` 在 Ubuntu 26.04 上构建；`desktop-session.service` **active**，带 `ANLAND_DRM_DEVICE=/dev/dri/card0` |
+| **原生 ARM64 桌面** | ✅ **通过** | 主线 **GNOME 50 + `mutter-anland` 50.1**（Ubuntu `mutter 50.1` 源码 + Anland 补丁 + 本仓库 4 个 u2604 干净源码补丁，`prepare-source.sh` + `mutter-anland-rebuild.sh` 原子部署）；早期 `niri-anland` **26.4.0** `.deb` 对比路线（`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**，`desktop-session.service` **active**）见 [§ `v1.0.0` legacy 资产](#v100--预构建-gki-61821-kabi-安全内核原始-release-niri-anland-路线-deb) |
 | **Wine — ARM64 原生** | ✅ **通过** | `wine-mali` / Hangover **11.16** |
 | **Wine — 32 位 x86** | ✅ **通过** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过** |
 | **Wine — 64 位 x86_64** | ✅ **通过** | `wine64-box` / **Box64 v0.4.5** + 便携版 Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 硬件加速在 `Mali-G925-Immortalis` 上通过**（VRAM **15327 MB**，`D3D_FEATURE_LEVEL_11_0`） |
-| **Anland 实时上屏** | ✅ **通过** | 打补丁的 **`anland-consumer-compat-5.19.apk`**（`stride=0 → width` 修正）以 **3200×2136 @ 120 Hz** 连接，**`pacing queue_fps=117`（`queue_fail=0`）**，零拷贝 3200×2136 DMA-BUF 导入 **`Mali-G925-Immortalis`**，`zwp_linux_dmabuf_v1 v3`，`anland-0` 上实时运行 `foot` + `waybar` + `niri-anland` 热重载 `scale 2.0` |
+| **Anland 实时上屏** | ✅ **通过** | 打补丁的 **`anland-consumer-compat-5.19.apk`**（`stride=0 → width` 修正）以 **3200×2136 @ 120 Hz** 连接，**`pacing queue_fps=117`（`queue_fail=0`）**，零拷贝 3200×2136 DMA-BUF 导入 **`Mali-G925-Immortalis`**，`zwp_linux_dmabuf_v1 v3`，`anland-0` 上实时运行 `foot` + `waybar`（`niri-anland` 热重载
+`scale 2.0`；该行证据取自早期 niri 对比路线，主线 GNOME 50 + `mutter-anland` 复用同一 Anland 呈现链路） |
 
 图例：✅ 已在小米平板 7 Ultra 真机上端到端验证。
 
@@ -219,8 +221,8 @@ flowchart TD
         ICD["90-droidbridge.json<br/>绝对路径 ICD"]
         STACK["O3 Mali 栈<br/>mesa kopper + zink"]
         GBM["libgbm.so.1 shim<br/>转发 38 个符号"]
-        NIRI["niri-anland 26.4.0<br/>desktop-session.service"]
-        XWS["xwayland-satellite 0.8.3<br/>xwayland 24.1.10"]
+        DESKTOP["GNOME 50 · mutter-anland 50.1<br/>gnome-shell（Anland 后端）"]
+        XWAY["Xwayland 24.1.10<br/>mutter 内建 + 智能包装"]
         WINE["Wine + DXVK 2.7.1<br/>arm64 · x86 · x86_64"]
     end
 
@@ -230,21 +232,21 @@ flowchart TD
     SUP --> VKB
     VKB --> MALI
     DSAPP --> DAEMON
-    DAEMON -->|"/run/display.sock"| NIRI
-    ANLAPP -.->|"display.sock"| NIRI
+    DAEMON -->|"/run/display.sock"| DESKTOP
+    ANLAPP -.->|"display.sock"| DESKTOP
 
     MALI --> VKB
     VKB -->|"mali.sock"| STACK
     DMA --> STACK
-    CARD0 --> NIRI
-    CARD0 --> XWS
+    CARD0 --> DESKTOP
+    CARD0 --> XWAY
 
     ICD --> STACK
     STACK --> GBM
-    GBM --> NIRI
+    GBM --> DESKTOP
     STACK --> WINE
-    NIRI --> XWS
-    NIRI -->|"Anland surface"| ANLAPP
+    DESKTOP --> XWAY
+    DESKTOP -->|"Anland surface"| ANLAPP
 
     style ANDROID fill:#1a2332,stroke:#4a90d9,color:#e8f0f8
     style CONTAINER fill:#2d2416,stroke:#d9a441,color:#f8f0e8
@@ -265,8 +267,9 @@ flowchart TD
    该套接字位于一个 bind mount 上，容器内看到的是 `/opt/mb-sock/mali.sock`。
 5. **容器内部**，`libvulkan_droidbridge.so` 由**绝对路径 ICD** 选中；Zink 跑在 `kopper`
    Mesa 构建上，`libgbm.so.1` 是重编的 shim。
-6. **`niri-anland`** 在 `/dev/dri/card0` 上合成，并把帧交给 `/run/display.sock` 的 Anland broker，
-   再由 Anland consumer APK 呈现在 Android surface 上。
+6. **GNOME Shell（`mutter-anland` 50.1）** 在 `/dev/dri/card0` 上合成，并把帧交给
+   `/run/display.sock` 的 Anland broker，再由 Anland consumer APK 呈现在 Android surface 上
+   （早期 `niri-anland` 对比路线走的是同一条 Anland 链路）。
 7. **Wine** 用三种不同方式走到 D3D11，最终都落在同一块 Mali 设备上。
 
 ---
@@ -277,19 +280,23 @@ flowchart TD
 .
 ├── README.md                              # 本文件
 ├── LICENSE                                # GPL-3.0
+├── LICENSES.md                            # 仓内各组件许可归属速查
+├── ACKNOWLEDGEMENTS.md                    # 致谢
+├── DISCLAIMER.md                          # 免责声明（变砖 / 数据风险）
 ├── .gitignore
 ├── kernel/
 │   ├── README.md                          # 构建开关、校验器、重打包、刷入/回滚
-│   ├── patches/
-│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
-│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
-│   │   ├── verify-kernel-artifact.py      # 离线 CRC + BTF + config 闸门
-│   │   └── repack-boot.sh                 # magiskboot 重打包，rm -f kernel_dtb + SHA256 往返校验
+│   ├── dijun-ci-config.md                 # CI 内核构建改造说明（不逐行拷贝对方仓库）
+│   ├── verify-kernel-artifact.py          # 离线 CRC + BTF + config 闸门
+│   ├── repack-boot.sh                     # magiskboot 重打包，rm -f kernel_dtb + SHA256 往返校验
+│   └── patches/
+│       ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+│       └── README.md                      # 补丁来源与许可
 ├── host/
 │   ├── README.md
 │   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + 守护进程校验
 │   ├── create-ubuntu2604.sh               # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64
-│   ├── gpufreq-boost/                     # XRING O1 GPU 频率惰性加速（源码 + 容器内 CLI）
+│   ├── gpufreq-boost/                     # u2604-gpufreq-boostd 源码 + 容器内 CLI（supervisor 统一归口 persist/）
 │   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.1.0（仅源码，无 ELF）
 │       ├── README.md                      # 守护进程、refresh-display.sh 逻辑、从源码构建
 │       ├── module.prop
@@ -297,7 +304,7 @@ flowchart TD
 │       ├── service.sh
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
-│       └── persist/                       # 6 个 supervisor + 2 个守护进程 C 源码
+│       └── persist/                       # 7 个守护/管理脚本 + 2 个守护进程 C 源码 + u2604_tp_proto.h
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 栈 + libgbm shim + ICD + card0 + 校验
@@ -320,7 +327,8 @@ flowchart TD
 │   │   ├── README.md
 │   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
 │   │   └── xwayland-glamor-verify.sh
-│   ├── niri-anland/
+│   ├── panvk/                             # PanVK 运行入口 panvk-run + 5 个 Mesa/kbase 补丁
+│   ├── niri-anland/                       # legacy 对比路线：niri 构建脚本与会话包装
 │   │   ├── build-niri-ubuntu2604.sh       # O3 补丁 + sd-notify 0.5 修正 -> 3 个 .deb
 │   │   ├── config.kdl
 │   │   ├── ubuntu2604-desktop-session
@@ -333,6 +341,7 @@ flowchart TD
 │       └── dxvk_probe.c
 ├── docs/
 │   ├── README.md                          # 索引 + 上游 commit 对照
+│   ├── README-IMPORT.md                   # 中英双语 rootfs 导入指南
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
@@ -440,6 +449,10 @@ sha256sum -c SHA256SUMS      # 6 项全部 OK
 
 ### `v1.0.0` — 预构建 GKI 6.18.21 kABI 安全内核（原始 release）+ `niri-anland` 路线 `.deb`
 
+> **legacy / 可选历史路线**：`niri-anland` 是早期对比方案；主线桌面为
+> **GNOME 50 + `mutter-anland` 50.1**（已内建于 `v1.1.0` rootfs）。下面这三个 `.deb`
+> 仅作历史资产保留在 `v1.0.0`，主线用户无需下载。
+
 **`v1.1.0` 的内核资产已改为 `boot.img` 直刷格式**（`boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`，
 GKI v4 纯内核、`ramdisk_size == 0`，无需解包）；`v1.0.0` 仍保留原 AnyKernel3 zip 与三个
 `niri-anland` 路线 `.deb`：
@@ -447,8 +460,8 @@ GKI v4 纯内核、`ramdisk_size == 0`，无需解包）；`v1.0.0` 仍保留原
 | 资产 | 是什么 |
 |---|---|
 | `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 可刷内核包（`noksu-ds`，VA=39）— **仅存在于 `v1.0.0`；`v1.1.0` 已改用 `boot-…img` 直刷镜像**；⚠️ 仅限已解锁 BL 设备刷入，越狱 / 未解锁 BL 设备刷入直接变砖 |
-| `niri-anland_26.4.0+anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
-| `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
+| `niri-anland_26.4.0.anland5-1_arm64.deb` | 原生 ARM64 `niri-anland` 合成器 |
+| `xwayland-satellite_0.8.3.anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | 配套的 Xwayland server |
 
 > `v1.1.0` 的 PanVK rootfs 用的是 5 补丁 `libmutter-18.so.0.0.0`（含按需呈帧
@@ -565,7 +578,11 @@ adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-mali-stack.sh 
 # 期望：Vulkan 1.3.278 Mali-G925-Immortalis r49p1 · Zink OpenGL 4.6 Core
 ```
 
-### 6. 构建桌面 → [`container/README.md`](container/README.md)
+### 6. 桌面（主线已内建；构建命令为 legacy 对比路线）
+
+> 主线桌面 **GNOME 50 + `mutter-anland` 50.1** 已内建于 `v1.1.0` rootfs，导入后开箱即用，
+> 无需此步；如需重编见 [`container/mutter-anland/README.md`](container/mutter-anland/README.md)。
+> 以下命令是早期 `niri-anland` 对比路线（legacy，可选）的从源码构建方法：
 
 ```bash
 adb push container/niri-anland /data/local/tmp/niri-anland
@@ -796,9 +813,10 @@ E Anland : only collected 0/4
 
 **解法：** 使用 **`anland-consumer-compat-5.19.apk`**（来自 `collegeming/xring-o3-droidspaces-package`
 的 release `anland-consumer-compat-5.19`，它会把 `stride=0` 回退成 `width` 并保留
-`SecondaryActivity`），并在 [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session)
+`SecondaryActivity`），并在（legacy `niri-anland` 路线的会话包装）
+[`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session)
 里设置 `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`。
-注意 `niri-anland` 把虚拟输出命名为 **`anland-0`**（不是 `Anland-1`）。
+注意 `niri-anland`（及主线桌面）把虚拟输出命名为 **`anland-0`**（不是 `Anland-1`）。
 
 ---
 
@@ -957,7 +975,8 @@ E Anland : only collected 0/4
 `init_boot` 完全不用动。
 
 在此之上：Ubuntu 26.04 容器、O3 Mali 栈（Vulkan 1.3.278 + Zink OpenGL 4.6）、
-原生 `niri-anland` 桌面（`xwayland-satellite` + `xwayland`）、以及 Wine + DXVK 2.7.1
+GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
+`niri-anland` 对比路线见 [§ legacy](#v100--预构建-gki-61821-kabi-安全内核原始-release-niri-anland-路线-deb)）、以及 Wine + DXVK 2.7.1
 的**三种 Windows 架构**（ARM64 原生 / 32 位 x86 / 64 位 x86_64）全部实测跑通硬件 D3D11。
 
 ---
@@ -966,7 +985,7 @@ E Anland : only collected 0/4
 
 | 项 | 值 |
 |---|---|
-| Device | Xiaomi Pad 7 Ultra — `jinghu` / `<PRODUCT-MODEL>` |
+| Device | Xiaomi Pad 7 Ultra — `jinghu` / `25032RP42C` |
 | SoC | XRING O1 (`ro.board.platform=O1_asic`) |
 | GPU | Mali-G925-Immortalis MC16 **r0p1**, vendor Vulkan **1.3.278**, kbase **r49p1** (CSF) |
 | OS | Android 17 (SDK 37), A/B, erofs, **4K pages** |
@@ -990,11 +1009,11 @@ This project only replaces the kernel inside the `boot` partition.
 | **Droidspaces v7.2.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** |
 | **Ubuntu 26.04 ARM64 container** | ✅ **PASS** | 32 GB **sparse** ext4 image, `systemd` as PID 1, `system-is-running=degraded`→`running` |
 | **O3 Mali GPU stack** | ✅ **PASS** | `xring-o3-mali-stack-2026.11.12-v1` + rebuilt Ubuntu 26.04 `libgbm.so.1` shim + root-cgroup auto-restarting `vkbridge-server` KSU module → **Vulkan 1.3.278** (`Mali-G925-Immortalis`, r49p1) + **Zink OpenGL 4.6 Core / GLES 3.2** |
-| **Native ARM64 desktop** | ✅ **PASS** | `niri-anland` **26.4.0** + `xwayland-satellite` **0.8.3** + `xwayland` **24.1.10** `.deb`s built on Ubuntu 26.04; `desktop-session.service` **active** with `ANLAND_DRM_DEVICE=/dev/dri/card0` |
+| **Native ARM64 desktop** | ✅ **PASS** | Primary **GNOME 50 + `mutter-anland` 50.1** (Ubuntu `mutter 50.1` source + Anland patches + this repo's 4 clean u2604 source patches, atomically deployed via `prepare-source.sh` + `mutter-anland-rebuild.sh`); early `niri-anland` **26.4.0** `.deb` comparison route (`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**, `desktop-session.service` **active**) — see the [§ `v1.0.0` legacy assets](#v100--prebuilt-gki-61821-kabi-safe-kernel-original-release--niri-anland-route-debs) |
 | **Wine — ARM64 native** | ✅ **PASS** | `wine-mali` / Hangover **11.16** |
 | **Wine — 32-bit x86** | ✅ **PASS** | `wine-mali` + `HODLL=wowbox64.dll` + DXVK 2.7.1 **`x32`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** |
 | **Wine — 64-bit x86_64** | ✅ **PASS** | `wine64-box` / **Box64 v0.4.5** + portable Wine **11.23** + `wineserver-box` + DXVK 2.7.1 **`x64`** → **D3D11 hardware PASS on `Mali-G925-Immortalis`** (VRAM **15327 MB**, `D3D_FEATURE_LEVEL_11_0`) |
-| **Anland live on-screen** | ✅ **PASS** | Mali-patched **`anland-consumer-compat-5.19.apk`** (`stride=0 → width` fix) connected at **3200×2136 @ 120 Hz**, **`pacing queue_fps=117` (`queue_fail=0`)**, zero-copy 3200×2136 DMA-BUF imported into **`Mali-G925-Immortalis`**, `zwp_linux_dmabuf_v1 v3`, live `foot` + `waybar` + `niri-anland` hot-reload `scale 2.0` on `anland-0` |
+| **Anland live on-screen** | ✅ **PASS** | Mali-patched **`anland-consumer-compat-5.19.apk`** (`stride=0 → width` fix) connected at **3200×2136 @ 120 Hz**, **`pacing queue_fps=117` (`queue_fail=0`)**, zero-copy 3200×2136 DMA-BUF imported into **`Mali-G925-Immortalis`**, `zwp_linux_dmabuf_v1 v3`, live `foot` + `waybar` on `anland-0` (`niri-anland` hot-reload `scale 2.0`; this evidence was captured on the early niri comparison route — the primary GNOME 50 + `mutter-anland` desktop reuses the same Anland presentation pipeline) |
 
 Legend: ✅ verified end-to-end on real Xiaomi Pad 7 Ultra hardware.
 
@@ -1024,8 +1043,8 @@ flowchart TD
         ICD["90-droidbridge.json<br/>ABSOLUTE path ICD"]
         STACK["O3 Mali stack<br/>mesa kopper + zink"]
         GBM["libgbm.so.1 shim<br/>38 symbols forwarded"]
-        NIRI["niri-anland 26.4.0<br/>desktop-session.service"]
-        XWS["xwayland-satellite 0.8.3<br/>xwayland 24.1.10"]
+        DESKTOP["GNOME 50 · mutter-anland 50.1<br/>gnome-shell (Anland backend)"]
+        XWAY["Xwayland 24.1.10<br/>mutter-integrated + smart wrapper"]
         WINE["Wine + DXVK 2.7.1<br/>arm64 · x86 · x86_64"]
     end
 
@@ -1035,21 +1054,21 @@ flowchart TD
     SUP --> VKB
     VKB --> MALI
     DSAPP --> DAEMON
-    DAEMON -->|"/run/display.sock"| NIRI
-    ANLAPP -.->|"display.sock"| NIRI
+    DAEMON -->|"/run/display.sock"| DESKTOP
+    ANLAPP -.->|"display.sock"| DESKTOP
 
     MALI --> VKB
     VKB -->|"mali.sock"| STACK
     DMA --> STACK
-    CARD0 --> NIRI
-    CARD0 --> XWS
+    CARD0 --> DESKTOP
+    CARD0 --> XWAY
 
     ICD --> STACK
     STACK --> GBM
-    GBM --> NIRI
+    GBM --> DESKTOP
     STACK --> WINE
-    NIRI --> XWS
-    NIRI -->|"Anland surface"| ANLAPP
+    DESKTOP --> XWAY
+    DESKTOP -->|"Anland surface"| ANLAPP
 
     style ANDROID fill:#1a2332,stroke:#4a90d9,color:#e8f0f8
     style CONTAINER fill:#2d2416,stroke:#d9a441,color:#f8f0e8
@@ -1074,8 +1093,9 @@ flowchart TD
    bind mount that the container sees as `/opt/mb-sock/mali.sock`.
 5. **Inside the container**, `libvulkan_droidbridge.so` is selected by an **absolute-path
    ICD**; Zink runs on the `kopper` Mesa build, and `libgbm.so.1` is the rebuilt shim.
-6. **`niri-anland`** composites on `/dev/dri/card0` and hands frames to the Anland broker
-   at `/run/display.sock`, which the Anland consumer APK presents on an Android surface.
+6. **GNOME Shell (`mutter-anland` 50.1)** composites on `/dev/dri/card0` and hands frames to
+   the Anland broker at `/run/display.sock`, which the Anland consumer APK presents on an
+   Android surface (the early `niri-anland` comparison route used the same Anland pipeline).
 7. **Wine** reaches D3D11 three different ways, all landing on the same Mali device.
 
 ---
@@ -1086,19 +1106,23 @@ flowchart TD
 .
 ├── README.md                              # this file
 ├── LICENSE                                # GPL-3.0
+├── LICENSES.md                            # per-component licence quick reference
+├── ACKNOWLEDGEMENTS.md                    # acknowledgements
+├── DISCLAIMER.md                          # disclaimer (brick / data-loss risks)
 ├── .gitignore
 ├── kernel/
 │   ├── README.md                          # build switches, verifier, repack, flash/rollback
-│   ├── patches/
-│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
-│   │   ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+│   ├── dijun-ci-config.md                 # CI kernel build adaptation notes (no verbatim copies)
 │   ├── verify-kernel-artifact.py          # offline CRC + BTF + config gate
-│   └── repack-boot.sh                     # magiskboot repack with rm -f kernel_dtb + SHA256 round-trip
+│   ├── repack-boot.sh                     # magiskboot repack with rm -f kernel_dtb + SHA256 round-trip
+│   └── patches/
+│       ├── 001.GKI-6.12-or-above-fix_sysvipc_kabi.patch
+│       └── README.md                      # patch provenance and licences
 ├── host/
 │   ├── README.md
 │   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + daemon verify
 │   ├── create-ubuntu2604.sh               # 32 GB sparse ext4 Ubuntu 26.04 ARM64
-│   ├── gpufreq-boost/                     # XRING O1 GPU freq lazy-boost (source + in-container CLI)
+│   ├── gpufreq-boost/                     # u2604-gpufreq-boostd source + in-container CLI (supervisor consolidated into persist/)
 │   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.1.0 (source only, no ELF)
 │       ├── README.md                      # daemons, refresh-display.sh logic, build-from-source
 │       ├── module.prop
@@ -1106,7 +1130,7 @@ flowchart TD
 │       ├── service.sh
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
-│       └── persist/                       # 6 supervisors + 2 daemon C sources
+│       └── persist/                       # 7 daemon/manager scripts + 2 daemon C sources + u2604_tp_proto.h
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 stack + libgbm shim + ICD + card0 + verify
@@ -1129,7 +1153,8 @@ flowchart TD
 │   │   ├── README.md
 │   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
 │   │   └── xwayland-glamor-verify.sh
-│   ├── niri-anland/
+│   ├── panvk/                             # PanVK run entry panvk-run + 5 Mesa/kbase patches
+│   ├── niri-anland/                       # legacy comparison route: niri build script + session wrapper
 │   │   ├── build-niri-ubuntu2604.sh       # O3 patches + sd-notify 0.5 fix -> 3 .debs
 │   │   ├── config.kdl
 │   │   ├── ubuntu2604-desktop-session
@@ -1142,6 +1167,7 @@ flowchart TD
 │       └── dxvk_probe.c
 ├── docs/
 │   ├── README.md                          # index + upstream commit map
+│   ├── README-IMPORT.md                   # bilingual (ZH/EN) rootfs import guide
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
@@ -1274,6 +1300,11 @@ de-identification list and licence attribution).
 
 ### `v1.0.0` — prebuilt GKI 6.18.21 kABI-safe kernel (original release) + `niri-anland` route `.deb`s
 
+> **Legacy / optional historical route:** `niri-anland` was the early comparison desktop; the
+> primary desktop is **GNOME 50 + `mutter-anland` 50.1** (built into the `v1.1.0` rootfs). The
+> three `.deb`s below are kept on `v1.0.0` as historical assets only; primary-route users do
+> not need them.
+
 **`v1.1.0`'s kernel asset is now a directly flashable `boot.img`**
 (`boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`, a GKI v4 pure-kernel image with
 `ramdisk_size == 0`, no unpacking needed); `v1.0.0` still keeps the original AnyKernel3 zip plus
@@ -1282,8 +1313,8 @@ the three `niri-anland` route `.deb`s:
 | Asset | What it is |
 |---|---|
 | `ak3-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.zip` | AnyKernel3 flashable kernel package (`noksu-ds`, VA=39) — **only on `v1.0.0`; `v1.1.0` now ships the directly flashable `boot-…img` image instead**; ⚠️ unlocked-BL devices ONLY, jailbroken / locked-BL devices will be hard-bricked |
-| `niri-anland_26.4.0+anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
-| `xwayland-satellite_0.8.3+anland5-1_arm64.deb` | Xwayland rootless satellite |
+| `niri-anland_26.4.0.anland5-1_arm64.deb` | native ARM64 `niri-anland` compositor |
+| `xwayland-satellite_0.8.3.anland5-1_arm64.deb` | Xwayland rootless satellite |
 | `xwayland_24.1.10-1_arm64.deb` | matching Xwayland server |
 
 > The `v1.1.0` PanVK rootfs ships the 5-patch `libmutter-18.so.0.0.0` (incl. on-demand present
@@ -1400,7 +1431,12 @@ adb shell su -c "$DS -n ubuntu2604 run -- bash /opt/mb-sock/setup-mali-stack.sh 
 # expect: Vulkan 1.3.278 Mali-G925-Immortalis r49p1 · Zink OpenGL 4.6 Core
 ```
 
-### 6. Build the desktop → [`container/README.md`](container/README.md)
+### 6. Desktop (primary is built in; the build commands below are the legacy comparison route)
+
+> The primary **GNOME 50 + `mutter-anland` 50.1** desktop already ships inside the `v1.1.0`
+> rootfs and works out of the box — no build needed; to rebuild it see
+> [`container/mutter-anland/README.md`](container/mutter-anland/README.md).
+> The commands below build the early `niri-anland` comparison route (legacy, optional):
 
 ```bash
 adb push container/niri-anland /data/local/tmp/niri-anland
@@ -1640,8 +1676,9 @@ E Anland : only collected 0/4
 **Fix:** use **`anland-consumer-compat-5.19.apk`** (from `collegeming/xring-o3-droidspaces-package`
 release `anland-consumer-compat-5.19`, which falls back `stride=0 → width` and preserves
 `SecondaryActivity`), and set `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`
-in [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session).
-Note that `niri-anland` names the virtual output **`anland-0`** (not `Anland-1`).
+in the (legacy `niri-anland` route's) session wrapper
+[`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session).
+Note that `niri-anland` (and the primary desktop) name the virtual output **`anland-0`** (not `Anland-1`).
 
 ---
 

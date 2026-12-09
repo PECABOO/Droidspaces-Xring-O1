@@ -1,8 +1,8 @@
 # `ubuntu2604` 容器重建、`mutter-anland` 全套补丁恢复与 XWayland `glamor` 回归报告
 
-**日期**：2026-12-06（+08:00）  
-**设备**：Xiaomi Pad 7 Ultra（`<PRODUCT-MODEL>` / `jinghu`）· XRING O1 · Mali-G925-Immortalis MC16 `r0p1` `0x0D080300` · Android 17 / GKI `6.18.21`（`noksu-ds`，KernelSU LKM）  
-**容器**：Droidspaces v7.2.0 `ubuntu2604`（Ubuntu 26.04.1 LTS `resolute` `arm64`，GNOME Shell 50.1 / `mutter-anland 50.1-0ubuntu2.5`，Anland Wayland）  
+**日期**：2026-12-06（+08:00）\
+**设备**：Xiaomi Pad 7 Ultra（`25032RP42C` / `jinghu`）· XRING O1 · Mali-G925-Immortalis MC16 `r0p1` `0x0D080300` · Android 17 / GKI `6.18.21`（`noksu-ds`，KernelSU LKM）\
+**容器**：Droidspaces v7.2.0 `ubuntu2604`（Ubuntu 26.04.1 LTS `resolute` `arm64`，GNOME Shell 50.1 / `mutter-anland 50.1-0ubuntu2.5`，Anland Wayland）\
 **范围**：误删止损与 64 GB 稀疏镜像重建 → PanVK `502c65c` 全栈重编 → 10 款 ARM64 非 Snap 应用 + 本地化 → `mutter-anland` 四补丁重建（根治 `mutter-x11-frames` `signal 11`）→ 补丁版 `xwayland` 恢复 `glamor` 并全套实机复测
 
 > 本文为**公开脱敏版**。所有本机绝对路径统一为 `<workdir>`，设备序列号统一为

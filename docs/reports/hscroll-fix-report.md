@@ -2,7 +2,7 @@
 
 **Status: COMPLETE — all acceptance checks pass.**
 
-- Device: `<PRODUCT-MODEL>` / `jinghu`, ADB serial `<ADB-SERIAL>`
+- Device: `25032RP42C` / `jinghu`, ADB serial `<ADB-SERIAL>`
 - Container: Droidspaces `ubuntu2604` (aarch64, kernel `6.18.21-android17`, `mutter` 50.1-0ubuntu2.5)
 - Component: `mutter-anland` (`MetaBackendAnland`) — `libmutter-18.so.0.0.0`
 - Date of change: 2026-12-03 ~21:14–21:16 CST
@@ -46,7 +46,7 @@ recompiling, and the default behaviour (both off) is unchanged for other deploym
 @@ -703,6 +703,17 @@
      pressed ? CLUTTER_BUTTON_STATE_PRESSED : CLUTTER_BUTTON_STATE_RELEASED);
  }
- 
+
 +static gboolean
 +anland_env_flag_enabled (const char *name)
 +{
@@ -68,10 +68,10 @@ recompiling, and the default behaviour (both off) is unchanged for other deploym
 +  static int invert_vscroll = -1;
 +  static int invert_hscroll = -1;
    int steps;
- 
+
    if (!isfinite (event->pointer_axis.value))
      return;
- 
+
 +  if (invert_vscroll < 0)
 +    {
 +      invert_vscroll = anland_env_flag_enabled ("ANLAND_INVERT_VSCROLL") ? 1 : 0;

@@ -1,6 +1,6 @@
 # 原生中文拼音输入法 — 完成报告（GNOME 50 / Wayland）
 
-设备：Xiaomi Pad 7 Ultra `<PRODUCT-MODEL>`（XRING O1，ADB `<ADB-SERIAL>`）
+设备：Xiaomi Pad 7 Ultra `25032RP42C`（XRING O1，ADB `<ADB-SERIAL>`）
 容器：Droidspaces `ubuntu2604`（Ubuntu 26.04.1 LTS arm64，GNOME Shell 50.1 / mutter 50.1，Anland Wayland）
 日期：2026-12-04
 

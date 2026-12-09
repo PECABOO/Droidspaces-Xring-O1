@@ -38,7 +38,7 @@ index da3984c..9fd9d38 100644
 @@ -885,6 +885,17 @@ struct task_struct {
  	int				normal_prio;
  	unsigned int			rt_priority;
- 
+
 +#ifdef CONFIG_SYSVIPC
 +	union {
 +		char __kabi_ignored_0;
@@ -55,7 +55,7 @@ index da3984c..9fd9d38 100644
  	struct sched_dl_entity		dl;
 @@ -1192,8 +1203,8 @@ struct task_struct {
  	struct nameidata		*nameidata;
- 
+
  #ifdef CONFIG_SYSVIPC
 -	struct sysv_sem			sysvsem;
 -	struct sysv_shm			sysvshm;

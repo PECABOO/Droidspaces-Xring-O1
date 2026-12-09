@@ -1,7 +1,7 @@
 # Task 4 Engineering Report: PanVK Kernel Log Hygiene (`0xc070803a nr:58`) & Shader Cache Tuning
 
-**Date:** 2026-12-05 (+08:00)  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`, `RAW_GPU_ID=0xd8300015`, `shader_present=0x5770677`, `/dev/mali0` CSF uAPI 1.30)  
+**Date:** 2026-12-05 (+08:00)\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`, `RAW_GPU_ID=0xd8300015`, `shader_present=0x5770677`, `/dev/mali0` CSF uAPI 1.30)\
 **Container:** Droidspaces v7.2.0 `ubuntu2604` · Side-by-side Mesa `/opt/u2604-panvk/` (`Alhkxsj/mesa` 26.3.0-devel)
 
 ---

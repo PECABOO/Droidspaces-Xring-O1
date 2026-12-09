@@ -5,7 +5,8 @@ DESKTOP_SESSION="gnome"
 GPU_STACK="bridge"
 [ -f /etc/ubuntu2604-desktop.conf ] && source /etc/ubuntu2604-desktop.conf
 
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 

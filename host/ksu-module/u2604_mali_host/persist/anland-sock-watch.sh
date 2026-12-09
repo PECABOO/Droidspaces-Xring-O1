@@ -183,6 +183,9 @@ while [ "$STOP" = "0" ]; do
     # --- fast path: builtins only -----------------------------------------
     _rec=""
     [ -r "$ASOCK_FILE" ] && read -r _rec < "$ASOCK_FILE" 2>/dev/null
+    # SC3013 disabled: runs under Android /system/bin/sh (mksh), which supports
+    # `-ef`; a stat(2) inode comparison rewrite would risk device-side drift.
+    # shellcheck disable=SC3013
     if [ "$_skip" -lt "$FULL_EVERY" ] && [ -n "$_rec" ] \
        && [ "$LINK_DAEMON" -ef "$_rec" ] && [ "$LINK_CTR" -ef "$_rec" ]; then
         _skip=$((_skip + 1))

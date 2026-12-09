@@ -1,6 +1,6 @@
 # PanVK 在 Xiaomi Pad 7 Ultra (jinghu) 上的初始化失败根因、修复与基准
 
-日期：2026-11-22 02:0x (+08:00)　设备：`jinghu` / <PRODUCT-MODEL> / adb `<DEVICE_SERIAL>`
+日期：2026-11-22 02:0x (+08:00)　设备：`jinghu` / 25032RP42C / adb `<DEVICE_SERIAL>`
 SoC XRING O1，GPU **Mali-G925-Immortalis MC16**（`/sys/class/misc/mali0/device/gpuinfo` =
 `Mali-G925-Immortalis 16 cores r0p1 0x0D080300`），Android 17，内核
 `6.18.21-android17-5-g284297031c53-abogki553682993-4k`，`mali_kbase` 模块版本

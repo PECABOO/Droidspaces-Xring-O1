@@ -1,8 +1,8 @@
 # Task 2 Engineering Report: Anland 120Hz High Refresh Rate & True DMA-BUF Zero-Copy Verification + `sync_file` SELinux Fix
 
-**Date:** 2026-12-05 (+08:00)  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`) · Android 17 / HyperOS  
-**Container:** Droidspaces v7.2.0 `ubuntu2604` (GNOME Shell 50.1 / `mutter-anland`, PanVK direct-drive stack `/opt/u2604-panvk/`)  
+**Date:** 2026-12-05 (+08:00)\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`) · Android 17 / HyperOS\
+**Container:** Droidspaces v7.2.0 `ubuntu2604` (GNOME Shell 50.1 / `mutter-anland`, PanVK direct-drive stack `/opt/u2604-panvk/`)\
 **Consumer:** `com.anland.consumer` `5.19-gold-identity-15d9` (`versionCode=421`, `targetSdk=36`)
 
 ---

@@ -1,7 +1,7 @@
 # PanVK kbase WSI segfault fix + full Alhkxsj/mesa EGL/Zink/kopper side-by-side stack on XRING O1 — Engineering Report
 
 **Date:** 2026-12-04
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, serial `<ADB-SERIAL>`)
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, serial `<ADB-SERIAL>`)
 **SoC / GPU:** XRING O1 — `Mali-G925-Immortalis 16 cores r0p1 0x0D080300` (`/dev/mali0`, kbase CSF UAPI 1.30)
 **Kernel / OS:** Android 17 / GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`, Droidspaces `ubuntu2604` (Ubuntu 26.04.1 LTS arm64, Anland Wayland)
 **Upstream source:** `https://github.com/Alhkxsj/mesa` (`main` @ `ccb8bdf`, Mesa `26.3.0-devel`)
@@ -104,7 +104,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 @@ -25,6 +25,36 @@
     PANVK_KBASE_SELECTION_INVALID,
  };
- 
+
 +/* WSI mode of a kbase physical device.
 + *
 + * The instance always routes surface creation through wsi_instance_entrypoints
@@ -142,7 +142,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +++ b/src/panfrost/vulkan/panvk_kbase_device.c
 @@ -102,6 +102,33 @@
  }
- 
+
  static bool
 +kbase_env_flag(const char *name)
 +{
@@ -181,7 +181,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 -   const bool wsi_enabled = getenv("PANVK_KBASE_WSI_SW") != NULL ||
 -                            getenv("PANVK_KBASE_WSI_NATIVE") != NULL;
 +   const bool wsi_enabled = panvk_kbase_wsi_mode() != PANVK_KBASE_WSI_DISABLED;
- 
+
     if (extensions) {
        *extensions = (struct vk_device_extension_table){0};
 --- a/src/panfrost/vulkan/panvk_instance.c
@@ -215,7 +215,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +             : &panvk_kbase_instance_extensions;
 +}
  #endif
- 
+
  static VkResult
 @@ -367,7 +391,7 @@
        return VK_ERROR_INITIALIZATION_FAILED;
@@ -240,7 +240,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 @@ -37,13 +37,16 @@
  #include "panvk_physical_device.h"
  #include "panvk_wsi.h"
- 
+
 +/* Self-contained (enum + inline fallback) so the WSI mode can be consulted
 + * even when the kbase backend is not built. */
 +#include "panvk_kbase_device.h"
@@ -248,7 +248,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
  #include "pan_afbc.h"
  #include "pan_compiler.h"
  #include "pan_props.h"
- 
+
  #if defined(HAVE_PAN_KMOD_KBASE)
  #include "kmod/kbase_kmod.h"
 -#include "panvk_kbase_device.h"
@@ -276,11 +276,11 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +   if (wsi_enabled)
        vk_physical_device_dispatch_table_from_entrypoints(
           &dispatch_table, &wsi_physical_device_entrypoints, false);
- 
+
 @@ -516,12 +526,12 @@
- 
+
     device->vk.supported_sync_types = device->sync_types;
- 
+
 -   /* WSI is normally skipped for kbase because it has no dma-buf exporter.
 -    * With the software presentation path enabled it can still work, so allow
 -    * opting in while the path is being verified. */
@@ -303,13 +303,13 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
  #include "panvk_instance.h"
  #include "panvk_physical_device.h"
 +#include "panvk_kbase_device.h"
- 
+
  #include "vk_util.h"
  #include "wsi_common.h"
 @@ -237,12 +238,13 @@
        to_panvk_instance(physical_device->vk.instance);
     VkResult result;
- 
+
 -   /* Software presentation is opt-in via PANVK_KBASE_WSI_SW.
 -    * PANVK_KBASE_WSI_NATIVE selects the native X11/DRI3 path instead, which
 -    * relies on the dma-heap export path. */
@@ -322,7 +322,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 -      getenv("PANVK_KBASE_WSI_NATIVE") == NULL;
 +      panvk_physical_device_uses_kbase(physical_device) &&
 +      panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_SW;
- 
+
     /* Termux:X11 and Winlator present raw dma-buf FDs through the DRI3
      * PixmapFromBuffers request with a private modifier (1274) and do not
 --- a/src/panfrost/vulkan/panvk_vX_device.c
@@ -348,7 +348,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +++ b/src/panfrost/vulkan/tests/panvk_kbase_device_test.c
 @@ -190,6 +190,55 @@
  }
- 
+
  static void
 +test_wsi_mode(void)
 +{
@@ -426,7 +426,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 @@ -103,16 +103,23 @@
     destroyed++;
  }
- 
+
 +static struct wsi_device fake_wsi_device;
 +
 +/* Minimal stand-in for the real WSI: physical_device_init() must call it
@@ -439,7 +439,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +   device->vk.wsi_device = &fake_wsi_device;
 +   return VK_SUCCESS;
  }
- 
+
  void
  panvk_wsi_finish(struct panvk_physical_device *device)
  {
@@ -447,7 +447,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 +   assert(device->vk.wsi_device == &fake_wsi_device);
 +   device->vk.wsi_device = NULL;
  }
- 
+
  struct vk_sync_type
 @@ -172,7 +179,8 @@
     fixture_init(&instance);
@@ -476,7 +476,7 @@ Files touched: `panvk_kbase_device.h/.c`, `panvk_instance.c`, `panvk_physical_de
 @@ -276,10 +286,45 @@
     assert(destroyed == 5);
     unsetenv("PANVK_KBASE_EXPERIMENT");
- 
+
 +   /* WSI mode switches.  Default: the kbase device stays consistent with the
 +    * VK_KHR_surface family advertised at instance level. */
 +   assert(panvk_kbase_wsi_mode() == PANVK_KBASE_WSI_NATIVE);

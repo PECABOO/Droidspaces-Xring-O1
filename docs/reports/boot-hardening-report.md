@@ -1,7 +1,7 @@
 # Boot-hardening: Anland display-socket auto-heal + volume-sync boot autostart
 
 **Date:** 2026-12-04
-**Target:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, XRING O1), ADB serial `<ADB-SERIAL>`
+**Target:** Xiaomi Pad 7 Ultra (`25032RP42C`, XRING O1), ADB serial `<ADB-SERIAL>`
 **Container:** Droidspaces Ubuntu 26.04 ARM64 `ubuntu2604`
 **Constraint honoured:** NO reboot, NO flash, NO suspend. Every test below is live and non-destructive.
 
@@ -137,7 +137,7 @@ on a boot where Mali is already up.
 ```diff
 @@ -9,6 +9,21 @@
  # verifies that /proc/<pid>/cmdline still contains the supervisor's script name.
- 
+
 +# --- Anland display socket alias watcher ---
 +# Deliberately first, and before the Mali block's `exit 0`: after a cold boot
 +# /data/local/tmp/display_daemon.sock does not exist and

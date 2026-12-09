@@ -1,8 +1,8 @@
 # Task 5 Engineering Report: XWayland `glamor` Hardware Acceleration Regression on the PanVK Desktop (Auto-Enable + `DRI3` Idle-Fence Fix)
 
-**Date:** 2026-12-05 (+08:00)  
-**Device:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`)  
-**Container:** Droidspaces v7.2.0 `ubuntu2604` (GNOME Shell 50.1 / `mutter-anland`, PanVK direct-drive stack `/opt/u2604-panvk/`)  
+**Date:** 2026-12-05 (+08:00)\
+**Device:** Xiaomi Pad 7 Ultra (`25032RP42C`, `jinghu`, ADB `<ADB-SERIAL>`) · XRING O1 (`Mali-G925-Immortalis MC16`)\
+**Container:** Droidspaces v7.2.0 `ubuntu2604` (GNOME Shell 50.1 / `mutter-anland`, PanVK direct-drive stack `/opt/u2604-panvk/`)\
 **Scope:** Xwayland 24.1.10 (`/usr/bin/Xwayland`) on the real rootless `DISPLAY=:0`; `gnome-shell` container PID `24833` unchanged throughout the whole verification run (final pass `12:10` +08:00)
 
 ---

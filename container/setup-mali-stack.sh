@@ -31,7 +31,6 @@ DESKTOP_USER=${DESKTOP_USER:-ubuntu}
 GPU_GROUP=${GPU_GROUP:-droidspaces-gpu}
 SKIP_APT=0
 SKIP_VERIFY=0
-REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 STACK_ROOT=/opt/mali-stack
 STACK_DIR=$STACK_ROOT/$STACK_VERSION

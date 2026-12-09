@@ -9,7 +9,7 @@
 
 | 项 | 值 |
 |---|---|
-| 机器 | jinghu = 小米平板 7 Ultra，<PRODUCT-MODEL>，Android 17，kernel `6.18.21android…ogki5536829934k`（4K 页，VA_BITS=39） |
+| 机器 | jinghu = 小米平板 7 Ultra，25032RP42C，Android 17，kernel `6.18.21android…ogki5536829934k`（4K 页，VA_BITS=39） |
 | GPU | **Mali-G925-Immortalis MC16 r0p1**，Vulkan **1.3.278**（vendor 驱动），`/dev/mali0`（kbase **r49p1-04eac0**，CSF） |
 | 内存 | 15.9 GB + 8 GB swap + 16 GB zram（跑 DroidDeck 桌面会话时 free 常剩 1–2 GB） |
 | 面板 | 3200×2136 @ 120 Hz |

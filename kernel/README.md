@@ -1,6 +1,6 @@
 # kernel/ — GKI 6.18.21 `noksu-ds` 内核构建与验证
 
-本目录收录在 Xiaomi Pad 7 Ultra（`jinghu` / `<PRODUCT-MODEL>` / XRING O1）上，
+本目录收录在 Xiaomi Pad 7 Ultra（`jinghu` / `25032RP42C` / XRING O1）上，
 为 Droidspaces 补齐 namespace 支持而产出的 GKI 6.18.21 内核的**构建补丁**与
 **离线验证门禁**。所有二进制（`Image`、`vmlinux*`、`ak3` zip）都不进 git，
 通过 GitHub Release `v1.0.0` 分发。

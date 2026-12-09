@@ -1,6 +1,6 @@
 # Snap removal + GNOME Software authorization fix
 
-**Target:** Xiaomi Pad 7 Ultra (`<PRODUCT-MODEL>`, XRING O1) · ADB serial `<ADB-SERIAL>`
+**Target:** Xiaomi Pad 7 Ultra (`25032RP42C`, XRING O1) · ADB serial `<ADB-SERIAL>`
 **Container:** Droidspaces Ubuntu 26.04 ARM64 (`ubuntu2604`), kernel `6.18.21-android17-5-g284297031c53`
 **Date:** 2026-12-04 12:22 – 12:39 CST
 **Status:** ✅ Both tasks complete and verified end-to-end
