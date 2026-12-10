@@ -43,7 +43,7 @@ browser data and local paths deleted, `/etc/machine-id` zeroed, no SSH host keys
 **中文**
 1. Xiaomi Pad 7 Ultra（玄戒 O1），已解锁 bootloader；
 2. 已刷入支持 Droidspaces 的内核 + KernelSU（LKM 形态，`init_boot` 保持不动）；
-3. 已安装 Droidspaces App（v7.2.0，自带 `droidspaces` + `busybox` 运行时）与 Anland v5.24（`com.anland.consumer`），均已授根权限；
+3. 已安装 Droidspaces App（建议 v7.3.0+ / v7.2.0+，自带 `droidspaces` + `busybox` 运行时）与 **Anland 5.19 兼容版**（**务必**从 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 下载 `anland-consumer-compat-5.19.apk`，`com.anland.consumer`，否则会导致 Droidspaces 无法直接启动 Anland 桌面），均已授根权限；
 4. 宿主侧 5 个常驻守护进程已部署（Anland socket watch、MaliBridge、brightnessd、
    touchpad-grabd、gpufreq-boostd）——见 §2A 一键模块；
 5. `/data` 剩余空间 ≥ 20 GB（rootfs 展开约 8 GiB，镜像按 64 GiB 稀疏创建）；
@@ -52,7 +52,7 @@ browser data and local paths deleted, `/etc/machine-id` zeroed, no SSH host keys
 **English**
 1. Xiaomi Pad 7 Ultra (XRING O1) with an unlocked bootloader;
 2. A Droidspaces-capable kernel + KernelSU (LKM form, `init_boot` untouched);
-3. Droidspaces App (v7.2.0, bundles the `droidspaces` + `busybox` runtime) and Anland v5.24 (`com.anland.consumer`) installed, both granted root;
+3. Droidspaces App (v7.3.0+ recommended / v7.2.0+, bundles the `droidspaces` + `busybox` runtime) and **Anland 5.19 compat** (**must** use `anland-consumer-compat-5.19.apk` from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases), `com.anland.consumer`; other versions prevent Droidspaces from directly launching the Anland desktop) installed, both granted root;
 4. The 5 host-side daemons deployed (Anland socket watch, MaliBridge,
    brightnessd, touchpad-grabd, gpufreq-boostd) — see the one-click module in §2A;
 5. ≥ 20 GB free on `/data` (rootfs expands to ~8 GiB; image is created 64 GiB sparse);
@@ -185,8 +185,8 @@ and one archive imported from the Droidspaces App.
 
 | 步骤 | 做什么 | 产物 / 位置 |
 |---|---|---|
-| 1 | 刷入 `noksu-ds` GKI 6.18.21 内核（Release `v1.0.0`），刷入 KernelSU LKM 版 `init_boot` | 重启后 `droidspaces check` 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL |
-| 2 | 安装 `Droidspaces-universal-v7.2.0-*.apk` 与 `Anland-v5.24.apk`，在 KernelSU 里给两者授根 | `com.droidspaces.app`、`com.anland.consumer` |
+| 1 | 刷入 `noksu-ds` GKI 6.18.21 内核（Release `v1.1.0` / `v1.0.0`，或按 [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) 走免刷 `boot` LKM 路线），刷入 KernelSU LKM 版 `init_boot` | 重启后 `droidspaces check` 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL |
+| 2 | 安装 Droidspaces App（建议 `v7.3.0+`）与 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 **`anland-consumer-compat-5.19.apk`**（切勿用其他版本，否则 Droidspaces 无法直接启动 Anland 桌面），在 KernelSU 里给两者授根 | `com.droidspaces.app`、`com.anland.consumer` |
 | 3 | 在 KernelSU 里安装 **`u2604-host-oneclick-1.1.0.zip`** 模块（§2A.1），重启一次 | `/data/adb/modules/u2604_mali_host/` + `/data/adb/u2604-mali-host/` |
 | 4 | 把 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` 推到平板（`adb push … /sdcard/Download/`），在 Droidspaces App 里点 **Import rootfs**，选这个 `.tar.xz` | App 自动建 64 GB 稀疏 ext4、解包、跑 `post_extract_fixes.sh` |
 | 5 | 在 App 里按 §2A.2 填容器配置（或直接导入 `container.config.template` 的值） | `Containers/ubuntu2604/container.config` |
@@ -196,8 +196,8 @@ and one archive imported from the Droidspaces App.
 
 | Step | What | Result / location |
 |---|---|---|
-| 1 | Flash the `noksu-ds` GKI 6.18.21 kernel (Release `v1.0.0`) and the KernelSU LKM `init_boot` | After reboot `droidspaces check` reports 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL |
-| 2 | Install `Droidspaces-universal-v7.2.0-*.apk` and `Anland-v5.24.apk`; grant root to both in KernelSU | `com.droidspaces.app`, `com.anland.consumer` |
+| 1 | Flash the `noksu-ds` GKI 6.18.21 kernel (Release `v1.1.0` / `v1.0.0`, or follow [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md#english) for the no-flash-`boot` LKM route) and the KernelSU LKM `init_boot` | After reboot `droidspaces check` reports 10/10 MUST + 9/10 RECOMMENDED + 9/9 OPTIONAL |
+| 2 | Install Droidspaces App (`v7.3.0+` recommended) and **`anland-consumer-compat-5.19.apk`** from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) (other versions prevent Droidspaces from directly launching the Anland desktop); grant root to both in KernelSU | `com.droidspaces.app`, `com.anland.consumer` |
 | 3 | Install the **`u2604-host-oneclick-1.1.0.zip`** KernelSU module (§2A.1) and reboot once | `/data/adb/modules/u2604_mali_host/` + `/data/adb/u2604-mali-host/` |
 | 4 | `adb push ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz /sdcard/Download/`, then **Import rootfs** in the Droidspaces App and pick the `.tar.xz` | The App creates the 64 GB sparse ext4, extracts and runs `post_extract_fixes.sh` |
 | 5 | Fill in the container config in the App as in §2A.2 (or paste the values from `container.config.template`) | `Containers/ubuntu2604/container.config` |

@@ -11,6 +11,9 @@
 > [!CAUTION]
 > **切勿混刷内核！** 走本指南的免刷 `boot` 路线时，**完全跳过主 README 的“第 2 步 · 刷入安全内核”**，严禁刷入 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`（未解锁 BL 设备刷写 `boot` 会触发 AVB 校验失败直接变砖）。
 
+> [!IMPORTANT]
+> **Anland 版本硬性要求**：请务必安装 **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本，否则会导致 **Droidspaces 无法直接启动 Anland 桌面**。
+
 ---
 
 ## 1. 路线对比：直刷内核 vs 免刷 `boot`（双档）
@@ -67,7 +70,7 @@
 
 直接按主 README 的 **第 3、4、5 步** 操作（**跳过第 2 步刷 `boot.img`**）：
 
-1. 安装 **Droidspaces App**（建议 `v7.3.0+`）与 **Anland App**；
+1. 安装 **Droidspaces App**（建议 `v7.3.0+`）与 **Anland App `5.19` 兼容版**（**务必**使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 `anland-consumer-compat-5.19.apk`，否则 Droidspaces 无法直接启动 Anland 桌面）；
 2. 在 KernelSU 安装本仓库 `v1.1.0` 的 `u2604-host-oneclick-1.1.0.zip` 并重启；
 3. 导入本仓库 `v1.1.0` 的 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz`（或 `.tar.zst`）。
 
@@ -140,6 +143,9 @@ Through the sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://gith
 > [!CAUTION]
 > **Never mix routes!** When following this no-flash-`boot` LKM guide, **skip Step 2 (kernel flashing) in the main README completely** and do **NOT** flash `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` (flashing `boot` on a locked-BL device triggers an AVB failure and hard-bricks the device).
 
+> [!IMPORTANT]
+> **Mandatory Anland Version Requirement**: You **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — using other versions prevents **Droidspaces from directly launching the Anland desktop**.
+
 ---
 
 ## 1. Route Comparison: Direct Kernel Flash vs. No-Flash-`boot` (Dual Tiers)
@@ -196,7 +202,7 @@ Install via **KernelSU Manager → Modules → Install from storage** (preflight
 
 Follow Steps 3, 4, and 5 of the main README (**skipping Step 2 / `boot.img`**):
 
-1. Install **Droidspaces App** (`v7.3.0+` recommended) and **Anland App**;
+1. Install **Droidspaces App** (`v7.3.0+` recommended) and **Anland App `5.19` compat** (**must** use `anland-consumer-compat-5.19.apk` from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases), otherwise Droidspaces cannot directly launch the Anland desktop);
 2. Install `u2604-host-oneclick-1.1.0.zip` in KernelSU and reboot;
 3. Import `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` (or `.tar.zst`).
 

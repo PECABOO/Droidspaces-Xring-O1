@@ -7,8 +7,8 @@
 > **在小米平板 7 Ultra（`jinghu`，XRING O1 SoC）上跑通 GPU 加速 Linux 桌面容器、
 > 且不破坏厂商 kABI 的完整可复现方案。**
 >
-> 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.2.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
-> 经 Zink · GNOME 50 + `mutter-anland` 主线桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
+> 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
+> 经 Zink / PanVK · GNOME 50 + `mutter-anland` 主线桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
 
 ---
 
@@ -51,6 +51,11 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 
 零基础 6 步，全部资产**直接从 [`v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)
 一个 release 下载**，无需再翻 `v1.0.0`。
+
+> [!IMPORTANT]
+> **⚠️ Anland 版本硬性要求（必看）**
+>
+> 请务必安装 **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本（如原版 5.24 / 5.23 / 6.x），**否则会导致 Droidspaces 无法直接启动 Anland 桌面**（原版在 XRING O1 `xring_gralloc` 上还会触发 `stride=0` 无法分配画面缓冲）。
 
 > [!NOTE]
 > **免刷 `boot` 路线（支持未解锁 BL 的临时 Root 设备，已真机闭环验证 ✅）**
@@ -117,8 +122,8 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 
 ### 第 3 步 · 安装客户端 App
 
-- 安装 **Droidspaces App**（**v7.2.0+**）。
-- 安装 **Anland App**（桌面呈现端）。
+- 安装 **Droidspaces App**（建议 **v7.3.0+**，最低 v7.2.0+）。
+- 安装 **Anland App `5.19` 兼容版**（**务必**使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 **`anland-consumer-compat-5.19.apk`**，否则会导致 Droidspaces 无法直接启动 Anland 桌面）。
 
 ### 第 4 步 · 刷入宿主一键模块
 
@@ -186,7 +191,7 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 | 组件 | 结果 | 证据 |
 |---|---|---|
 | **GKI 6.18.21 `noksu-ds` 内核** | ✅ **通过** | **2,786/2,786** 原厂 `vmlinux` CRC **完全一致**（**0 漂移**，`MISMATCHED = 0`）· **0** 个 C 符号 CRC 变化 · `task_struct`=**4736**、`module`=**1664**、`VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** 个原厂模块正常加载 · 现有 KernelSU LKM 开箱即用 |
-| **Droidspaces v7.2.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行 |
+| **Droidspaces v7.2.0 / v7.3.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行 |
 | **Ubuntu 26.04 ARM64 容器** | ✅ **通过** | 32 GB **稀疏** ext4 镜像，`systemd` 作为 PID 1，`system-is-running=degraded`→`running` |
 | **O3 Mali GPU 栈** | ✅ **通过** | `xring-o3-mali-stack-2026.11.12-v1` + 重编的 Ubuntu 26.04 `libgbm.so.1` shim + 根 cgroup 自动重启的 `vkbridge-server` KSU 模块 → **Vulkan 1.3.278**（`Mali-G925-Immortalis`，r49p1）+ **Zink OpenGL 4.6 Core / GLES 3.2** |
 | **原生 ARM64 桌面** | ✅ **通过** | 主线 **GNOME 50 + `mutter-anland` 50.1**（Ubuntu `mutter 50.1` 源码 + Anland 补丁 + 本仓库 4 个 u2604 干净源码补丁，`prepare-source.sh` + `mutter-anland-rebuild.sh` 原子部署）；早期 `niri-anland` **26.4.0** `.deb` 对比路线（`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**，`desktop-session.service` **active**）见 [§ `v1.0.0` legacy 资产](#v100--预构建-gki-61821-kabi-安全内核原始-release-niri-anland-路线-deb) |
@@ -209,8 +214,8 @@ flowchart TD
         direction TB
         BOOT["boot_b<br/>GKI 6.18.21 noksu-ds<br/>VA_BITS=39 · 4K 页<br/>2786/2786 CRC 完全一致"]
         INITBOOT["init_boot<br/>KernelSU LKM（未改动）"]
-        DSAPP["Droidspaces v7.2.0 APK"]
-        ANLAPP["Anland v5.24 consumer APK"]
+        DSAPP["Droidspaces v7.3.0 APK"]
+        ANLAPP["Anland 5.19 compat APK"]
         KSU["KSU 模块<br/>u2604_mali_host"]
         SUP["supervisor.sh<br/>根 cgroup · 自动重启"]
         VKB["vkbridge-server<br/>MaliBridge 宿主"]
@@ -298,7 +303,7 @@ flowchart TD
 │       └── README.md                      # 补丁来源与许可
 ├── host/
 │   ├── README.md
-│   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + 守护进程校验
+│   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + 守护进程校验
 │   ├── create-ubuntu2604.sh               # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd 源码 + 容器内 CLI（supervisor 统一归口 persist/）
 │   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.1.0（仅源码，无 ELF）
@@ -544,15 +549,16 @@ fastboot reboot
 ### 2. 安装 Droidspaces + Anland → [`host/README.md`](host/README.md)
 
 ```bash
-# 从 Droidspaces APK 里取出二进制与 boot 模块
+# 从 Droidspaces APK 里取出二进制与 boot 模块；Anland 请务必使用 5.19 兼容版
+# （https://github.com/collegeming/xring-o3-droidspaces-package/releases -> anland-consumer-compat-5.19.apk）
 STAGE=/data/local/tmp/ds-install
 adb shell su -c "mkdir -p $STAGE"
-adb push droidspaces-aarch64 busybox-aarch64 boot-module Anland-v5.24.apk "$STAGE/"
+adb push droidspaces-aarch64 busybox-aarch64 boot-module anland-consumer-compat-5.19.apk "$STAGE/"
 
 adb push host/install-droidspaces.sh /data/local/tmp/
 adb shell su -c 'sh /data/local/tmp/install-droidspaces.sh \
     --stage /data/local/tmp/ds-install \
-    --anland-apk /data/local/tmp/ds-install/Anland-v5.24.apk'
+    --anland-apk /data/local/tmp/ds-install/anland-consumer-compat-5.19.apk'
 
 # 重启，让 boot 模块在正确的 SELinux 上下文里启动 droidspacesd
 adb reboot
@@ -828,9 +834,9 @@ E Anland : buffer format/stride mismatch: requested=1 actual=1 stride=0
 E Anland : only collected 0/4
 ```
 
-**解法：** 使用 **`anland-consumer-compat-5.19.apk`**（来自 `collegeming/xring-o3-droidspaces-package`
-的 release `anland-consumer-compat-5.19`，它会把 `stride=0` 回退成 `width` 并保留
-`SecondaryActivity`），并在（legacy `niri-anland` 路线的会话包装）
+**解法：** 使用 **`anland-consumer-compat-5.19.apk`**（来自 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)
+的 `anland-consumer-compat-5.19`，它会把 `stride=0` 回退成 `width` 并保留
+`SecondaryActivity`——不使用该 5.19 版本会导致 **Droidspaces 无法直接启动 Anland 桌面**），并在（legacy `niri-anland` 路线的会话包装）
 [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session)
 里设置 `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`。
 注意 `niri-anland`（及主线桌面）把虚拟输出命名为 **`anland-0`**（不是 `Anland-1`）。
@@ -920,7 +926,7 @@ E Anland : only collected 0/4
 | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | GKI 6.18 CRC 忠实内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
 | [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Linux GKI 内核最终上游 |
 | [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM 形态 root 方案 |
-| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，参考 MaliBridge 宿主栈布局与资产校验方式 |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | 未声明 | 同族 XRING O3 机型复现包，提供必需的 **`anland-consumer-compat-5.19.apk`**，并参考 MaliBridge 宿主栈布局与资产校验方式 |
 | [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland 显示协议（Wayland on Android）与 `mutter-anland` 补丁基础 |
 | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) | GPL-2.0-or-later | 现役 GNOME 50 主力桌面 `mutter-anland 50.1` 的直接上游（承载按需渲染 v2、水平滚动反向、触控板桥接补丁） |
 | [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | 上游 Mesa，PanVK 与 Native Panfrost 的最终上游 |
@@ -974,8 +980,13 @@ E Anland : only collected 0/4
 > **A complete, reproducible recipe for running a GPU-accelerated Linux desktop container on a
 > Xiaomi Pad 7 Ultra (`jinghu`, XRING O1 SoC) without breaking vendor kABI.**
 >
-> Zero-CRC-drift GKI 6.18.21 kernel · Droidspaces v7.2.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
-> via Zink · native `niri-anland` desktop · Wine + DXVK 2.7.1 across arm64 / x86 / x86_64.
+> Zero-CRC-drift GKI 6.18.21 kernel · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
+> via Zink / PanVK · GNOME 50 + `mutter-anland` primary desktop · Wine + DXVK 2.7.1 across arm64 / x86 / x86_64.
+
+> [!IMPORTANT]
+> **⚠️ Mandatory Anland Version Requirement**
+>
+> You **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — do **not** use other versions (such as stock 5.24 / 5.23 / 6.x), otherwise **Droidspaces cannot directly launch the Anland desktop** (and stock builds also trigger `stride=0` on XRING O1 `xring_gralloc`).
 
 ---
 
@@ -1023,7 +1034,7 @@ This project only replaces the kernel inside the `boot` partition.
 | Component | Result | Evidence |
 |---|---|---|
 | **GKI 6.18.21 `noksu-ds` kernel** | ✅ **PASS** | **2,786/2,786** stock `vmlinux` CRCs **exact match** (**0 drift**, `MISMATCHED = 0`) · **0** C-symbol CRC changes · `task_struct`=**4736**, `module`=**1664**, `VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** stock modules load cleanly · existing KernelSU LKM works out of the box |
-| **Droidspaces v7.2.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** |
+| **Droidspaces v7.2.0 / v7.3.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** |
 | **Ubuntu 26.04 ARM64 container** | ✅ **PASS** | 32 GB **sparse** ext4 image, `systemd` as PID 1, `system-is-running=degraded`→`running` |
 | **O3 Mali GPU stack** | ✅ **PASS** | `xring-o3-mali-stack-2026.11.12-v1` + rebuilt Ubuntu 26.04 `libgbm.so.1` shim + root-cgroup auto-restarting `vkbridge-server` KSU module → **Vulkan 1.3.278** (`Mali-G925-Immortalis`, r49p1) + **Zink OpenGL 4.6 Core / GLES 3.2** |
 | **Native ARM64 desktop** | ✅ **PASS** | Primary **GNOME 50 + `mutter-anland` 50.1** (Ubuntu `mutter 50.1` source + Anland patches + this repo's 4 clean u2604 source patches, atomically deployed via `prepare-source.sh` + `mutter-anland-rebuild.sh`); early `niri-anland` **26.4.0** `.deb` comparison route (`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**, `desktop-session.service` **active**) — see the [§ `v1.0.0` legacy assets](#v100--prebuilt-gki-61821-kabi-safe-kernel-original-release--niri-anland-route-debs) |
@@ -1045,8 +1056,8 @@ flowchart TD
         direction TB
         BOOT["boot_b<br/>GKI 6.18.21 noksu-ds<br/>VA_BITS=39 · 4K pages<br/>2786/2786 CRC exact"]
         INITBOOT["init_boot<br/>KernelSU LKM (untouched)"]
-        DSAPP["Droidspaces v7.2.0 APK"]
-        ANLAPP["Anland v5.24 consumer APK"]
+        DSAPP["Droidspaces v7.3.0 APK"]
+        ANLAPP["Anland 5.19 compat APK"]
         KSU["KSU module<br/>u2604_mali_host"]
         SUP["supervisor.sh<br/>root cgroup · auto-restart"]
         VKB["vkbridge-server<br/>MaliBridge host"]
@@ -1138,7 +1149,7 @@ flowchart TD
 │       └── README.md                      # patch provenance and licences
 ├── host/
 │   ├── README.md
-│   ├── install-droidspaces.sh             # Droidspaces v7.2.0 + Anland v5.24 + daemon verify
+│   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + daemon verify
 │   ├── create-ubuntu2604.sh               # 32 GB sparse ext4 Ubuntu 26.04 ARM64
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd source + in-container CLI (supervisor consolidated into persist/)
 │   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.1.0 (source only, no ELF)
@@ -1414,15 +1425,16 @@ The kernel patch and its three make-or-break switches
 ### 2. Install Droidspaces + Anland → [`host/README.md`](host/README.md)
 
 ```bash
-# extract binaries + boot module from the Droidspaces APK
+# extract binaries + boot module from the Droidspaces APK; MUST use Anland 5.19 compat build
+# (https://github.com/collegeming/xring-o3-droidspaces-package/releases -> anland-consumer-compat-5.19.apk)
 STAGE=/data/local/tmp/ds-install
 adb shell su -c "mkdir -p $STAGE"
-adb push droidspaces-aarch64 busybox-aarch64 boot-module Anland-v5.24.apk "$STAGE/"
+adb push droidspaces-aarch64 busybox-aarch64 boot-module anland-consumer-compat-5.19.apk "$STAGE/"
 
 adb push host/install-droidspaces.sh /data/local/tmp/
 adb shell su -c 'sh /data/local/tmp/install-droidspaces.sh \
     --stage /data/local/tmp/ds-install \
-    --anland-apk /data/local/tmp/ds-install/Anland-v5.24.apk'
+    --anland-apk /data/local/tmp/ds-install/anland-consumer-compat-5.19.apk'
 
 # reboot so the boot module starts droidspacesd in the right SELinux context
 adb reboot
@@ -1707,9 +1719,9 @@ E Anland : buffer format/stride mismatch: requested=1 actual=1 stride=0
 E Anland : only collected 0/4
 ```
 
-**Fix:** use **`anland-consumer-compat-5.19.apk`** (from `collegeming/xring-o3-droidspaces-package`
-release `anland-consumer-compat-5.19`, which falls back `stride=0 → width` and preserves
-`SecondaryActivity`), and set `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`
+**Fix:** use **`anland-consumer-compat-5.19.apk`** (from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases),
+tag `anland-consumer-compat-5.19`, which falls back `stride=0 → width` and preserves
+`SecondaryActivity` — using other versions prevents **Droidspaces from directly launching the Anland desktop**), and set `ANLAND_PRESENT_BACKEND=legacy` + `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`
 in the (legacy `niri-anland` route's) session wrapper
 [`container/niri-anland/ubuntu2604-desktop-session`](container/niri-anland/ubuntu2604-desktop-session).
 Note that `niri-anland` (and the primary desktop) name the virtual output **`anland-0`** (not `Anland-1`).
@@ -1801,7 +1813,7 @@ This project builds on the public work below. To keep attribution accurate, the 
 | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | Undeclared | GKI 6.18 CRC-faithful kernel CI reference (see [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md)) |
 | [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Upstream Linux GKI kernel |
 | [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM root solution |
-| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | Undeclared | Sibling XRING O3 package referenced for MaliBridge host stack layout and asset verification |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | Undeclared | Sibling XRING O3 package providing the required **`anland-consumer-compat-5.19.apk`**, and referenced for MaliBridge host stack layout and asset verification |
 | [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-3.0 | Anland display protocol (Wayland on Android) and `mutter-anland` patch base |
 | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) | GPL-2.0-or-later | Direct upstream of our primary GNOME 50 `mutter-anland 50.1` desktop (on-demand present v2, hscroll inversion, touchpad bridge) |
 | [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT | Upstream Mesa (foundation for PanVK and Native Panfrost) |
