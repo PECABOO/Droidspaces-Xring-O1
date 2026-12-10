@@ -14,6 +14,9 @@
 > [!IMPORTANT]
 > **Anland 版本硬性要求**：请务必安装 **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本，否则会导致 **Droidspaces 无法直接启动 Anland 桌面**。
 
+> [!IMPORTANT]
+> **临时 Root / 提权方案兼容提示**：若在锁 BL 临时 Root 环境下（尤其在 `jinghu` 机型）遇到容器启动日志 `exit code: 0` 但按钮立刻弹回「启动」、重启后无法启动、或开 `noseccomp` 后黑屏/应用异常，通常是所用提权方案本身不兼容。经实测，**换用该酷安帖子中的提权方案可行**：[酷安临时 Root 提权方案参考帖](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)（第三方外链，风险自负，动手前请阅读主 README 免责声明）。
+
 ---
 
 ## 1. 路线对比：直刷内核 vs 免刷 `boot`（双档）
@@ -145,6 +148,9 @@ Through the sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://gith
 
 > [!IMPORTANT]
 > **Mandatory Anland Version Requirement**: You **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — using other versions prevents **Droidspaces from directly launching the Anland desktop**.
+
+> [!IMPORTANT]
+> **Temporary-Root / Privilege-Escalation Compatibility**: If a locked-BL temporary-root setup (especially on `jinghu`) hits `exit code: 0` with the Start button bouncing back, fails after a reboot, or gives a black screen / broken apps under `noseccomp`, the issue is typically the temporary-root method itself. Switching to the method in this community post has been verified to work: [Coolapk Temporary-Root Reference](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670) (third-party external link; use strictly at your own risk and read the main README Disclaimer first).
 
 ---
 

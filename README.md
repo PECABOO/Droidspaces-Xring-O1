@@ -10,6 +10,21 @@
 > 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
 > 经 Zink / PanVK · GNOME 50 + `mutter-anland` 主线桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
 
+> [!IMPORTANT]
+> **⚠️ 临时 Root / 提权方案兼容提示（必看）**
+>
+> 若你在**锁 BL / 临时 Root** 环境下（尤其在小米平板 7 Ultra `jinghu` 机型上）遇到以下问题：点击启动容器后前端日志返回 `exit code: 0` 但按钮立刻弹回「启动」、重装正常但重启后无法启动、或必须开启 `noseccomp` 才能启动但随后出现桌面黑屏/打开应用异常——该问题通常源于**所用的临时 Root 提权方案本身**（例如提权上下文、seccomp 限制或重启后模块策略重放异常），而非本仓库镜像或 LKM 模块本体故障。
+>
+> 经实测，**换用以下酷安帖子中的提权方案即可正常运行**：
+> 👉 **[酷安临时 Root 提权方案参考帖](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)**
+>
+> *注：该链接指向第三方社区帖子，与本项目无任何隶属或背书关系；任何提权/越狱方案均伴随系统与安全风险，请自行甄别并务必先阅读下方免责声明。*
+
+> [!CAUTION]
+> **⚠️ 重要免责与高风险警示（动手前必读）**
+>
+> 本项目为**非官方社区研究与实验项目**，与小米（Xiaomi）、玄戒（XRING）、Google 及任何上游项目官方无关。仓库涉及**刷写 `boot` 分区内核、动态内核模块（LKM）注入、临时 Root / KernelSU 提权、修改 SELinux 策略及替换容器图形栈**等极高风险操作，可能导致**设备永久变砖（硬砖/黑砖）、无限重启、数据永久丢失、官方保修与 OTA 失效、支付/银行/DRM/反作弊应用异常及设备安全沙箱弱化**。**严禁在主力机或未备份的重要设备上操作！一切风险与损失均由使用者自行承担**，下载、刷入或参考本仓库及外部链接的任意内容，即视为无条件接受 **[完整免责声明](#disclaimer-zh)** 与 [`DISCLAIMER.md`](DISCLAIMER.md) 的全部条款。
+
 ---
 
 ## 摘要
@@ -889,22 +904,21 @@ E Anland : only collected 0/4
 
 ---
 
+<a id="disclaimer-zh"></a>
 ## ⚠️ 免责声明 / Disclaimer
 
-> **本项目为非官方研究项目，与小米（Xiaomi）、玄戒（XRING）、Google 及任何上游项目官方无关。**
->
-> 仓库内容涉及**自编内核、刷写 boot 分区、KernelSU 模块、SELinux permissive 域**等高危操作，
-> 可能导致**设备变砖、数据丢失、失去保修、无法接收 OTA**。所有操作**风险自负**，
-> 作者不对任何直接或间接损失承担责任。**请务必先完整备份、确认能救砖再动手。**
->
-> 本项目**不包含**任何厂商专有二进制（Mali 驱动、固件等），也**不用于**规避 DRM、反作弊或任何付费机制；
-> Wine / DXVK / Box64 / FEX 仅用于运行你自己拥有合法授权的软件。
->
-> 部分流程需要从第三方仓库下载 APK 或内核，其许可与安全性由各自发布者负责，请自行甄别。
->
-> 若权利人认为本仓库内容侵犯其权益，请通过仓库 Issues 联系，我们会及时删除。
->
-> 完整条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。
+> **请务必在下载、编译、刷写、安装、运行或参考本仓库任何内容（含 Release 资产及外部链接）之前完整阅读本免责声明。一旦您获取、使用、传播或依赖本仓库任意内容，即视为您已充分知悉全部风险并无条件接受以下全部条款；若不同意任何一条，请立即停止使用并删除所有相关文件。**
+
+1. **非官方性质与无关联声明**：本项目纯粹为非官方个人及社区技术研究项目，**与小米（Xiaomi）、玄戒（XRING）、ARM、Google、Android、Linux 内核社区、Canonical / Ubuntu、Valve / Steam、KernelSU、Droidspaces、Anland、酷安及任何软硬件厂商、平台或第三方作者均无任何官方隶属、合作、授权、赞助或背书关系**；所有商标与名称归各自权利人所有。
+2. **极高风险与不可逆损害警示**：本仓库涉及**自编内核、刷写 `boot` / `init_boot` 分区、加载第三方内核模块（LKM）、解锁 Bootloader、临时 Root / 越狱提权、调整 SELinux 策略与宽容域、以及部署容器与底层 GPU 栈**等高危操作，可能导致**设备永久变砖（硬砖/黑砖/触发 AVB 校验失败）、无限重启（Bootloop）、Kernel Panic / Oops / 冷复位、加密分区（FBE）密钥失效、个人数据永久丢失且无法恢复、以及异常发热或硬件损耗/损坏**。
+3. **保修、OTA 与风控生态失效风险**：相关操作可能导致**官方保修与售后作废、系统 OTA 更新失败或在更新后变砖、TEE / Play Integrity / SafetyNet / Widevine L1 降级或失效、以及银行/支付/政务/企业 MDM/反作弊游戏等风控类应用拒绝运行或账号封禁**。
+4. **第三方链接、提权方案与外部组件免责**：文档中提及或链接的第三方社区帖子（包括但不限于酷安临时 Root 提权方案链接）、第三方 APK（如 `anland-consumer-compat-5.19.apk`）、第三方内核/二进制/工具链/兼容层均由各自第三方独立发布。**本项目未对其进行安全审计或背书**，不对其内容变更、失效、恶意篡改或由此导致的设备损坏、隐私泄露、资金损失或账号风险承担任何责任。
+5. **安全边界弱化与生产设备禁令**：Root / 临时 Root、SELinux 调整、`noseccomp` 等容器特权选项会**显著削弱 Android 原生安全沙箱**。**严禁在主力机、唯一通讯设备、存有未备份重要数据或金融/工作机密的生产设备上使用本项目**；动手前必须自行完成全盘数据与原厂 `boot` / `init_boot` 分区离线备份，并确认自身具备独立救砖能力。
+6. **合法合规与禁止规避用途**：本项目**不包含**任何厂商专有闭源二进制，且**严禁用于任何违法违规用途、未授权渗透/提权、规避 DRM、反作弊系统、许可校验或付费机制**；Wine / DXVK / Box64 / Hangover 等兼容层仅限用于运行使用者拥有合法授权的软件。
+7. **按“现状”提供、全面无担保与责任完全豁免**：在适用法律允许的最大范围内，本仓库全部源码、脚本、补丁、镜像、文档及讨论回复均按**“现状”（AS IS）**与**“现有可用状态”（AS AVAILABLE）**提供，**不附带任何明示、默示或法定担保**（包括适销性、特定用途适用性、准确性、稳定性、持续维护性及不侵权担保）；无论基于合同、侵权（含过失）、严格责任或其他法律理论，**作者及所有贡献者均不对任何直接、间接、附带、特殊、惩罚性或后果性损失承担任何法律或经济赔偿责任**（含维修更换费、数据丢失、停机、利润损失、账号封禁或第三方索赔）。**所有操作风险与后果由使用者完全自担。**
+8. **知识产权与侵权下架通道**：若权利人认为本仓库内容或引用链接侵犯其合法权益，请通过本仓库 Issues 联系说明，核实后将第一时间配合移除。
+
+完整逐条条款另见 [`DISCLAIMER.md`](DISCLAIMER.md)。
 
 ## 许可证
 
@@ -982,6 +996,21 @@ E Anland : only collected 0/4
 >
 > Zero-CRC-drift GKI 6.18.21 kernel · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
 > via Zink / PanVK · GNOME 50 + `mutter-anland` primary desktop · Wine + DXVK 2.7.1 across arm64 / x86 / x86_64.
+
+> [!IMPORTANT]
+> **⚠️ Temporary-Root / Privilege-Escalation Compatibility Notice (Read First)**
+>
+> If you are using a **locked-Bootloader / temporary-root** setup (especially on Xiaomi Pad 7 Ultra `jinghu`) and encounter symptoms where starting a container prints `exit code: 0` yet the UI button immediately bounces back to "Start", breaks after a reboot despite working right after reinstall, or requires `noseccomp` only to result in a black desktop screen or broken applications — the root cause is typically the **temporary-root privilege-escalation method itself** (e.g., inherited process/seccomp context or incomplete post-reboot module/sepolicy replay) rather than this repository's image or LKM modules.
+>
+> Switching to the temporary-root method described in the following community post has been verified to resolve the issue:
+> 👉 **[Coolapk Temporary-Root Method Reference](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)**
+>
+> *Note: This link points to a third-party community post unaffiliated with this project. All privilege-escalation/rooting tools carry system and security risks — evaluate independently and read the full Disclaimer carefully before proceeding.*
+
+> [!CAUTION]
+> **⚠️ Critical Risk Warning & Disclaimer (Read Before Proceeding)**
+>
+> This is an **unofficial community research project** unaffiliated with Xiaomi, XRING, Google, or any upstream project. It involves **flashing custom `boot` kernels, dynamic LKM injection, temporary-root / KernelSU privileges, SELinux policy changes, and low-level GPU/container modifications**, which can cause **permanent hardware bricking, bootloops, irreversible data loss, voided warranty, broken OTA updates, broken banking/payment/DRM/anti-cheat apps, and weakened device security**. **NEVER use this on a primary device or any device with unbacked-up data. You assume 100% of all risks.** Using any material or external link in this repository constitutes unconditional acceptance of the **[Full Disclaimer](#disclaimer-en)** and [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!IMPORTANT]
 > **⚠️ Mandatory Anland Version Requirement**
@@ -1776,22 +1805,21 @@ When reporting, please include `uname -r`, `droidspaces version`, and the output
 
 ---
 
-## ⚠️ 免责声明 / Disclaimer
+<a id="disclaimer-en"></a>
+## ⚠️ Disclaimer
 
-> **本项目为非官方研究项目，与小米（Xiaomi）、玄戒（XRING）、Google 及任何上游项目官方无关。**
->
-> 仓库内容涉及**自编内核、刷写 boot 分区、KernelSU 模块、SELinux permissive 域**等高危操作，
-> 可能导致**设备变砖、数据丢失、失去保修、无法接收 OTA**。所有操作**风险自负**，
-> 作者不对任何直接或间接损失承担责任。**请务必先完整备份、确认能救砖再动手。**
->
-> 本项目**不包含**任何厂商专有二进制（Mali 驱动、固件等），也**不用于**规避 DRM、反作弊或任何付费机制；
-> Wine / DXVK / Box64 / FEX 仅用于运行你自己拥有合法授权的软件。
->
-> 部分流程需要从第三方仓库下载 APK 或内核，其许可与安全性由各自发布者负责，请自行甄别。
->
-> 若权利人认为本仓库内容侵犯其权益，请通过仓库 Issues 联系，我们会及时删除。
->
-> 完整条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。
+> **Please read this entire Disclaimer carefully before downloading, compiling, flashing, installing, running, or referencing any content (including Release assets and external links) in this repository. Accessing, using, redistributing, or relying on any material herein constitutes your full understanding of all risks and unconditional acceptance of every term below; if you disagree with any part, stop immediately and delete all related files.**
+
+1. **Unofficial Status & Non-Affiliation**: This is strictly an unofficial, community research and experimental project with **no official affiliation, partnership, authorization, sponsorship, or endorsement from Xiaomi, XRING, ARM, Google, Android, the Linux Kernel community, Canonical / Ubuntu, Valve / Steam, KernelSU, Droidspaces, Anland, Coolapk, or any hardware/software vendor or third-party author**. All trademarks and product names belong to their respective owners.
+2. **Extreme Risks & Irreversible Damage**: This repository involves **custom kernels, flashing `boot` / `init_boot` partitions, loading third-party kernel modules (LKMs), Bootloader unlocking, temporary-root / privilege-escalation workflows, SELinux policy/permissive adjustments, and low-level container/GPU stacks**, which may cause **permanent hardware bricking (including AVB failures), bootloops, kernel panics / Oopses / cold resets, invalidated Android FBE encryption keys, permanent unrecoverable data loss, abnormal heat, and hardware degradation or damage**.
+3. **Warranty, OTA & App Ecosystem Impact**: These operations may **void manufacturer warranty and after-sales service, break OTA updates (or brick upon OTA), degrade or break TEE / Play Integrity / SafetyNet / Widevine L1, and cause banking, payment, government, enterprise MDM, or anti-cheat gaming apps to refuse to run or ban accounts**.
+4. **Third-Party Links, Privilege-Escalation Methods & Components**: External community posts (including the Coolapk temporary-root reference post), third-party APKs (such as `anland-consumer-compat-5.19.apk`), third-party kernels, binaries, toolchains, and compatibility layers are independently published by third parties. **This project neither audits nor endorses them** and disclaims all responsibility for content changes, link breakage, tampering, device damage, privacy leaks, financial loss, or account penalties arising from their use.
+5. **Weakened Security Boundaries & Production Device Prohibition**: Root / temporary-root access, SELinux modifications, and container privilege flags (such as `noseccomp`) **materially weaken Android's native security sandbox**. **Do NOT use this project on a primary/daily-driver device, sole communication device, or any device containing unbacked-up personal, financial, or confidential work data.** Always make complete offline backups of personal data and stock `boot` / `init_boot` partitions and ensure you can independently unbrick your device.
+6. **Lawful Use & No Circumvention**: This project ships **no** proprietary vendor binaries and **must NOT** be used for unlawful purposes, unauthorized access/escalation, or circumventing DRM, anti-cheat systems, licensing checks, or payment mechanisms. Compatibility layers (Wine / DXVK / Box64 / Hangover) are strictly for running software you legally own or are authorized to use.
+7. **"AS IS", Complete Warranty Disclaimer & Limitation of Liability**: TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, ALL CODE, SCRIPTS, PATCHES, IMAGES, DOCUMENTATION, AND DISCUSSION REPLIES ARE PROVIDED **"AS IS"** AND **"AS AVAILABLE"** WITHOUT ANY EXPRESS, IMPLIED, OR STATUTORY WARRANTIES (INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, STABILITY, ONGOING MAINTENANCE, OR NON-INFRINGEMENT). UNDER NO LEGAL THEORY (CONTRACT, TORT INCLUDING NEGLIGENCE, STRICT LIABILITY, OR OTHERWISE) SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, PUNITIVE, OR CONSEQUENTIAL DAMAGES (INCLUDING REPAIR/REPLACEMENT COSTS, DATA LOSS, DOWNTIME, LOST PROFITS, ACCOUNT BANS, OR THIRD-PARTY CLAIMS). **YOU ASSUME 100% OF ALL RISKS AND LEGAL/FINANCIAL RESPONSIBILITY.**
+8. **Intellectual Property & Takedown**: If any rights holder believes that content or external links in this repository infringe their legitimate rights, please contact us via GitHub Issues with clear details, and we will promptly remove or adjust the relevant content upon verification.
+
+Full bilingual terms are also maintained in [`DISCLAIMER.md`](DISCLAIMER.md).
 
 ## 许可证
 
