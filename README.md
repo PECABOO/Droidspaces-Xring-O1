@@ -320,6 +320,7 @@ flowchart TD
 │   ├── README.md
 │   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + 守护进程校验
 │   ├── create-ubuntu2604.sh               # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64
+│   ├── u2604-rootfs-snapshot.sh           # rootfs.img 版本化快照 / 校验 / 回滚（fast / zstd）
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd 源码 + 容器内 CLI（supervisor 统一归口 persist/）
 │   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.1.0（仅源码，无 ELF）
 │       ├── README.md                      # 守护进程、refresh-display.sh 逻辑、从源码构建
@@ -329,6 +330,8 @@ flowchart TD
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
 │       └── persist/                       # 7 个守护/管理脚本 + 2 个守护进程 C 源码 + u2604_tp_proto.h
+├── scripts/
+│   └── verify-repo.sh                     # PC 侧离线门禁：shellcheck / 链接 / 空白 / 隐私 / patch 结构
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 栈 + libgbm shim + ICD + card0 + 校验
@@ -1180,6 +1183,7 @@ flowchart TD
 │   ├── README.md
 │   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + daemon verify
 │   ├── create-ubuntu2604.sh               # 32 GB sparse ext4 Ubuntu 26.04 ARM64
+│   ├── u2604-rootfs-snapshot.sh           # versioned rootfs.img snapshot / verify / rollback (fast / zstd)
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd source + in-container CLI (supervisor consolidated into persist/)
 │   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.1.0 (source only, no ELF)
 │       ├── README.md                      # daemons, refresh-display.sh logic, build-from-source
@@ -1189,6 +1193,8 @@ flowchart TD
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
 │       └── persist/                       # 7 daemon/manager scripts + 2 daemon C sources + u2604_tp_proto.h
+├── scripts/
+│   └── verify-repo.sh                     # PC-side offline gate: shellcheck / links / whitespace / privacy / patch structure
 ├── container/
 │   ├── README.md
 │   ├── setup-mali-stack.sh                # O3 stack + libgbm shim + ICD + card0 + verify

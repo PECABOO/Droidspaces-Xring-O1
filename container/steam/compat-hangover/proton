@@ -54,11 +54,11 @@ install_dxvk() {
 # while ARM64/FEX services remain alive, so wait until the prefix is usable
 # and stop init processes for this exact WINEPREFIX by exact PID.
 boot_prefix() {
-  local p="$1" i bp
+  local p="$1" bp
   mkdir -p "$p"
   "$WINELOADER" wineboot -u >/dev/null 2>&1 &
   bp=$!
-  for i in $(seq 1 240); do
+  for _ in $(seq 1 240); do
     [ -f "$p/system.reg" ] && [ -f "$p/user.reg" ] && [ -d "$p/drive_c/windows/system32" ] && break
     sleep 0.5
   done

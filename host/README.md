@@ -7,6 +7,7 @@
 host/
 ├── install-droidspaces.sh                  # Droidspaces v7.2.0 + Anland v5.24 + 守护验证
 ├── create-ubuntu2604.sh                    # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64 容器
+├── u2604-rootfs-snapshot.sh                # rootfs.img 版本化快照 / 校验 / 回滚（fast / zstd）
 ├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（boostd 源码 + 容器内 CLI）
 └── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.1.0（见其 README.md）
     ├── module.prop                         # KernelSU 模块元数据（id / version / versionCode）
@@ -268,3 +269,53 @@ sh wine/setup-wine-dxvk.sh --stage /opt/mb-sock
 | 息屏后桥消失 | `ps -A \| grep u2604-mali-bridge` | SmartPower 白名单没生效，重跑 `install-droidspaces.sh` |
 | 桌面无显示 / gnome-shell 反复 90 s 超时 | `readlink /data/local/tmp/ubuntu2604-display.sock` | `sh /data/adb/u2604-mali-host/refresh-display.sh ubuntu2604` |
 | 三指手势被 HyperOS 截走 | 宿主 `touchpad-grab status`（`grabbed=` / `anland_fg=`） | `anland_fg=0` → consumer 不在前台，跑 `refresh-display.sh` 重新拉起 presenter |
+
+## 6. `rootfs.img` 快照与回滚
+
+`u2604-rootfs-snapshot.sh` 在**宿主**上为稀疏 ext4 镜像做版本化快照；不调用 adb、
+不刷写分区，只读写 `IMG` 与 `SNAP_ROOT`。
+
+```bash
+adb push host/u2604-rootfs-snapshot.sh /data/local/tmp/
+adb shell su -c 'sh /data/local/tmp/u2604-rootfs-snapshot.sh create \
+    --tag pre-upgrade --mode zstd'
+adb shell su -c 'sh /data/local/tmp/u2604-rootfs-snapshot.sh list'
+adb shell su -c 'sh /data/local/tmp/u2604-rootfs-snapshot.sh verify --all'
+adb shell su -c 'sh /data/local/tmp/u2604-rootfs-snapshot.sh rollback latest'
+```
+
+默认坐标（可用 `CTR` / `IMG` / `SNAP_ROOT` 覆盖）：
+
+| 项 | 默认值 |
+|---|---|
+| 容器名 | `ubuntu2604` |
+| 镜像 | `/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img` |
+| 快照根 | `/data/local/Droidspaces/Snapshots/ubuntu2604/` |
+
+四个子命令：
+
+| 子命令 | 行为 |
+|---|---|
+| `create` | 复制/压缩镜像，写 `<payload>.sha256`，重新计算校验通过后才落 `meta.env` |
+| `list` | 列出快照 ID、模式、载荷、磁盘占用与 sidecar 状态 |
+| `verify` | 重算 sidecar；压缩快照额外做流完整性测试（`zstd -t` / `gzip -t`） |
+| `rollback` | 先 `verify` 目标快照，再把当前镜像保留为 `rollback-backup-<UTC>`，最后原子替换 |
+
+模式：
+
+- `--mode fast`（默认）：`cp --reflink=auto --sparse=always`，失败依次回退
+  `cp --sparse=always`、`dd conv=sparse`；保持稀疏，不把 64 GB 空洞写成实块。
+- `--mode zstd`：`zstd -T0`；无 zstd（或 zstd 失败）时回退 `gzip -6`。
+
+安全约束：
+
+1. **容器必须先停**：镜像只要还被 loop 设备引用或出现在 `/proc/mounts`，脚本直接拒绝；
+   `droidspaces show` 可用时再补一层运行态判断。
+2. 复制/解压前用 `df -Pk` 检查剩余空间（估算 + 256 MiB 余量），不够就拒绝。
+3. 回滚前自动保留当前镜像；恢复先写 `rootfs.img.restore.<pid>`，校验
+   `IMAGE_SHA256` 通过后才 `mv` 覆盖，失败时原镜像不动。
+4. `--dry-run` 可用于 `create` / `verify` / `rollback`，只打印计划不落盘。
+
+> PC 侧离线冒烟：把 `IMG` 与 `SNAP_ROOT` 指到 `/tmp` 下的微小稀疏文件即可跑完整
+> create → list → verify → rollback；脚本本身不依赖 Android 专有命令。
+> 全仓离线门禁见 [`../scripts/README.md`](../scripts/README.md)。

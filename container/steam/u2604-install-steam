@@ -596,6 +596,7 @@ parse_manifest() {
 
   local kind a b c d
   while IFS=$'\t' read -r kind a b c d; do
+    # shellcheck disable=SC2034  # MANIFEST_SECTION kept for manifest introspection
     case "$kind" in
       '#version') MANIFEST_VERSION="$a" ;;
       '#section') MANIFEST_SECTION="$a" ;;
@@ -1360,7 +1361,7 @@ ${C_BOLD}============================================================${C_RESET}
  兼容工具  : ${sr}/compatibilitytools.d/u2604-hangover-${HANGOVER_VERSION}
 
 ${C_BOLD}如何打开 Steam${C_RESET}
-  1) 桌面图标 / 应用菜单：直接点击 “Steam”（已配置官方图标）
+  1) 桌面图标 / 应用菜单：直接点击「Steam」（已配置官方图标）
   2) 命令行（推荐）：
        steam-panvk
   （说明：客户端 UI 走 X11/CEF + -nobigpicture；Windows 游戏经兼容工具
@@ -1369,7 +1370,7 @@ ${C_BOLD}如何打开 Steam${C_RESET}
 ${C_BOLD}首次登录后启用兼容层（玩 Windows 游戏）${C_RESET}
   Steam → 设置 → 兼容性
     [x] 为所有其他产品启用 Steam Play
-    兼容工具选择 “Hangover 11.16 (ARM64 wine + FEX + DXVK 2.7.1, PanVK)”
+    兼容工具选择「Hangover 11.16 (ARM64 wine + FEX + DXVK 2.7.1, PanVK)」
   然后重启 Steam 生效。
 
 ${C_BOLD}提示${C_RESET}
