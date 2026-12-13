@@ -7,8 +7,8 @@
 > **在小米平板 7 Ultra（`jinghu`，XRING O1 SoC）上跑通 GPU 加速 Linux 桌面容器、
 > 且不破坏厂商 kABI 的完整可复现方案。**
 >
-> 零 CRC 漂移的 GKI 6.18.21 内核 · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
-> 经 Zink / PanVK · GNOME 50 + `mutter-anland` 主线桌面 · Wine + DXVK 2.7.1 覆盖 arm64 / x86 / x86_64。
+> 零 CRC 漂移的 GKI 6.18.21 内核（及免刷 `boot` `v1.2.6-antibrick` LKM 路线）· Droidspaces v7.4.0 · Ubuntu 26.04.1 ARM64 · Mali-G925 PanVK
+> （Mesa `kbase-20261208` + `xwayland-kbase v1.2.0`）· GNOME 50 + `mutter-anland` 主线桌面 · T15/T19-FS/T20/T22/T26–T28 全链路优化 · Wine + DXVK 2.7.1 与在线 Steam 安装器。
 
 > [!IMPORTANT]
 > **⚠️ 临时 Root / 提权方案兼容提示（必看）**
@@ -64,8 +64,16 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 > `dd` 等方式**备份原厂 `boot` 分区镜像**；③ 机型为小米平板 7 Ultra（`jinghu`）。
 > **不确定自己是否已解锁 BL 的设备，请不要执行下面第 2 步。**
 
-零基础 6 步，全部资产**直接从 [`v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)
-一个 release 下载**，无需再翻 `v1.0.0`。
+零基础 6 步，全部资产**直接从 [`v1.2.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0)
+一个 release 下载**，无需再翻 `v1.1.0` 或 `v1.0.0`。
+
+> [!IMPORTANT]
+> **🔑 默认容器账户与密码：`ubuntu` / `ubuntu`**
+>
+> - **默认用户名**：`ubuntu`
+> - **默认密码**：**`ubuntu`**（用于终端 `sudo` 与 GNOME 图形界面 Polkit 提权弹窗）
+> - **`root` 账户与自动登录**：`root` 账户**已锁定**（请使用 `ubuntu` 配合 `sudo` 提权）；桌面已启用自动登录
+> - **安全提醒**：首次登录后请立即在终端执行 `passwd` 修改默认密码！
 
 > [!IMPORTANT]
 > **⚠️ Anland 版本硬性要求（必看）**
@@ -111,7 +119,7 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 > **🔑 本 `boot.img` 不含 KernelSU（`noksu` 纯净内核）—— KernelSU 需要通过 `init_boot` 分区
 > 以 LKM 模式实现。刷入 `boot` 分区不会影响你已经刷好的 `init_boot` KernelSU。**
 
-1. 从 **`v1.1.0`** 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`
+1. 从 **`v1.2.0`** 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`
    （GKI v4 纯内核镜像，`ramdisk_size == 0`，96 MiB / 100,663,296 字节，**无需解包**），
    并核对校验和：
 
@@ -137,35 +145,32 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 
 ### 第 3 步 · 安装客户端 App
 
-- 安装 **Droidspaces App**（建议 **v7.3.0+**，最低 v7.2.0+）。
+- 安装 **Droidspaces App**（建议 **v7.4.0**，最低 v7.2.0+）。
 - 安装 **Anland App `5.19` 兼容版**（**务必**使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 **`anland-consumer-compat-5.19.apk`**，否则会导致 Droidspaces 无法直接启动 Anland 桌面）。
 
 ### 第 4 步 · 刷入宿主一键模块
 
-从 **`v1.1.0`** 下载 `u2604-host-oneclick-1.1.0.zip`，在 **KernelSU 管理器**里
+从 **`v1.2.0`** 下载 `u2604-host-oneclick-1.2.0.zip`，在 **KernelSU 管理器**里
 「模块 → 从存储安装」选中该 zip，**重启**生效。它会自动完成：
 
 - 配置 **SELinux 规则**，让 `droidspacesd` 在 Enforcing 下正常跑；
-- 磁吸键盘**触控板独占**（仅在容器前台且亮屏时抓取，否则立刻还给 HyperOS）；
+- 磁吸键盘**全屏独占触控板**（T19-FS：仅在亮屏、非 OOM 且 Anland 处于 `mode=fullscreen` 全屏前台时抓取，小窗/分屏永不锁死指针）与 **Fn/Fx 反转 + F4 截屏**（T15）；
 - **亮度 / 音量同步**（含控制中心亮度条修复）；
-- **Anland 守护**与 **GPU 升频**。
+- **Anland 守护**、**GPU 升频**、**熄屏/后台功耗联动**（T22）及 USB 串口驱动防护（T26）。
 
 ### 第 5 步 · 一键导入容器
 
-从 **`v1.1.0`** 下载容器 rootfs，二选一：
+从 **`v1.2.0`** 下载容器 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz`（1.895 GiB，同时支持两种导入方式）：
 
-- **App 图形界面直导（推荐）**：下载 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz`，
-  推到平板后在 Droidspaces App 里点 **Import rootfs** —— App 自动建 64 GB 稀疏 ext4、
-  解包并跑 `post_extract_fixes.sh`。
-- **命令行导入**：下载 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst`（解压更快），
-  按 [`docs/README-IMPORT.md`](docs/README-IMPORT.md) 的手动 CLI 路径操作。
+- **App 图形界面直导（推荐）**：把 `.tar.xz` 推到平板后在 Droidspaces App 里点 **Import rootfs** —— App 自动建 64 GB 稀疏 ext4、解包并跑 `post_extract_fixes.sh`。
+- **命令行导入**：按 [`docs/README-IMPORT.md`](docs/README-IMPORT.md) 的手动 CLI `xz -dc | tar` 路径操作。
 
-详细配置勾选项、默认账户与健康检查见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
+详细配置勾选项（`container.config.template`）、默认账户（`ubuntu` / `ubuntu`）与健康检查见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ### 第 6 步 · 启动桌面
 
 在 **Droidspaces App** 里启动容器 → 打开 **Anland App**，即可进入
-**120Hz GNOME 50 + PanVK** 桌面（Mali-G925-Immortalis MC16，16 核全开）。
+**120Hz GNOME 50 + PanVK（Mesa `kbase-20261208` + `xwayland-kbase v1.2.0`）** 桌面（Mali-G925-Immortalis MC16，16 核全开）。
 
 > [!CAUTION]
 > ## ⚠️ 再次提醒（请反复确认）
@@ -206,7 +211,7 @@ GNOME 50 + `mutter-anland` 主线桌面（GNOME Shell 内建 Xwayland；早期
 | 组件 | 结果 | 证据 |
 |---|---|---|
 | **GKI 6.18.21 `noksu-ds` 内核** | ✅ **通过** | **2,786/2,786** 原厂 `vmlinux` CRC **完全一致**（**0 漂移**，`MISMATCHED = 0`）· **0** 个 C 符号 CRC 变化 · `task_struct`=**4736**、`module`=**1664**、`VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** 个原厂模块正常加载 · 现有 KernelSU LKM 开箱即用 |
-| **Droidspaces v7.2.0 / v7.3.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行 |
+| **Droidspaces v7.4.0** | ✅ **通过** | `droidspacesd` 在 **SELinux Enforcing** 下运行（兼容 v7.2.0+） |
 | **Ubuntu 26.04 ARM64 容器** | ✅ **通过** | 32 GB **稀疏** ext4 镜像，`systemd` 作为 PID 1，`system-is-running=degraded`→`running` |
 | **O3 Mali GPU 栈** | ✅ **通过** | `xring-o3-mali-stack-2026.11.12-v1` + 重编的 Ubuntu 26.04 `libgbm.so.1` shim + 根 cgroup 自动重启的 `vkbridge-server` KSU 模块 → **Vulkan 1.3.278**（`Mali-G925-Immortalis`，r49p1）+ **Zink OpenGL 4.6 Core / GLES 3.2** |
 | **原生 ARM64 桌面** | ✅ **通过** | 主线 **GNOME 50 + `mutter-anland` 50.1**（Ubuntu `mutter 50.1` 源码 + Anland 补丁 + 本仓库 4 个 u2604 干净源码补丁，`prepare-source.sh` + `mutter-anland-rebuild.sh` 原子部署）；早期 `niri-anland` **26.4.0** `.deb` 对比路线（`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**，`desktop-session.service` **active**）见 [§ `v1.0.0` legacy 资产](#v100--预构建-gki-61821-kabi-安全内核原始-release-niri-anland-路线-deb) |
@@ -392,11 +397,45 @@ flowchart TD
 
 ---
 
-## 预构建产物 — GitHub Releases `v1.1.0`（Latest，含内核包）+ `v1.0.0`（原始内核 release）
+## 预构建产物 — GitHub Releases `v1.2.0`（Latest）+ `v1.1.0` + `v1.0.0`
 
 二进制**不**在 git 里。刷机或安装所需的一切都挂在 release 上。
 
-### `v1.1.0`（Latest）— PanVK 容器 rootfs + KSU 一键模块 + 预构建 kABI 安全内核
+### `v1.2.0`（Latest）— Mesa `kbase-20261208` + `xwayland-kbase v1.2.0` + GNOME 50 / 键鼠 / 音频 / 功耗公开版
+
+**[⬇ 前往 Release `v1.2.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0)**
+
+> [!IMPORTANT]
+> **🔑 默认容器账户与密码：`ubuntu` / `ubuntu`**
+>
+> - **默认用户名**：`ubuntu`
+> - **默认密码**：**`ubuntu`**（用于终端 `sudo` 与 GNOME 图形界面 Polkit 提权弹窗）
+> - **`root` 账户与自动登录**：`root` 账户**已锁定**（请使用 `ubuntu` 配合 `sudo` 提权）；桌面已启用自动登录
+> - **安全提醒**：首次登录后请立即在终端执行 `passwd` 修改默认密码！
+
+| 资产 | 用途 | 体积 | SHA256 |
+|---|---|---|---|
+| `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` | 清洗脱敏后的公开 Ubuntu 26.04.1 ARM64 rootfs（`1.895 GiB`，低于 GitHub 2 GiB 单文件上限；支持 Droidspaces App「Import rootfs」与手动 CLI `xz -dc \| tar`） | `2,034,574,904 B` | `35989be70a70922ac3ea86a1561d6b81e07de8a442ee33c68bba922fc2e3faee` |
+| `u2604-host-oneclick-1.2.0.zip` | KernelSU 一键宿主模块 `v1.2.0`（`versionCode=1200`）：`anland-sock-watch`、`brightnessd`、`touchpad-grabd`（T19-FS）、`kbd-grabd`（T15+T19）、`gpufreq-boostd`、`powersave-watch`（T22）、`refresh-display.sh`、USB 串口守护（**不**附带 `u2604-mali-bridge`） | `1,868,459 B` | `df54f2f643d6d617be0da725f4ed16d3eb467ee6639efdaddda0164eb0f8f069` |
+| `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **可选**预构建 kABI 安全内核 `boot.img`（同 `v1.1.0`；`noksu-ds`，VA=39，GKI v4 纯内核）— ⚠️ **仅限已解锁 BL 设备**；走 [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) 免刷 `boot` LKM 路线请跳过此文件 | `100,663,296 B`（96 MiB） | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
+| `container.config.template` | 脱敏容器配置模板（`enable_hw_access=1`、`dns_servers=223.5.5.5,119.29.29.29`，`uuid` / `static_nat_ip` 留空） | `4,317 B` | `73dd568424a18476c80ac3d6937ecf2e908164b7929d244f4a7f8db310dc38e2` |
+| `README-IMPORT.md` | 中英双语导入指南（含默认凭据 `ubuntu` / `ubuntu`、脱敏清单与许可归属） | `23,558 B` | `e395d360d65c6558934603d0d314d24db3d7b402d6b370ab14e1c51d86f341d4` |
+| `RELEASE-NOTES-v1.2.0.md` | `v1.2.0` 相对 `v1.1.0` 双语更新说明 | `7,998 B` | `1063fb07752557ee5c482aa2c2184458ff5cce8e1321c1812d8a3b893a0ead31` |
+| `SHA256SUMS` | 上述 6 个发布文件的校验清单（`sha256sum -c SHA256SUMS` 返回 6/6 `OK`） | `606 B` | `27e8eb8256b83e07e37b377acda490e2af5b245d0b535723c4140d5bb9f5aa1f` |
+
+下载后先校验：
+
+```bash
+sha256sum -c SHA256SUMS      # 6 项全部 OK
+```
+
+**`v1.2.0` 核心更新亮点**
+
+- **Mesa `kbase-20261208` + `xwayland-kbase v1.2.0`** — PanVK 与 Native Panfrost 统一升级至 `kbase-20261208`（P0 原生 `sync_file` 围栏实现 `0` 回退警告与 `async_ok=1`、P1 4K 快路径、Valhall v13+ `DCD_FLAGS_2` HSR，`PANVK_KBASE_WAIT_WFE` 保持 opt-in）；`xwayland-kbase v1.2.0`（`5be94cc`）默认开启 flip、7 个 AFBC 修饰符并修复 `FenceFromFD` / Issue #5。
+- **键鼠、音频与功耗全链路（T15 / T19-FS / T20 / T22）** — 实体键盘 **Fn+Fx 发送 `F1..F12`**、**单按 F4 触发 Ubuntu 截屏**；`touchpad-grabd`（T19-FS）严格仅在亮屏且 Anland `mode=fullscreen` 前台时接管触控板，小窗/分屏绝不锁死指针；PipeWire 锁定 48 kHz 低延迟（`quantum=512` ≈ 10.7 ms）；熄屏/后台 1 秒内自动降频省电，唤醒 1 秒内恢复。
+- **原生 `seat0` 会话、Steam 在线安装器与外设/国内源（T26–T28）** — 恢复交互式 `sudo` 与 GNOME Polkit 密码弹窗（移除 `NOPASSWD`），新增 `u2604-install-steam`（从 Valve CDN 在线拉取校验、零闭源分发）、Wine/Hangover CJK/HiDPI 完善、USB 外设/本地 kbuild 元数据与 TUNA/USTC/SJTUG/Ali 国内源，全面兼容 Droidspaces **v7.4.0** 与免刷 `boot` [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) LKM。
+
+### `v1.1.0`（Previous Release）— PanVK 容器 rootfs + KSU 一键模块 + 预构建 kABI 安全内核
 
 **[⬇ 前往 Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
 
@@ -939,7 +978,7 @@ E Anland : only collected 0/4
 
 | 项目 | 许可 | 在本项目中的实际作用 |
 |---|---|---|
-| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK、CLI、KSU 启动模块，现役已同步 `v7.3.0`） |
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | 容器运行时本体（APK、CLI、KSU 启动模块，现役已同步 `v7.4.0`） |
 | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | 未声明 | GKI 6.18 CRC 忠实内核 CI 构建流程参考，见 [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md) |
 | [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Linux GKI 内核最终上游 |
 | [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM 形态 root 方案 |
@@ -997,8 +1036,8 @@ E Anland : only collected 0/4
 > **A complete, reproducible recipe for running a GPU-accelerated Linux desktop container on a
 > Xiaomi Pad 7 Ultra (`jinghu`, XRING O1 SoC) without breaking vendor kABI.**
 >
-> Zero-CRC-drift GKI 6.18.21 kernel · Droidspaces v7.3.0 · Ubuntu 26.04 ARM64 · Mali-G925 Vulkan 1.3.278
-> via Zink / PanVK · GNOME 50 + `mutter-anland` primary desktop · Wine + DXVK 2.7.1 across arm64 / x86 / x86_64.
+> Zero-CRC-drift GKI 6.18.21 kernel (and no-flash-`boot` `v1.2.6-antibrick` LKM route) · Droidspaces v7.4.0 · Ubuntu 26.04.1 ARM64 · Mali-G925 PanVK
+> (Mesa `kbase-20261208` + `xwayland-kbase v1.2.0`) · GNOME 50 + `mutter-anland` primary desktop · T15/T19-FS/T20/T22/T26–T28 polish · Wine + DXVK 2.7.1 & online Steam installer.
 
 > [!IMPORTANT]
 > **⚠️ Temporary-Root / Privilege-Escalation Compatibility Notice (Read First)**
@@ -1019,6 +1058,14 @@ E Anland : only collected 0/4
 > **⚠️ Mandatory Anland Version Requirement**
 >
 > You **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — do **not** use other versions (such as stock 5.24 / 5.23 / 6.x), otherwise **Droidspaces cannot directly launch the Anland desktop** (and stock builds also trigger `stride=0` on XRING O1 `xring_gralloc`).
+
+> [!IMPORTANT]
+> **🔑 Default Container Credentials: `ubuntu` / `ubuntu`**
+>
+> - **Username**: `ubuntu`
+> - **Default Password**: **`ubuntu`** (for terminal `sudo` and GNOME Polkit GUI elevation prompts)
+> - **`root` Account & Auto-Login**: `root` is **locked** (use `sudo` from `ubuntu`); native `seat0` desktop auto-login is enabled
+> - **Security Reminder**: Change the default password immediately after first login via `passwd`!
 
 ---
 
@@ -1066,7 +1113,7 @@ This project only replaces the kernel inside the `boot` partition.
 | Component | Result | Evidence |
 |---|---|---|
 | **GKI 6.18.21 `noksu-ds` kernel** | ✅ **PASS** | **2,786/2,786** stock `vmlinux` CRCs **exact match** (**0 drift**, `MISMATCHED = 0`) · **0** C-symbol CRC changes · `task_struct`=**4736**, `module`=**1664**, `VA_BITS`=**39** · `droidspaces check` **10/10 `[MUST HAVE]` + 9/10 `[RECOMMENDED]` + 9/9 `[OPTIONAL]`** · **286** stock modules load cleanly · existing KernelSU LKM works out of the box |
-| **Droidspaces v7.2.0 / v7.3.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** |
+| **Droidspaces v7.4.0** | ✅ **PASS** | `droidspacesd` running under **SELinux Enforcing** (compatible with v7.2.0+) |
 | **Ubuntu 26.04 ARM64 container** | ✅ **PASS** | 32 GB **sparse** ext4 image, `systemd` as PID 1, `system-is-running=degraded`→`running` |
 | **O3 Mali GPU stack** | ✅ **PASS** | `xring-o3-mali-stack-2026.11.12-v1` + rebuilt Ubuntu 26.04 `libgbm.so.1` shim + root-cgroup auto-restarting `vkbridge-server` KSU module → **Vulkan 1.3.278** (`Mali-G925-Immortalis`, r49p1) + **Zink OpenGL 4.6 Core / GLES 3.2** |
 | **Native ARM64 desktop** | ✅ **PASS** | Primary **GNOME 50 + `mutter-anland` 50.1** (Ubuntu `mutter 50.1` source + Anland patches + this repo's 4 clean u2604 source patches, atomically deployed via `prepare-source.sh` + `mutter-anland-rebuild.sh`); early `niri-anland` **26.4.0** `.deb` comparison route (`xwayland-satellite` **0.8.3** + `xwayland` **24.1.10**, `desktop-session.service` **active**) — see the [§ `v1.0.0` legacy assets](#v100--prebuilt-gki-61821-kabi-safe-kernel-original-release--niri-anland-route-debs) |
@@ -1255,12 +1302,47 @@ flowchart TD
 
 ---
 
-## Prebuilt artifacts — GitHub Releases `v1.1.0` (Latest, incl. kernel) + `v1.0.0` (original kernel release)
+## Prebuilt artifacts — GitHub Releases `v1.2.0` (Latest) + `v1.1.0` + `v1.0.0`
 
 Binaries are **not** in git. Everything you need to flash or install is attached to the
 releases.
 
-### `v1.1.0` (Latest) — PanVK container rootfs + KSU one-click module + prebuilt kABI-safe kernel
+### `v1.2.0` (Latest) — Mesa `kbase-20261208` + `xwayland-kbase v1.2.0` + GNOME 50 / Input / Audio / Powersave Public Rootfs
+
+**[⬇ Go to Release `v1.2.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0)**
+
+> [!IMPORTANT]
+> **🔑 Default Container Credentials: `ubuntu` / `ubuntu`**
+>
+> - **Username**: `ubuntu`
+> - **Default Password**: **`ubuntu`** (for terminal `sudo` and GNOME Polkit GUI elevation prompts)
+> - **`root` Account & Auto-Login**: `root` is **locked** (use `sudo` from `ubuntu`); native `seat0` desktop auto-login is enabled
+> - **Security Reminder**: Change the default password immediately after first login via `passwd`!
+
+| Asset | What it is for | Size | SHA256 |
+|---|---|---|---|
+| `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` | Cleaned & de-identified public Ubuntu 26.04.1 ARM64 rootfs (`1.895 GiB`, under GitHub's 2 GiB cap; supports Droidspaces App "Import rootfs" & CLI `xz -dc \| tar`) | `2,034,574,904 B` | `35989be70a70922ac3ea86a1561d6b81e07de8a442ee33c68bba922fc2e3faee` |
+| `u2604-host-oneclick-1.2.0.zip` | KernelSU host module `v1.2.0` (`versionCode=1200`): `anland-sock-watch`, `brightnessd`, `touchpad-grabd` (T19-FS), `kbd-grabd` (T15+T19), `gpufreq-boostd`, `powersave-watch` (T22), `refresh-display.sh`, USB serial guard (`u2604-mali-bridge` **not** bundled) | `1,868,459 B` | `df54f2f643d6d617be0da725f4ed16d3eb467ee6639efdaddda0164eb0f8f069` |
+| `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | **Optional** prebuilt kABI-safe kernel `boot.img` (unchanged from `v1.1.0`; `noksu-ds`, VA=39, GKI v4 pure kernel) — ⚠️ **unlocked-BL devices ONLY**; skip when using [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) no-flash-`boot` LKM | `100,663,296 B` (96 MiB) | `b816785aeca1d53ebdeb0f94d09d7d08b7c6bead697a80974c9885279439157e` |
+| `container.config.template` | De-identified container config template (`enable_hw_access=1`, `dns_servers=223.5.5.5,119.29.29.29`, blank `uuid`/`static_nat_ip`) | `4,317 B` | `73dd568424a18476c80ac3d6937ecf2e908164b7929d244f4a7f8db310dc38e2` |
+| `README-IMPORT.md` | Bilingual (ZH/EN) import guide, default credentials (`ubuntu` / `ubuntu`), de-identification summary, and license map | `23,558 B` | `e395d360d65c6558934603d0d314d24db3d7b402d6b370ab14e1c51d86f341d4` |
+| `RELEASE-NOTES-v1.2.0.md` | Bilingual `v1.2.0` vs. `v1.1.0` changelog | `7,998 B` | `1063fb07752557ee5c482aa2c2184458ff5cce8e1321c1812d8a3b893a0ead31` |
+| `SHA256SUMS` | Checksums of the 6 release files above (`sha256sum -c SHA256SUMS` → 6/6 `OK`) | `606 B` | `27e8eb8256b83e07e37b377acda490e2af5b245d0b535723c4140d5bb9f5aa1f` |
+
+Verify after downloading:
+
+```bash
+sha256sum -c SHA256SUMS      # all 6 entries OK
+```
+
+**`v1.2.0` quick start & highlights**
+
+- **Quick start (`v1.2.0`)**: Install **Droidspaces App `v7.4.0`** (min v7.2.0+) and **`anland-consumer-compat-5.19.apk`**, choose either the no-flash-`boot` [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) LKM (stock `boot`, supports locked-BL temp-root) or the optional `boot.img` (unlocked BL only), flash `u2604-host-oneclick-1.2.0.zip` in KernelSU, import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` via Droidspaces App **Import rootfs** (or manual CLI per [`docs/README-IMPORT.md`](docs/README-IMPORT.md)), and apply `container.config.template`.
+- **Mesa `kbase-20261208` + `xwayland-kbase v1.2.0`** — PanVK and Native Panfrost unified on `kbase-20261208` (P0 native `sync_file` fences with `0` fallback warnings and `async_ok=1`, P1 4K fast batch, Valhall v13+ `DCD_FLAGS_2` HSR, `PANVK_KBASE_WAIT_WFE` opt-in); `xwayland-kbase v1.2.0` (`5be94cc`) enables flip by default, 7 AFBC modifiers, and fixes `FenceFromFD` / Issue #5.
+- **Input, Audio, & Power Saving (T15 / T19-FS / T20 / T22)** — **Fn+Fx** sends `F1..F12` to Ubuntu and **bare F4** triggers Ubuntu screenshot; `touchpad-grabd` (T19-FS) grabs only when `screen_on=1`, `oom=0`, and Anland is focused in `mode=fullscreen` (freeform/split-screen never traps the pointer); PipeWire locked to 48 kHz (`quantum=512` ≈ 10.7 ms); screen-off/idle caps GPU `max_freq` at 441.6 MHz within 1 s and restores in <1 s on wake.
+- **Native `seat0` Session, Steam Installer, & Peripherals (T26–T28)** — Interactive `sudo` & GNOME Polkit password dialogs restored (`NOPASSWD` removed), `u2604-install-steam` online Valve CDN installer (zero binary redistribution), Wine/Hangover CJK/HiDPI polish, USB passthrough/kbuild metadata, and persistent China mirrors (`223.5.5.5,119.29.29.29`).
+
+### `v1.1.0` (Previous Release) — PanVK container rootfs + KSU one-click module + prebuilt kABI-safe kernel
 
 **[⬇ Go to Release `v1.1.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.1.0)**
 
@@ -1843,7 +1925,7 @@ This project builds on the public work below. To keep attribution accurate, the 
 
 | Project | License | Role in this project |
 |---|---|---|
-| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | Container runtime (APK, CLI, KSU boot module; live stack updated to `v7.3.0`) |
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | Container runtime (APK, CLI, KSU boot module; live stack updated to `v7.4.0`) |
 | [shu0011/dijun-kernel-ci](https://github.com/shu0011/dijun-kernel-ci) | Undeclared | GKI 6.18 CRC-faithful kernel CI reference (see [`kernel/dijun-ci-config.md`](kernel/dijun-ci-config.md)) |
 | [torvalds/linux](https://github.com/torvalds/linux) | GPL-2.0-only | Upstream Linux GKI kernel |
 | [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-3.0 | `init_boot` LKM root solution |
