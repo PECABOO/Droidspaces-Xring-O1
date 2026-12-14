@@ -1,0 +1,42 @@
+[Unit]
+Description=u2604 bidirectional volume sync (HyperOS STREAM_MUSIC <-> GNOME PipeWire)
+#
+# Deliberately NOT bound to graphical-session.target any more. Three reasons,
+# all observed on this tablet:
+#
+#  1. This bridge only needs PipeWire/pactl. It never touches Wayland or X
+#     (no DISPLAY / WAYLAND_DISPLAY / GDK use anywhere in the program), so a
+#     graphical session is not a real dependency.
+#  2. graphical-session.target is RefuseManualStart=yes and is only reached
+#     after gnome-shell reports READY. After a cold boot where the Anland
+#     display-socket alias is stale, gnome-shell fails its ~95 s Type=notify
+#     timeout and the session target is never reached at all - so a
+#     WantedBy=graphical-session.target unit simply never starts. That is
+#     exactly the "inactive after reboot" symptom.
+#  3. PartOf=graphical-session.target made every gnome-session teardown
+#     SIGTERM this service. The log showed a stop every ~100 s, each one
+#     killing the `pactl subscribe` child and re-running startup_sync (which
+#     rewrites the sink volume) on the next start.
+#
+# WantedBy=default.target instead: the per-user manager is started at boot
+# (user@1000.service is active, linger is enabled) and default.target is always
+# reached, regardless of whether the GNOME session comes up.
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+After=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/u2604-volume-sync
+# on-failure is exact for this program: main() returns 0 only after SIGTERM
+# (deliberate stop) and 1 on a fatal error, so a clean stop is never restarted
+# and a crash always is. A pipewire restart does not exit the program at all -
+# it reconnects its `pactl subscribe` child by itself.
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=append:/var/log/u2604-volume-sync.log
+StandardError=append:/var/log/u2604-volume-sync.log
+Nice=5
+
+[Install]
+WantedBy=default.target

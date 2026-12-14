@@ -1,0 +1,6 @@
+# Hide all non-USB block devices (internal UFS sda-sdd, dm-*, loop*, zram*, etc.)
+# from udisks2 / GNOME Files / Ubuntu Dock, while keeping external USB drives visible.
+SUBSYSTEM=="block", SUBSYSTEMS=="usb", GOTO="u2604_udisks_end"
+SUBSYSTEM=="block", ENV{ID_BUS}=="usb", GOTO="u2604_udisks_end"
+SUBSYSTEM=="block", ENV{UDISKS_IGNORE}="1"
+LABEL="u2604_udisks_end"

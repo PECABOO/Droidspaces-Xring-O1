@@ -1,0 +1,44 @@
+[Unit]
+# T22 screen / background powersave agent inside the Droidspaces ubuntu2604
+# container.
+#
+# The HOST side of this chain is /data/adb/u2604-mali-host/u2604-powersave-watch.sh
+# (started by the u2604_mali_host KernelSU module or by hand). This unit only
+# runs the consumer that applies powerprofilesctl state changes.
+#
+# Why this unit is deliberately boring:
+#   * It owns nothing user-visible: the agent only changes the system power
+#     profile and writes two state files. A failure here degrades to "no
+#     automation", never to "no desktop", which is why it is NOT part of any
+#     ordering chain and not Requires=ed by desktop-session.service.
+#   * Restart=always + a 2 s backoff: the agent is a 1 kB shell script; if it
+#     dies the profile is already restored by its own EXIT handler, so a restart
+#     is always safe and can never thrash the profile.
+#   * KillMode=control-group (default) only ever reaches this unit's own
+#     processes -- the agent and its one heartbeat child. User sessions, ssh,
+#     compile jobs, systemd and the compositor live in other cgroups and are
+#     untouched by design.
+
+Description=u2604 T22 powersave agent (screen/background idle -> power-saver)
+Documentation=https://github.com/PECABOO/Droidspaces-Xring-O1
+After=multi-user.target
+# The shared mount /opt/mb-sock comes from the container's mount units; being
+# After= them avoids a first start that fails on a not-yet-mounted directory.
+Wants=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/u2604-powersave-agent.sh
+ExecReload=/bin/kill -TERM $MAINPID
+Restart=always
+RestartSec=2
+# The agent is a background utility: it must never compete with the compositor
+# for scheduling and must be an early OOM victim rather than gnome-shell.
+Nice=10
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

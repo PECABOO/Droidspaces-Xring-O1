@@ -1,0 +1,377 @@
+#!/bin/sh
+# =============================================================================
+# wine-u2604 — Hangover 11.16 / DXVK 2.7.1 / PanVK 启动封装器
+#
+#   作用：把「中文环境 + 输入法 + 音频后端 + PanVK/DXVK 隔离变量」只注入到
+#         wine 子进程，绝不写桌面会话（不碰 systemctl --user import-environment、
+#         不写 environment.d、不修改全局 profile）。
+#
+#   与桌面会话的关系：
+#     - 桌面会话（panvk 栈）会把 MESA_LOADER_DRIVER_OVERRIDE / GALLIUM_DRIVER /
+#       LIBGL_DRIVERS_PATH / __EGL_VENDOR_LIBRARY_FILENAMES / GBM_BACKENDS_PATH /
+#       SDL_VIDEODRIVER=wayland 泄漏给所有 GUI 子进程 —— 这正是 steam-ui-fix
+#       报告定位的 webhelper 重启循环根因。本脚本先 unset 再重建干净环境。
+#     - Steam 客户端应继续用 /usr/local/bin/steam-panvk（不套 PanVK）；
+#       只有跑 Windows 游戏时才用本脚本（proton/wine-mali 自己会再注入 PanVK）。
+#
+# 用法:
+#   wine-u2604 --print-env            打印将注入子进程的环境（不启动 wine）
+#   wine-u2604 --dry-run cmd ...      打印最终命令行，不执行
+#   wine-u2604 --create cmd ...       前缀不存在时允许自动创建
+#   wine-u2604 <wine 参数...>         正常启动（等价于 wine ...）
+#
+# 环境变量:
+#   U2604_WINEPREFIX  目标前缀（其次 WINEPREFIX，最后默认测试前缀）
+#   U2604_LANG        语言（默认 zh_CN.UTF-8）
+#   U2604_IME         fcitx5|fcitx|ibus|none（默认自动探测）
+#   U2604_SDL_VIDEODRIVER  默认 x11（覆盖会话泄漏的 wayland）
+#   U2604_WINE        wine 可执行（默认 /usr/bin/wine，其次 wine-mali）
+#   U2604_SKIP_PANVK  设为 1 则不套 panvk-run、不注入 PanVK 变量
+# =============================================================================
+set -u
+
+PROG=wine-u2604
+VERSION=1.0.0
+
+DEFAULT_WINEPREFIX=${XDG_DATA_HOME:-$HOME/.local/share}/u2604-wine-polish/pfx
+
+MODE=run
+WANT_CREATE=0
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+    cat <<'EOF'
+wine-u2604 — Hangover 11.16 / DXVK 2.7.1 / PanVK 启动封装器
+
+用法:
+  wine-u2604 --print-env              打印将注入子进程的环境变量
+  wine-u2604 --dry-run [cmd...]       打印最终命令行，不执行
+  wine-u2604 --create <cmd...>        前缀不存在时允许自动创建
+  wine-u2604 <wine 参数...>           启动（前缀不存在则报错，不创建）
+
+选项与环境变量:
+  U2604_WINEPREFIX=<dir>     目标 WINEPREFIX（其次 WINEPREFIX，最后默认测试前缀）
+  U2604_LANG=<locale>        默认 zh_CN.UTF-8
+  U2604_IME=<fcitx5|fcitx|ibus|none>  默认自动探测
+  U2604_SDL_VIDEODRIVER=<x>  默认 x11
+  U2604_WINE=<path>          指定 wine 可执行（默认 /usr/bin/wine，其次 wine-mali）
+  U2604_SKIP_PANVK=1         不套 panvk-run、不注入 PanVK/DXVK 变量
+  U2604_HODLL=<name>         32 位转译后端（默认不设，沿用 wine-mali 的 wowbox64）
+  U2604_PULSE_LATENCY=<ms>   默认 60
+
+示例:
+  wine-u2604 'C:\m3\m3-d3d11.exe' --no-window
+  wine-u2604 --print-env
+  wine-u2604 --prefix=$HOME/.local/share/Steam/steamapps/compatdata/228980/pfx cmd /c ver
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --print-env) MODE=print ;;
+        --dry-run)   MODE=dry ;;
+        --create)    WANT_CREATE=1 ;;
+        --prefix=*)  U2604_WINEPREFIX=${1#--prefix=} ;;
+        --prefix)    shift; U2604_WINEPREFIX=${1:-} ;;
+        -h|--help)   usage; exit 0 ;;
+        -V|--version) printf '%s %s\n' "$PROG" "$VERSION"; exit 0 ;;
+        --)          shift; break ;;
+        -*)          printf 'ERROR 未知参数: %s（--help 查看用法）\n' "$1" >&2; exit 2 ;;
+        *)           break ;;
+    esac
+    shift
+done
+
+# =============================================================================
+# 1) 前缀
+# =============================================================================
+if [ -n "${U2604_WINEPREFIX:-}" ]; then
+    WINEPREFIX=$U2604_WINEPREFIX
+elif [ -z "${WINEPREFIX:-}" ]; then
+    WINEPREFIX=$DEFAULT_WINEPREFIX
+fi
+export WINEPREFIX
+
+# =============================================================================
+# 2) 先剔除桌面会话泄漏的 GPU/Mesa/SDL 注入，再重建本进程组需要的变量
+# =============================================================================
+unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_DRIVERS_PATH \
+      GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES \
+      PANFROST_ROOT PANFROST_KBASE_DEVICE PANVK_ROOT \
+      VK_LOADER_DRIVERS_SELECT MESA_VK_IGNORE_CONFORMANCE_WARNING \
+      SDL_VIDEODRIVER
+
+# =============================================================================
+# 3) 中文 locale（只影响 wine 子进程树）
+# =============================================================================
+U2604_LANG=${U2604_LANG:-zh_CN.UTF-8}
+export LANG=$U2604_LANG
+export LC_CTYPE=$U2604_LANG
+# 容器里常见的 LC_ALL=C 会压过 LANG，必须撤掉
+case ${LC_ALL:-} in
+    C|POSIX|"") unset LC_ALL ;;
+    *) export LC_ALL=$U2604_LANG ;;
+esac
+export LANGUAGE=${LANGUAGE:-zh_CN:zh}
+# Windows 侧代码页（中文 GBK 应用需要 936 时再手动改）
+export LC_PAPER=$U2604_LANG LC_MEASUREMENT=$U2604_LANG
+
+# =============================================================================
+# 4) 输入法（fcitx5 / ibus 自动探测）
+# =============================================================================
+: ${XDG_RUNTIME_DIR:=/run/user/$(id -u 2>/dev/null || printf '1000')}
+export XDG_RUNTIME_DIR
+
+detect_ime() {
+    if [ -n "${U2604_IME:-}" ]; then
+        printf '%s' "$U2604_IME"
+        return 0
+    fi
+    if [ -d "$XDG_RUNTIME_DIR/fcitx5" ] || have fcitx5 || [ -n "${FCITX5_PID:-}" ]; then
+        printf 'fcitx'
+        return 0
+    fi
+    if have ibus-daemon || [ -n "${IBUS_PID:-}" ]; then
+        printf 'ibus'
+        return 0
+    fi
+    printf 'fcitx'
+}
+
+IME=$(detect_ime)
+case $IME in
+    fcitx)
+        export XMODIFIERS=@im=fcitx
+        export GTK_IM_MODULE=fcitx
+        export QT_IM_MODULE=fcitx
+        export SDL_IM_MODULE=fcitx
+        export INPUT_METHOD=fcitx
+        export GLFW_IM_MODULE=ibus
+        ;;
+    fcitx5)
+        export XMODIFIERS=@im=fcitx
+        export GTK_IM_MODULE=fcitx
+        export QT_IM_MODULE=fcitx
+        export SDL_IM_MODULE=fcitx
+        export INPUT_METHOD=fcitx
+        ;;
+    ibus)
+        export XMODIFIERS=@im=ibus
+        export GTK_IM_MODULE=ibus
+        export QT_IM_MODULE=ibus
+        export SDL_IM_MODULE=ibus
+        export GLFW_IM_MODULE=ibus
+        export INPUT_METHOD=ibus
+        ;;
+    none|*)
+        unset XMODIFIERS GTK_IM_MODULE QT_IM_MODULE SDL_IM_MODULE GLFW_IM_MODULE
+        ;;
+esac
+export IME_MODULE=$IME
+
+# =============================================================================
+# 5) 显示（Wine 只走 X11；WAYLAND_DISPLAY 仅供 steam/webhelper 等子进程参考）
+# =============================================================================
+[ -n "${DISPLAY:-}" ] || DISPLAY=:0
+export DISPLAY
+if [ -z "${XAUTHORITY:-}" ]; then
+    _xa=$(ls -1t "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -n 1)
+    if [ -n "$_xa" ]; then
+        XAUTHORITY=$_xa
+        export XAUTHORITY
+    fi
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+    WAYLAND_DISPLAY=wayland-0
+    export WAYLAND_DISPLAY
+fi
+export SDL_VIDEODRIVER=${U2604_SDL_VIDEODRIVER:-x11}
+
+# =============================================================================
+# 6) 音频：PulseAudio/PipeWire-pulse，48 kHz 由宿主混音器统一重采样
+# =============================================================================
+if [ -S "$XDG_RUNTIME_DIR/pulse/native" ]; then
+    if [ -z "${PULSE_SERVER:-}" ]; then
+        PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native
+        export PULSE_SERVER
+    fi
+fi
+export PULSE_LATENCY_MSEC=${U2604_PULSE_LATENCY:-60}
+export PULSE_PROP=${PULSE_PROP:-application.name=wine-u2604 media.role=Game}
+
+# =============================================================================
+# 7) PanVK + DXVK（隔离在 wine 子进程树内）
+# =============================================================================
+PANVK_RUN=
+if [ "${U2604_SKIP_PANVK:-0}" != "1" ]; then
+    if [ -x /opt/u2604-panvk/panvk-run ]; then
+        PANVK_RUN=/opt/u2604-panvk/panvk-run
+    elif [ -x /usr/local/bin/panvk-run ]; then
+        PANVK_RUN=/usr/local/bin/panvk-run
+    fi
+    if [ -z "$PANVK_RUN" ]; then
+        if [ -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then
+            export VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+            export VK_ICD_FILENAMES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+        fi
+        if [ -e /dev/mali0 ]; then
+            export PANVK_KBASE_DEVICE=/dev/mali0
+        fi
+        export GALLIUM_DRIVER=zink
+    fi
+fi
+
+# DXVK：与现役兼容工具一致（Hangover 11.16 + DXVK 2.7.1 arm64ec）
+if [ -n "${WINEDLLOVERRIDES:-}" ]; then
+    WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi=n;${WINEDLLOVERRIDES}"
+else
+    WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi=n"
+fi
+export WINEDLLOVERRIDES
+if [ -n "${U2604_HODLL:-}" ]; then
+    export HODLL=$U2604_HODLL
+fi
+export DXVK_STATE_CACHE_PATH=${DXVK_STATE_CACHE_PATH:-$WINEPREFIX/dxvk-cache}
+
+# =============================================================================
+# 8) 文件描述符上限（容器默认 32768，Steam/游戏常不够）
+#    注：dash 的 ulimit 完整支持 -H/-S/-n，shellcheck 对严格 POSIX 的提示可忽略。
+# =============================================================================
+# shellcheck disable=SC3045
+_ul=$(ulimit -Hn 2>/dev/null || printf '')
+if [ -n "$_ul" ]; then
+    # shellcheck disable=SC3045
+    ulimit -Sn "$_ul" 2>/dev/null || true
+fi
+
+# =============================================================================
+# 9) wine 可执行
+# =============================================================================
+find_wine() {
+    if [ -n "${U2604_WINE:-}" ]; then
+        printf '%s' "$U2604_WINE"
+        return 0
+    fi
+    if [ -x /usr/bin/wine ]; then
+        printf '/usr/bin/wine'
+        return 0
+    fi
+    if [ -x /usr/local/bin/wine-mali ]; then
+        printf '/usr/local/bin/wine-mali'
+        return 0
+    fi
+    if have wine; then
+        command -v wine
+        return 0
+    fi
+    printf ''
+}
+WINE_BIN=$(find_wine)
+
+# =============================================================================
+# 10) 前缀存在性（仅在实际启动/干跑时检查；--print-env 不需要）
+# =============================================================================
+ensure_prefix() {
+    if [ -d "$WINEPREFIX" ]; then
+        return 0
+    fi
+    if [ "$WANT_CREATE" = 1 ] && [ -n "$WINE_BIN" ]; then
+        printf 'INFO  前缀不存在，创建: %s\n' "$WINEPREFIX"
+        mkdir -p "$WINEPREFIX" || exit 4
+        WINEDEBUG=-all "$WINE_BIN" wineboot -u >/dev/null 2>&1 &
+        _i=0
+        while [ "$_i" -lt 180 ]; do
+            [ -f "$WINEPREFIX/system.reg" ] && break
+            sleep 1
+            _i=$((_i + 1))
+        done
+        # Hangover 的 wineboot 不退出：按前缀作用域精确收尾
+        for _d in /proc/[0-9]*; do
+            [ -r "$_d/environ" ] || continue
+            _p=${_d#/proc/}
+            [ "$_p" = "$$" ] && continue
+            if tr '\0' '\n' < "$_d/environ" 2>/dev/null | grep -Fxq "WINEPREFIX=$WINEPREFIX"; then
+                kill -TERM "$_p" 2>/dev/null || true
+            fi
+        done
+        sleep 1
+        return 0
+    fi
+    printf 'ERROR 前缀不存在: %s（首次请先跑 u2604-wine-polish.sh --apply）\n' "$WINEPREFIX" >&2
+    exit 4
+}
+
+# =============================================================================
+# 11) 打印 / 干跑 / 执行
+# =============================================================================
+print_env() {
+    cat <<EOF
+# ---- 会被注入到 wine 子进程的环境（由 $PROG $VERSION 组装） ----
+WINEPREFIX=$WINEPREFIX
+LANG=$LANG
+LC_CTYPE=$LC_CTYPE
+LC_ALL=${LC_ALL-}
+LANGUAGE=$LANGUAGE
+IME_MODULE=$IME_MODULE
+XMODIFIERS=${XMODIFIERS-}
+GTK_IM_MODULE=${GTK_IM_MODULE-}
+QT_IM_MODULE=${QT_IM_MODULE-}
+SDL_IM_MODULE=${SDL_IM_MODULE-}
+GLFW_IM_MODULE=${GLFW_IM_MODULE-}
+INPUT_METHOD=${INPUT_METHOD-}
+DISPLAY=$DISPLAY
+XAUTHORITY=${XAUTHORITY-}
+WAYLAND_DISPLAY=${WAYLAND_DISPLAY-}
+SDL_VIDEODRIVER=$SDL_VIDEODRIVER
+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR
+PULSE_SERVER=${PULSE_SERVER-}
+PULSE_LATENCY_MSEC=$PULSE_LATENCY_MSEC
+PULSE_PROP=$PULSE_PROP
+VK_DRIVER_FILES=${VK_DRIVER_FILES-}
+VK_ICD_FILENAMES=${VK_ICD_FILENAMES-}
+PANVK_KBASE_DEVICE=${PANVK_KBASE_DEVICE-}
+WINEDLLOVERRIDES=$WINEDLLOVERRIDES
+HODLL=${HODLL-}
+DXVK_STATE_CACHE_PATH=$DXVK_STATE_CACHE_PATH
+PANVK_RUN=$PANVK_RUN
+WINE_BIN=$WINE_BIN
+GALLIUM_DRIVER=${GALLIUM_DRIVER-}
+MESA_LOADER_DRIVER_OVERRIDE=${MESA_LOADER_DRIVER_OVERRIDE-}
+LIBGL_DRIVERS_PATH=${LIBGL_DRIVERS_PATH-}
+EOF
+}
+
+case $MODE in
+    print)
+        print_env
+        exit 0
+        ;;
+    dry)
+        ensure_prefix
+        print_env
+        printf '# ---- 命令行 ----\n'
+        _cmd="$WINE_BIN"
+        if [ -n "$PANVK_RUN" ]; then
+            _cmd="$PANVK_RUN $WINE_BIN"
+        fi
+        printf '%s' "$_cmd"
+        for _a in "$@"; do
+            printf ' %s' "$_a"
+        done
+        printf '\n'
+        exit 0
+        ;;
+    run)
+        ensure_prefix
+        if [ -z "$WINE_BIN" ] || [ ! -x "$WINE_BIN" ]; then
+            printf 'ERROR 未找到 wine（Hangover 11.16）\n' >&2
+            exit 4
+        fi
+        if [ -n "$PANVK_RUN" ]; then
+            exec "$PANVK_RUN" "$WINE_BIN" "$@"
+        else
+            exec "$WINE_BIN" "$@"
+        fi
+        ;;
+esac

@@ -1,0 +1,12 @@
+[Unit]
+Description=u2604 Touchpad Bridge (host EVIOCGRAB -> libinput -> mutter)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/u2604-touchpad-bridge
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

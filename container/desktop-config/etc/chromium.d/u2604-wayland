@@ -1,0 +1,58 @@
+# /etc/chromium.d/u2604-wayland
+# Chromium on XRING O1 + Mali-G925 via the Anland Wayland session.
+#
+# 2026-12-07 (line A / task 1): switched from Zink-on-EGL to PURE ANGLE-Vulkan.
+# ANGLE talks Vulkan directly to PanVK (libvulkan_panfrost.so) on /dev/mali0;
+# the Mesa EGL/GL path (libEGL_mesa + libgallium/zink) is no longer used.
+# Deliberately NOT enabling Skia Vulkan features (Vulkan/VulkanFromANGLE/
+# DefaultANGLEVulkan): with --ozone-platform=wayland that combination makes
+# Ozone log "'--ozone-platform=wayland' is not compatible with Vulkan".
+# Rollback: cp -a /etc/chromium.d/u2604-wayland.bak-pre-angle-vk /etc/chromium.d/u2604-wayland
+
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-features=WaylandWindowDecorations"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-dev-shm-usage"
+
+# Pure ANGLE-Vulkan: no Skia Vulkan feature flags on purpose (see header).
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-gl=angle --use-angle=vulkan --ignore-gpu-blocklist"
+# Keep the GPU process off the WebGPU-on-Vulkan-via-GL-interop path.
+# gpu/config/gpu_util.cc:GetWebGPUOnVulkanViaGLInterop() returns "enabled" by
+# default on Ozone, which forces use_vulkan=kNative and calls
+# WaylandSurfaceFactory::CreateVulkanImplementation() -> the one-time
+# "'--ozone-platform=wayland' is not compatible with Vulkan" ERROR.
+# --use-webgpu-adapter=opengles makes that function return "disabled".
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-webgpu-adapter=opengles"
+
+export LANGUAGE=zh_CN:zh
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=zh-CN"
+
+# Side-by-side PanVK kbase stack (/opt/u2604-panvk): Vulkan ICD only.
+# Single-launch opt-out: U2604_CHROMIUM_PANVK=0 chromium
+if [ "${U2604_CHROMIUM_PANVK:-1}" = "1" ] && [ -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then
+    export PANVK_ROOT=/opt/u2604-panvk
+    export VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export VK_ICD_FILENAMES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export NODEVICE_SELECT=1
+    export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+    export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+    _u2604_ld=""
+    _u2604_old_ifs="$IFS"
+    IFS=:
+    for _p in ${LD_LIBRARY_PATH:-}; do
+        case "$_p" in
+            ""|/opt/u2604-panvk/lib|/opt/u2604-panfrost-exp/lib|/opt/mali-stack/*) ;;
+            *) _u2604_ld="${_u2604_ld:+$_u2604_ld:}$_p" ;;
+        esac
+    done
+    IFS="$_u2604_old_ifs"
+    export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${_u2604_ld:+:$_u2604_ld}"
+    export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+    # Zink / Mesa-EGL knobs intentionally removed:
+    #   GALLIUM_DRIVER=zink, MESA_LOADER_DRIVER_OVERRIDE=zink,
+    #   __EGL_VENDOR_LIBRARY_FILENAMES, __GLX_VENDOR_LIBRARY_NAME,
+    #   LIBGL_DRIVERS_PATH, GBM_BACKENDS_PATH
+    unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE \
+          __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
+          LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH 2>/dev/null || true
+fi

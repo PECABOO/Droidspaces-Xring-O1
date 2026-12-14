@@ -1,0 +1,7 @@
+{
+  "uuid": "clock-left@u2604",
+  "name": "Clock Left of Notch",
+  "description": "Moves the top-bar date/clock next to the top-left workspace button to avoid the display notch.",
+  "shell-version": ["50"],
+  "version": 1
+}

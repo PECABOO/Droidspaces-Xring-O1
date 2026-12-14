@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# u2604-gpu-stack — 切换 ubuntu2604 桌面的 GPU 栈
+#   status    查看当前配置与 gnome-shell 实际加载的图形库
+#   panvk     PanVK d840285 + Zink/kopper（GL 经 Zink，Vulkan 直连 PanVK）
+#   panfrost  Native Gallium Panfrost 7e6aeeb（GL/GLES 直驱 kbase）+ PanVK d840285（Vulkan）
+#   bridge    MaliBridge（/opt/mali-stack）回退栈
+set -euo pipefail
+CONF="/etc/ubuntu2604-desktop.conf"
+ACTION="${1:-status}"
+
+show_status() {
+    echo "=== Config ($CONF) ==="
+    cat "$CONF" 2>/dev/null || echo "(default: DESKTOP_SESSION=gnome, GPU_STACK=bridge)"
+    echo "=== Active gnome-shell ==="
+    GPID="$(pgrep -x gnome-shell | head -n 1 || true)"
+    if [ -n "$GPID" ]; then
+        echo "PID: $GPID"
+        tr '\0' '\n' < "/proc/$GPID/environ" 2>/dev/null | grep -E '^(U2604_ACTIVE_GPU_STACK|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|MESA_SHADER_CACHE_MAX_SIZE|MESA_LOADER_DRIVER_OVERRIDE|GALLIUM_DRIVER|ANLAND_PRESENT_BACKEND)=' | sort || true
+        echo "Loaded Vulkan/EGL libs:"
+        grep -oE '/[^ ]*(libvulkan_panfrost|libvulkan_droidbridge|libEGL_mesa|libgallium)[^ ]*' "/proc/$GPID/maps" 2>/dev/null | sort -u || true
+        echo "llvmpipe/swrast mappings: $(grep -cE 'llvmpipe|swrast' "/proc/$GPID/maps" 2>/dev/null || true)"
+    else
+        echo "gnome-shell not running"
+    fi
+}
+
+restart_desktop_clean() {
+    su - ubuntu -c 'XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user stop gnome-session.target org.gnome.Shell@ubuntu.service 2>/dev/null || true' || true
+    systemctl stop desktop-session.service 2>/dev/null || true
+    for _w in $(seq 1 20); do
+        pgrep -x gnome-shell >/dev/null 2>&1 || break
+        sleep 0.25
+    done
+    sleep 0.5
+    systemctl start desktop-session.service
+}
+
+write_gpu_stack() {
+    local target="$1"
+    local cur_session="gnome"
+    if [ -f "$CONF" ]; then
+        cur_session="$(grep -E '^DESKTOP_SESSION=' "$CONF" | tail -n 1 | cut -d= -f2 || echo gnome)"
+        [ -n "$cur_session" ] || cur_session="gnome"
+    fi
+    if [ "$target" = "panvk" ] && [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then
+        echo "ERROR: /opt/u2604-panvk/panfrost_icd.aarch64.json not found" >&2
+        exit 1
+    fi
+    if [ "$target" = "panfrost" ]; then
+        if [ ! -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ]; then
+            echo "ERROR: /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so not found" >&2
+            exit 1
+        fi
+        if [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then
+            echo "ERROR: /opt/u2604-panvk/panfrost_icd.aarch64.json not found (Vulkan)" >&2
+            exit 1
+        fi
+    fi
+    cat > "$CONF" <<CFG
+# Available DESKTOP_SESSION: gnome, niri
+# Available GPU_STACK: panvk, panfrost, bridge
+DESKTOP_SESSION=${cur_session}
+GPU_STACK=${target}
+CFG
+    restart_desktop_clean
+    echo "Switched desktop GPU_STACK to: $target (session=$cur_session)"
+}
+
+case "$ACTION" in
+    status) show_status ;;
+    panvk|panfrost|bridge)
+        [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo u2604-gpu-stack $ACTION" >&2; exit 1; }
+        write_gpu_stack "$ACTION"
+        ;;
+    *) echo "Usage: u2604-gpu-stack <status|panvk|panfrost|bridge>" >&2; exit 1 ;;
+esac

@@ -1,0 +1,54 @@
+#!/bin/bash
+# panfrost-run — 用隔离的 Native Gallium Panfrost（7e6aeeb）跑 GL/GLES 应用，
+# 同时把 Vulkan 保持指向 PanVK（d840285，/opt/u2604-panvk/panfrost_icd.aarch64.json）。
+#
+# 设计要点：
+#   * GL/GLES/Wayland-EGL 走 /opt/u2604-panfrost-exp/（Native Panfrost，直驱 kbase）；
+#   * Vulkan 只有 PanVK 一条可用路径（本机 /dev/dri 无 renderD128），故 VK_DRIVER_FILES
+#     固定为 PanVK ICD，绝不指向 panfrost-exp；
+#   * 从继承的 LD_LIBRARY_PATH 中剔除其它 Mesa 栈（panvk / mali-stack），避免混栈；
+#   * MESA_LOADER_DRIVER_OVERRIDE=panfrost + PAN_KMOD_RESTRICT_TO_BACKENDS=kbase。
+# 用法：panfrost-run <cmd...>；不带参数进入交互 shell。
+set -u
+
+PF_ROOT=/opt/u2604-panfrost-exp
+PANVK_ICD=/opt/u2604-panvk/panfrost_icd.aarch64.json
+export PF_ROOT
+
+_CLEAN_LD=""
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    IFS=':' read -ra _PARTS <<< "$LD_LIBRARY_PATH"
+    for _p in "${_PARTS[@]}"; do
+        case "$_p" in
+            ""|"$PF_ROOT/lib"|/opt/u2604-panvk/lib|/opt/mali-stack/*) ;;
+            *) _CLEAN_LD="${_CLEAN_LD:+$_CLEAN_LD:}$_p" ;;
+        esac
+    done
+fi
+export LD_LIBRARY_PATH="$PF_ROOT/lib${_CLEAN_LD:+:$_CLEAN_LD}"
+
+export LIBGL_DRIVERS_PATH="$PF_ROOT/lib/dri"
+export GBM_BACKENDS_PATH="$PF_ROOT/lib/gbm"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$PF_ROOT/share/glvnd/egl_vendor.d/50_mesa.json"
+export __GLX_VENDOR_LIBRARY_NAME=mesa
+
+# Native Panfrost 走 Gallium 直连，绝不能残留 zink
+unset GALLIUM_DRIVER
+export MESA_LOADER_DRIVER_OVERRIDE=panfrost
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+
+export PANFROST_KBASE_DEVICE="${PANFROST_KBASE_DEVICE:-/dev/mali0}"
+export PAN_KMOD_RESTRICT_TO_BACKENDS=kbase
+
+# Vulkan：PanVK d840285
+export VK_DRIVER_FILES="$PANVK_ICD"
+export VK_ICD_FILENAMES="$PANVK_ICD"
+export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
+
+if [ $# -eq 0 ]; then
+    echo "[panfrost-run] GL/GLES=$PF_ROOT (Native Panfrost 7e6aeeb); Vulkan=$PANVK_ICD (PanVK d840285); 'exit' to leave"
+    export PS1='[panfrost-run] \u@\h:\w\$ '
+    exec /bin/bash -i
+fi
+exec "$@"

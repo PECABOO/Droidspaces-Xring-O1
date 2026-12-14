@@ -1,0 +1,34 @@
+Windows Registry Editor Version 5.00
+
+; ===========================================================================
+; u2604-wine-polish :: audio-pulse.reg  (schema 1)
+;
+; 作用：把 Wine 的音频驱动从「自动探测（可能落到 ALSA 直通）」钉死到
+;       winepulse（PulseAudio / PipeWire-pulse 后端），避免：
+;         - ALSA 直通抢占 dmix/pipewire-alsa 设备导致无声；
+;         - 设备采样率不匹配（44.1k 源 -> 48k 设备）时整段静音。
+;
+; 48 kHz 对齐策略（本文件只负责第 1 步，其余由 wine-u2604 与宿主共同保证）：
+;   1) 注册表：Audio=pulse  —— 强制走 winepulse，交给宿主混音器重采样；
+;   2) 启动器：wine-u2604 导出 PULSE_SERVER / PULSE_LATENCY_MSEC=60，
+;      并把 PULSE_PROP 标记为本应用，便于 pavucontrol 里识别与调音量；
+;   3) 宿主侧：PulseAudio/PipeWire 默认采样率应为 48000
+;      （`pactl info | grep 'Sample Specification'`，smoke 测试 T13 会核对）。
+;
+; 注意：本文件不写入任何「播放/测试音」相关内容，导入过程完全静默，
+;       u2604-wine-smoke.sh 只做设备枚举，绝不调用 Play/PlaySound。
+; ===========================================================================
+
+
+; ---------------------------------------------------------------------------
+; 1) 用户级驱动选择（winecfg 音频页写的也是这里，HKCU 优先）
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Software\Wine\Drivers]
+"Audio"="pulse"
+
+
+; ---------------------------------------------------------------------------
+; 2) 机器级兜底（某些以服务/其他用户身份启动的场景只读 HKLM）
+; ---------------------------------------------------------------------------
+[HKEY_LOCAL_MACHINE\Software\Wine\Drivers]
+"Audio"="pulse"

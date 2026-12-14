@@ -31,10 +31,17 @@
 | [`kernel-6.18-kabi-report.md`](kernel-6.18-kabi-report.md) | GKI 6.18.21 开启 Droidspaces 所需 namespace 的完整 kABI 分析：官方补丁在 6.18 上的适配性（含 hunk offset）、5 个 CONFIG 逐个的 ABI 影响评估、`KBUILD_GENDWARFKSYMS_STABLE` 机制、KernelSU LKM 的 kallsyms 预绑定原理、推荐构建方案 |
 | [`userspace-architecture-report.md`](userspace-architecture-report.md) | 用户态全栈调研：Droidspaces v7.2.0 的 release / 安装 / 配置键 / Anland 集成、Anland 的 niri producer 与 Ubuntu 26.04 打包、Mali 栈 bundle 的 glibc 版本核对、niri/Xwayland 的构建细节 |
 | [`container-recovery.md`](container-recovery.md) | `ubuntu2604` 从零重建恢复：误删止损（路径级）、64 GB 稀疏镜像、`nosnap.pref` + PackageKit polkit 授权、`zh_CN.UTF-8` + `Asia/Shanghai`、三个「装完就可能被换掉」的复核项、容器操作红线 |
-| [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.1.0.zip` 模块与 5 守护、内置软件表、脱敏清单、许可归属 |
-| [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：直刷 `noksu-ds` 内核 vs 姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（USER_NS 增强档）与 `stable-nouserns-v1.2.6`（无 USER_NS 稳定档）对比、资产 SHA-256、配合 `v1.1.0` 安装流程与熔断运维命令 |
+| [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.2.0.zip` 模块与宿主守护、内置软件表、脱敏清单、许可归属 |
+| [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：直刷 `noksu-ds` 内核 vs 姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（USER_NS 增强档）与 `stable-nouserns-v1.2.6`（无 USER_NS 稳定档）对比、资产 SHA-256、配合安装流程与熔断运维命令 |
 
-### 四、实测报告（`docs/reports/`）
+### 四、实操指南（`docs/guides/`）
+
+| 文件 | 内容 |
+|---|---|
+| [`guides/平板本地编译与外设直通指南.md`](guides/平板本地编译与外设直通指南.md) | T26 容器内本地编译 AOSP `6.18.21` 树外模块（`ch341`/`cp210x`/`pl2303`、`kCFI`/`BTI`/`MODVERSIONS` 静态审计）、外接 USB/串口 udev 放行与内部 UFS 分区隐藏、原生 `seat0` Polkit 授权 |
+| [`guides/容器空间在线回收指南.md`](guides/容器空间在线回收指南.md) | T25 稀疏 `rootfs.img`（`ext4 → loop → f2fs`）在线 `fstrim -v /` 与每周自动回收定时任务配置 |
+
+### 五、实测报告（`docs/reports/`）
 
 | 文件 | 内容 |
 |---|---|
@@ -52,7 +59,7 @@
 | [`chinese-ime-report.md`](reports/chinese-ime-report.md) | 原生中文拼音输入法（IBus + libpinyin） |
 | [`hscroll-fix-report.md`](reports/hscroll-fix-report.md) | 双指水平滚动反向修复 |
 
-### 五、资产清单
+### 六、资产清单
 
 | 文件 | 内容 |
 |---|---|
@@ -78,6 +85,8 @@
 配合 [`container/mutter-anland/README.md`](../container/mutter-anland/README.md)
 与 [`container/xwayland/README.md`](../container/xwayland/README.md) 里的
 「必读」小节。
+
+**外设直通 / 本地编 `.ko` / 回收容器空间** → [`guides/平板本地编译与外设直通指南.md`](guides/平板本地编译与外设直通指南.md)（配合 [`container/kbuild-tools/README.md`](../container/kbuild-tools/README.md)）与 [`guides/容器空间在线回收指南.md`](guides/容器空间在线回收指南.md)。
 
 ## 文档里的坐标约定
 

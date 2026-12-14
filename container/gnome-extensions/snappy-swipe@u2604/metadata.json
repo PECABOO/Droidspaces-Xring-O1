@@ -1,0 +1,8 @@
+{
+  "uuid": "snappy-swipe@u2604",
+  "name": "Snappy Workspace Swipe",
+  "description": "Removes the cooldown between consecutive 3-finger workspace swipes on the Xiaomi magnetic-keyboard touchpad. GNOME Shell settles a workspace switch with a 100-400ms deceleration animation and refuses new gestures while that animation runs; this makes the settle short, lets a new swipe interrupt it immediately, and re-arms the tracker as soon as the finger lifts.",
+  "shell-version": ["50"],
+  "version": 1,
+  "settings-schema": "org.gnome.shell.extensions.snappy-swipe-u2604"
+}

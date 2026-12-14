@@ -1,0 +1,406 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sun, 6 Dec 2026 21:59:00 +0800
+# Subject: xring-o1: async KCPU sync_file present sync + skip wl_display_sync at SwapInterval 0
+#
+# kbase has no dma-buf fence, so panfrost_flush() blocked the CPU on
+# kbase_csf_wait() at every end-of-frame flush to keep the compositor from
+# sampling a half-rendered dma_heap BO.
+#
+# Publish the last CS target as a sync_file instead and let implicit dma-buf
+# sync do the waiting: panfrost_flush_resource() records the back buffer,
+# and the end-of-frame flush enqueues a CQS wait on the queue seqno cell
+# followed by a KCPU fence signal, then attaches the resulting fd with
+# DMA_BUF_IOCTL_IMPORT_SYNC_FILE on the BO's dma-buf.  This mirrors the
+# KCPU export path in panvk_wsi.c.  Any failure falls back to the blocking
+# wait, so presentation stays tear-free either way.
+#
+# Also skip the unconditional wl_display_sync() in dri2_wl_swap_buffers()
+# on the kbase Panfrost path when SwapInterval == 0, matching
+# dri2_wl_kopper_swap_buffers(); wait_for_free_buffer() still bounds the
+# swap chain.
+#
+# PANFROST_KBASE_NO_SWAP_WAIT=1 still skips sync entirely, and
+# PANFROST_KBASE_SYNC_WAIT=1 forces the old blocking wait for A/B runs.
+# PANFROST_KBASE_LOG_SYNC=1 prints a one-shot async/fallback count.
+#
+# Generated-by: LLM
+# (cherry picked from commit 6aa84911b03b4bd935ecd092936764ff9c30b544)
+diff --git a/src/egl/drivers/dri2/platform_wayland.c b/src/egl/drivers/dri2/platform_wayland.c
+index 7bacc36d..b273277a 100644
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -1789,6 +1789,8 @@ try_damage_buffer(struct dri2_egl_surface *dri2_surf, const EGLint *rects,
+    return EGL_TRUE;
+ }
+ 
++static bool dri2_wl_has_kbase_panfrost(const char **out_dev);
++
+ static int
+ throttle(struct dri2_egl_display *dri2_dpy,
+          struct dri2_egl_surface *dri2_surf)
+@@ -1920,8 +1922,16 @@ dri2_wl_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
+    /* If we're not waiting for a frame callback then we'll at least throttle
+     * to a sync callback so that we always give a chance for the compositor to
+     * handle the commit and send a release event before checking for a free
+-    * buffer */
+-   if (dri2_surf->throttle_callback == NULL) {
++    * buffer.
++    *
++    * kbase Panfrost with SwapInterval == 0 has already published the frame
++    * through an async sync_file on the dma-buf, so there is nothing to wait
++    * for here: skip the forced wl_display_sync round trip and let
++    * wait_for_free_buffer() alone bound the swap chain, matching
++    * dri2_wl_kopper_swap_buffers(). */
++   if (dri2_surf->throttle_callback == NULL &&
++       !(dri2_surf->base.SwapInterval == 0 &&
++         dri2_wl_has_kbase_panfrost(NULL))) {
+       dri2_surf->throttle_callback = wl_display_sync(dri2_surf->wl_dpy_wrapper);
+       wl_callback_add_listener(dri2_surf->throttle_callback, &throttle_listener,
+                                dri2_surf);
+diff --git a/src/gallium/drivers/panfrost/pan_bo.c b/src/gallium/drivers/panfrost/pan_bo.c
+index 8a725400..81ff4e86 100644
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -22,6 +22,7 @@
+ 
+ #ifdef HAVE_PAN_KMOD_KBASE
+ #include "kmod/kbase_csf.h"
++#include "kmod/kbase_kmod.h"
+ #include "util/os_time.h"
+ #endif
+ 
+@@ -583,6 +584,17 @@ panfrost_bo_export(struct panfrost_bo *bo)
+    return ret;
+ }
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++int
++panfrost_bo_kbase_dmabuf_fd(struct panfrost_bo *bo)
++{
++   if (!bo || !panfrost_is_kbase(bo->dev))
++      return -1;
++
++   return kbase_kmod_bo_dmabuf_fd(bo->kmod_bo);
++}
++#endif
++
+ struct panfrost_bo *
+ panfrost_bo_from_kmod_bo(struct panfrost_device *dev,
+                          struct pan_kmod_bo *kmod_bo)
+diff --git a/src/gallium/drivers/panfrost/pan_bo.h b/src/gallium/drivers/panfrost/pan_bo.h
+index abd2e99a..992da2cf 100644
+--- a/src/gallium/drivers/panfrost/pan_bo.h
++++ b/src/gallium/drivers/panfrost/pan_bo.h
+@@ -128,6 +128,11 @@ struct panfrost_bo *panfrost_bo_create(struct panfrost_device *dev, size_t size,
+ int panfrost_bo_mmap(struct panfrost_bo *bo);
+ struct panfrost_bo *panfrost_bo_import(struct panfrost_device *dev, int fd);
+ int panfrost_bo_export(struct panfrost_bo *bo);
++#ifdef HAVE_PAN_KMOD_KBASE
++/* Borrow the dma-buf fd backing a BO on kbase, or -1.  Read-only: the fd
++ * belongs to the BO and must not be closed or dup'ed by the caller. */
++int panfrost_bo_kbase_dmabuf_fd(struct panfrost_bo *bo);
++#endif
+ void panfrost_bo_cache_evict_all(struct panfrost_device *dev);
+ 
+ const char *panfrost_bo_replace_label(struct panfrost_bo *bo, const char *label,
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 8ec9f62b..92ab2039 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <errno.h>
++#include <inttypes.h>
+ #include <poll.h>
+ 
+ #include "pan_bo.h"
+@@ -35,6 +36,9 @@
+ #ifdef HAVE_PAN_KMOD_KBASE
+ #include "kmod/kbase_csf.h"
+ #include "panvk_kbase_dvfs.h"
++#include "kmod/kbase_kmod.h"
++#include "drm-uapi/dma-buf.h"
++#include "util/u_debug.h"
+ #endif
+ #include "decode.h"
+ #include "pan_blitter.h"
+@@ -59,6 +63,109 @@ panfrost_writes_point_size(struct panfrost_context *ctx)
+ 
+ /* The entire frame is in memory -- send it off to the kernel! */
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++/* kbase has no dma-buf fence, so a compositor can start sampling the dma_heap
++ * BO the moment we attach it.  Rather than blocking the CPU until the queue
++ * drained the frame, publish the last CS target as a sync_file and attach it
++ * to the presented dma-buf, so the compositor's implicit sync does the waiting
++ * for us.  Mirrors panvk_wsi.c's KCPU export path.
++ *
++ * PANFROST_KBASE_NO_SWAP_WAIT=1 skips synchronisation entirely (debug only),
++ * PANFROST_KBASE_SYNC_WAIT=1 forces the old blocking kbase_csf_wait so the two
++ * paths can be A/B compared, and PANFROST_KBASE_LOG_SYNC=1 prints a one-shot
++ * summary of async vs fallback counts.
++ */
++static struct {
++   uint64_t async_ok;
++   uint64_t fallback_cpu_wait;
++   bool reported;
++} kbase_sync_stats;
++
++static void
++panfrost_kbase_log_sync(void)
++{
++   if (!debug_get_bool_option("PANFROST_KBASE_LOG_SYNC", false))
++      return;
++
++   if (kbase_sync_stats.reported)
++      return;
++
++   kbase_sync_stats.reported = true;
++   mesa_logi("panfrost: kbase async sync_file: async_ok=%" PRIu64
++             " fallback_cpu_wait=%" PRIu64 "\n",
++             kbase_sync_stats.async_ok, kbase_sync_stats.fallback_cpu_wait);
++}
++
++static void
++panfrost_kbase_cpu_wait(struct panfrost_context *ctx)
++{
++   int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
++                             &ctx->csf.kbase_last_target, UINT64_MAX);
++   if (wret <= 0 && !(wret < 0 && errno == ECANCELED))
++      mesa_loge("panfrost: kbase swap wait failed (ret=%d, errno=%d)\n",
++                wret, errno);
++}
++
++/* Enqueue a CQS wait on the queue's seqno cell followed by a fence signal, and
++ * hand the resulting sync_file to the dma-buf backing `bo`.  Returns true when
++ * the sync_file was imported, false when the caller must fall back to a CPU
++ * wait. */
++static bool
++panfrost_kbase_async_sync(struct panfrost_context *ctx,
++                          struct panfrost_device *dev, struct panfrost_bo *bo)
++{
++   uint64_t seqno_va = kbase_csf_queue_seqno_va(ctx->csf.kbase_queue);
++   int dmabuf_fd = panfrost_bo_kbase_dmabuf_fd(bo);
++   int sync_fd = -1;
++
++   if (!seqno_va || (seqno_va & 15) || dmabuf_fd < 0 || !dev->kmod.kbase_csf)
++      return false;
++
++   if (!ctx->csf.kbase_kcpu && !ctx->csf.kbase_kcpu_failed) {
++      ctx->csf.kbase_kcpu = kbase_csf_kcpu_create(dev->kmod.kbase_csf);
++      if (!ctx->csf.kbase_kcpu)
++         ctx->csf.kbase_kcpu_failed = true;
++   }
++
++   if (!ctx->csf.kbase_kcpu)
++      return false;
++
++   /* Wait until the CS queue's seqno exceeds target - 1, i.e. until the last
++    * submitted stream has retired. */
++   struct base_cqs_wait_operation_info obj = {
++      .addr = seqno_va,
++      .val = ctx->csf.kbase_last_target - 1,
++      .operation = BASEP_CQS_WAIT_OPERATION_GT,
++      .data_type = BASEP_CQS_DATA_TYPE_U64,
++   };
++   struct base_kcpu_command command = {
++      .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
++      .info.cqs_wait_operation = {
++         .objs = (uint64_t)(uintptr_t)&obj,
++         .nr_objs = 1,
++      },
++   };
++
++   if (kbase_csf_kcpu_enqueue(ctx->csf.kbase_kcpu, &command))
++      return false;
++
++   if (kbase_csf_kcpu_fence_signal(ctx->csf.kbase_kcpu, &sync_fd)) {
++      if (sync_fd >= 0)
++         close(sync_fd);
++      return false;
++   }
++
++   struct dma_buf_import_sync_file import = {
++      .flags = DMA_BUF_SYNC_RW,
++      .fd = sync_fd,
++   };
++   int ret = pan_kmod_ioctl(dmabuf_fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
++   close(sync_fd);
++
++   return ret == 0;
++}
++#endif
++
+ void
+ panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
+                unsigned flags)
+@@ -72,19 +179,25 @@ panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
+    panfrost_flush_all_batches(ctx, "Gallium flush");
+ 
+ #ifdef HAVE_PAN_KMOD_KBASE
+-   /* kbase has no dma-buf fence: the compositor can start sampling the
+-    * dma_heap BO as soon as we attach it.  Block until the queue drained the
+-    * frame so mutter-anland never reads a half-rendered buffer.  This mirrors
+-    * panvk's wait_present_before_queue=true.  Set
+-    * PANFROST_KBASE_NO_SWAP_WAIT=1 to opt out. */
+    if (panfrost_is_kbase(dev) && (flags & PIPE_FLUSH_END_OF_FRAME) &&
+        ctx->csf.kbase_queue && ctx->csf.kbase_last_target > 0 &&
+        !debug_get_bool_option("PANFROST_KBASE_NO_SWAP_WAIT", false)) {
+-      int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
+-                                &ctx->csf.kbase_last_target, UINT64_MAX);
+-      if (wret <= 0 && !(wret < 0 && errno == ECANCELED))
+-         mesa_loge("panfrost: kbase swap wait failed (ret=%d, errno=%d)\n",
+-                   wret, errno);
++      bool synced = false;
++
++      if (!debug_get_bool_option("PANFROST_KBASE_SYNC_WAIT", false) &&
++          ctx->kbase_present_bo)
++         synced = panfrost_kbase_async_sync(ctx, dev, ctx->kbase_present_bo);
++
++      if (synced) {
++         kbase_sync_stats.async_ok++;
++      } else {
++         kbase_sync_stats.fallback_cpu_wait++;
++         panfrost_kbase_cpu_wait(ctx);
++      }
++
++      panfrost_kbase_log_sync();
++      panfrost_bo_unreference(ctx->kbase_present_bo);
++      ctx->kbase_present_bo = NULL;
+    }
+ #endif
+ 
+@@ -673,6 +786,11 @@ panfrost_destroy(struct pipe_context *pipe)
+       panfrost->in_sync_fd = -1;
+    }
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++   panfrost_bo_unreference(panfrost->kbase_present_bo);
++   panfrost->kbase_present_bo = NULL;
++#endif
++
+    if (!panfrost_is_kbase(dev))
+       pan_kmod_sync_destroy(dev->kmod.dev, panfrost->syncobj);
+    ralloc_free(pipe);
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index dfdc0cdb..e30e5129 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -245,6 +245,12 @@ struct panfrost_context {
+    int in_sync_fd;
+    uint32_t in_sync_obj;
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++   /* Back buffer handed over by panfrost_flush_resource(), waiting for the
++    * end-of-frame flush to attach the async sync_file to its dma-buf. */
++   struct panfrost_bo *kbase_present_bo;
++#endif
++
+    union {
+       struct panfrost_csf_context csf;
+       struct panfrost_jm_context jm;
+diff --git a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
+index 98fe0e16..1e1e6f8b 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -2743,6 +2743,12 @@ GENX(csf_cleanup_context)(struct panfrost_context *ctx)
+          ctx->csf.kbase_queue = NULL;
+       }
+ 
++      if (ctx->csf.kbase_kcpu) {
++         kbase_csf_kcpu_destroy(ctx->csf.kbase_kcpu);
++         ctx->csf.kbase_kcpu = NULL;
++      }
++      ctx->csf.kbase_kcpu_failed = false;
++
+       if (ctx->csf.kbase_group) {
+          kbase_csf_group_unref(ctx->csf.kbase_group);
+          ctx->csf.kbase_group = NULL;
+diff --git a/src/gallium/drivers/panfrost/pan_csf.h b/src/gallium/drivers/panfrost/pan_csf.h
+index 60b0d01b..adc3cf52 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.h
++++ b/src/gallium/drivers/panfrost/pan_csf.h
+@@ -17,6 +17,7 @@ struct cs_load_store_tracker;
+ #ifdef HAVE_PAN_KMOD_KBASE
+ struct kbase_csf_group;
+ struct kbase_csf_queue;
++struct kbase_csf_kcpu;
+ struct kbase_kmod_heap;
+ #endif
+ 
+@@ -128,6 +129,11 @@ struct panfrost_csf_context {
+    bool kbase_dvs_enabled;
+    uint64_t kbase_last_target;
+    uint32_t kbase_last_flush_id;
++   /* Context-lifetime KCPU queue used to turn the last submitted CS target
++    * into a sync_file for implicit dma-buf sync.  NULL once creation failed:
++    * the caller then falls back to a CPU wait. */
++   struct kbase_csf_kcpu *kbase_kcpu;
++   bool kbase_kcpu_failed;
+ #endif
+ };
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+index dc8817aa..53506263 100644
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -537,7 +537,21 @@ panfrost_resource_get_param(struct pipe_screen *pscreen,
+ static void
+ panfrost_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
+ {
+-   /* TODO */
++#ifdef HAVE_PAN_KMOD_KBASE
++   struct panfrost_context *ctx = pan_context(pctx);
++   struct panfrost_resource *pres = pan_resource(prsc);
++
++   /* dri_drawable.c calls flush_resource() on the back buffer right before
++    * pipe->flush(..., PIPE_FLUSH_END_OF_FRAME).  Remember the BO so the
++    * end-of-frame flush can attach the async sync_file to its dma-buf.
++    * Taking a reference keeps the BO (and its dmabuf fd) alive across the
++    * flush; panfrost_flush() drops it again. */
++   if (panfrost_is_kbase(pan_device(pctx->screen)) && pres->bo) {
++      panfrost_bo_reference(pres->bo);
++      panfrost_bo_unreference(ctx->kbase_present_bo);
++      ctx->kbase_present_bo = pres->bo;
++   }
++#endif
+ }
+ 
+ static inline bool
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 16c7837c..cdb81d41 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -1257,6 +1257,14 @@ kbase_kmod_bo_gpu_va(struct pan_kmod_bo *bo)
+    return container_of(bo, struct kbase_kmod_bo, base)->gpu_va;
+ }
+ 
++int
++kbase_kmod_bo_dmabuf_fd(struct pan_kmod_bo *bo)
++{
++   if (!bo || bo->dev->ops != &kbase_kmod_ops)
++      return -1;
++   return container_of(bo, struct kbase_kmod_bo, base)->dmabuf_fd;
++}
++
+ /* Cache maintenance on a BO.
+  *
+  * NO_MMAP normally means "no CPU mapping to touch", so syncing is pointless.
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.h b/src/panfrost/lib/kmod/kbase_kmod.h
+index cb4b722d..ee9a20a7 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.h
++++ b/src/panfrost/lib/kmod/kbase_kmod.h
+@@ -29,6 +29,11 @@ uint64_t kbase_kmod_bo_gpu_va(struct pan_kmod_bo *bo);
+ int kbase_kmod_bo_sync(struct pan_kmod_bo *bo, uint64_t offset, uint64_t size,
+                        enum pan_kmod_bo_sync_type type);
+ 
++/* Borrow the dma-buf fd backing a BO, or -1 if it has none.  The fd stays
++ * owned by the BO: the caller must not close or dup it, and must not use it
++ * after the BO is freed. */
++int kbase_kmod_bo_dmabuf_fd(struct pan_kmod_bo *bo);
++
+ struct kbase_kmod_heap;
+ struct kbase_kmod_alias;
+ 

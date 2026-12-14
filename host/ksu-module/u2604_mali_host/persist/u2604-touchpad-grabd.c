@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * u2604-touchpad-grabd - Android host-side exclusive grab daemon for the
  * magnetic keyboard touchpad ("Xiaomi Touch", normally /dev/input/event10).
@@ -6,13 +7,30 @@
  *
  *     grab enabled (touchpad-grab on)   AND
  *     a container bridge client is connected on touchpad.sock  AND
- *     com.anland.consumer is in the foreground (oom_score_adj == 0)  AND
- *     the screen is on (panel0-backlight brightness > 0)
+ *     com.anland.consumer has the input focus  AND
+ *     the screen is on (panel0-backlight brightness > 0)  AND
+ *     *** the focused window is really FULLSCREEN ***
  *
- * As soon as any of those drops the fd is revoked atomically with EVIOCREVOKE
- * (falling back to EVIOCGRAB,0) and closed, so the touchpad is handed straight
- * back to HyperOS. The host never reads from the grabbed fd - the container
- * owns reading through the SCM_RIGHTS-transferred descriptor.
+ * FULLSCREEN-ONLY (T19-FS)
+ * ------------------------
+ * Unlike the keyboard daemon, this daemon may never grab in a HyperOS small
+ * window: once EVIOCGRAB is held, HyperOS stops seeing the touchpad, so the
+ * pointer cannot be moved out of the window to click another app or a title
+ * bar - the pointer is pinned. oom_score_adj is not enough to tell the two
+ * cases apart, because HyperOS parks *both* a fullscreen Anland and a focused
+ * Freeform Anland at 0 (and a non-focused small window at 101/102). So:
+ *
+ *     oom_score_adj != 0            -> release, no probe at all
+ *     oom_score_adj == 0            -> ask `dumpsys window displays`
+ *     probe says mode=fullscreen    -> grab
+ *     anything else / no answer yet -> release (fail-safe, never lock first)
+ *
+ * u2604_focus.h does the work (the same module u2604-kbd-grabd uses, with
+ * require_fullscreen=1 here and 0 there, so the keyboard behaviour is
+ * untouched). As soon as any condition drops the fd is revoked atomically with
+ * EVIOCREVOKE (falling back to EVIOCGRAB,0) and closed, so the touchpad is
+ * handed straight back to HyperOS. The host never reads from the grabbed fd -
+ * the container owns reading through the SCM_RIGHTS-transferred descriptor.
  *
  * Sockets (both inside /data/local/tmp/mb-sock-ubuntu2604, bind-mounted into
  * the ubuntu2604 container as /opt/mb-sock):
@@ -45,6 +63,7 @@
 #include <linux/input.h>
 
 #include "u2604_tp_proto.h"
+#include "u2604_focus.h"
 
 #ifndef EVIOCREVOKE
 #define EVIOCREVOKE _IOW('E', 0x91, int)
@@ -92,6 +111,15 @@ static int g_ev_fd = -1;
 static pid_t g_anland_pid;
 static int   g_anland_fg;
 static int   g_screen_on = 1;
+static int   g_anland_oom = -1;      /* last oom_score_adj, -1 = unknown */
+static int   g_focus_mode = U2604_FOCUS_MODE_OFF;
+static int   g_focus_status = U2604_FOCUS_PROBE_NONE;
+static int   g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
+static int   g_focus_logged_mode = -1;
+
+/* Focus resolution (T19): fast path + small-window dumpsys probe. */
+static u2604_focus         g_focus;
+static u2604_focus_dumpsys g_focus_probe;
 
 struct ctl_conn {
 	int fd;
@@ -341,12 +369,30 @@ static void update_anland(void)
 	if (g_anland_pid > 0) {
 		char path[64];
 		snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)g_anland_pid);
-		if (read_int_file(path, &oom) == 0)
-			g_anland_fg = (oom == 0);
-		else
-			g_anland_fg = 0;
+		if (read_int_file(path, &oom) != 0)
+			oom = -1;   /* unreadable: treat as "not running" */
 	} else {
-		g_anland_fg = 0;
+		oom = -1;
+	}
+
+	{
+		u2604_focus_result fr;
+		int fg = u2604_focus_eval(&g_focus, oom, g_screen_on, &fr);
+
+		g_anland_oom = oom;
+		g_focus_mode = fr.mode;
+		g_focus_status = fr.status;
+		g_focus_window_mode = fr.window_mode;
+		if (fr.mode != g_focus_logged_mode ||
+		    (fr.mode == U2604_FOCUS_MODE_FREEFORM &&
+		     fg != g_anland_fg)) {
+			logmsg("focus: mode=%s window=%s oom=%d fg=%d (%s)",
+			       u2604_focus_mode_name(fr.mode),
+			       u2604_focus_window_mode_name(fr.window_mode),
+			       oom, fg, fr.reason ? fr.reason : "?");
+			g_focus_logged_mode = fr.mode;
+		}
+		g_anland_fg = fg;
 	}
 }
 
@@ -505,7 +551,9 @@ static void status_line(char *buf, size_t len, const char *prefix)
 {
 	snprintf(buf, len,
 		 "%senabled=%d grabbed=%d client_connected=%d anland_fg=%d "
-		 "screen_on=%d anland_pid=%d device=%s (%s)\n",
+		 "screen_on=%d anland_pid=%d device=%s (%s)"
+		 " focus=%s window_mode=%s oom=%d probe=%s probes=%lu "
+		 "require_fullscreen=%d\n",
 		 prefix,
 		 g_enabled,
 		 g_ev_fd >= 0 ? 1 : 0,
@@ -514,7 +562,13 @@ static void status_line(char *buf, size_t len, const char *prefix)
 		 g_screen_on,
 		 (int)g_anland_pid,
 		 g_dev_path[0] ? g_dev_path : "(none)",
-		 g_dev_name[0] ? g_dev_name : "none");
+		 g_dev_name[0] ? g_dev_name : "none",
+		 u2604_focus_mode_name(g_focus_mode),
+		 u2604_focus_window_mode_name(g_focus_window_mode),
+		 g_anland_oom,
+		 u2604_focus_probe_name(g_focus_status),
+		 g_focus.n_probes,
+		 g_focus.require_fullscreen);
 }
 
 static void handle_ctl_line(int fd, char *line)
@@ -623,13 +677,14 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: u2604-touchpad-grabd [--socket PATH] [--ctl PATH]\n"
 		"                             [--log PATH] [--pidfile PATH]\n"
-		"                             [--enabled 0|1]\n");
+		"                             [--enabled 0|1] [--probe-focus]\n");
 }
 
 int main(int argc, char **argv)
 {
 	struct sigaction sa;
-	struct pollfd pfds[4 + MAX_CTL_CONNS];
+	struct pollfd pfds[5 + MAX_CTL_CONNS];
+	int probe_only = 0;
 	int i;
 
 	for (i = 1; i < argc; i++) {
@@ -643,6 +698,8 @@ int main(int argc, char **argv)
 			g_pidfile = argv[++i];
 		else if (strcmp(argv[i], "--enabled") == 0 && i + 1 < argc)
 			g_enabled = atoi(argv[++i]) ? 1 : 0;
+		else if (strcmp(argv[i], "--probe-focus") == 0)
+			probe_only = 1;
 		else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
 			usage();
 			return 0;
@@ -662,9 +719,42 @@ int main(int argc, char **argv)
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
 
+	/*
+	 * T19-FS focus resolution. The touchpad is fullscreen-only: a grab in a
+	 * HyperOS small window pins the pointer inside that window, so the
+	 * daemon's built-in default is require_fullscreen=1.
+	 * U2604_FOCUS_REQUIRE_FULLSCREEN=0|1 still overrides it for an operator,
+	 * and the keyboard daemon keeps the default at 0 (100% T19 behaviour).
+	 */
+	u2604_focus_init(&g_focus, ANLAND_CMDLINE);
+	u2604_focus_default_fullscreen(&g_focus, 1);
+	u2604_focus_dumpsys_init(&g_focus_probe, g_focus.package,
+				 U2604_FOCUS_CMD_DEFAULT);
+	/* The early stop has to wait for the `* Task{` block as well. */
+	u2604_focus_dumpsys_require_fullscreen(&g_focus_probe,
+					       g_focus.require_fullscreen);
+	{
+		u2604_focus_backend be;
+		u2604_focus_dumpsys_ops(&be, &g_focus_probe);
+		u2604_focus_set_backend(&g_focus, &be);
+	}
+
+	if (probe_only) {
+		/* One-shot: run the small-window probe now and print what it
+		 * saw. Exit 0 = focused, 1 = focus elsewhere, 2 = unknown. */
+		int v = u2604_focus_report(&g_focus_probe, &g_focus, stdout);
+		return v > 0 ? 0 : (v == 0 ? 1 : 2);
+	}
+
 	write_pidfile();
 	logmsg("u2604-touchpad-grabd starting (enabled=%d data=%s ctl=%s)",
 	       g_enabled, g_data_sock, g_ctl_sock);
+	logmsg("focus: package=%s interval=%dms timeout=%dms ttl=%dms band=%d..%d%s",
+	       g_focus.package, g_focus.interval_ms, g_focus.timeout_ms,
+	       g_focus.ttl_ms, g_focus.oom_lo, g_focus.oom_hi,
+	       g_focus.enable ? "" : " (probe disabled)");
+	logmsg("focus: require_fullscreen=%d (grab only when oom=0 and the focused task is mode=fullscreen)",
+	       g_focus.require_fullscreen);
 
 	g_listen_fd = make_unix_socket(g_data_sock, SOCK_SEQPACKET, 1);
 	if (g_listen_fd < 0)
@@ -676,8 +766,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	update_anland();
 	update_screen();
+	update_anland();
 	discover_device();
 
 	while (!g_stop) {
@@ -716,11 +806,20 @@ int main(int argc, char **argv)
 			nfds++;
 		}
 
+		/* The small-window focus probe's pipe, -1 when idle (poll
+		 * ignores negative descriptors, so this slot is always safe). */
+		pfds[nfds].fd = u2604_focus_probe_fd(&g_focus);
+		pfds[nfds].events = POLLIN;
+		nfds++;
+
 		rc = poll(pfds, (nfds_t)nfds, TICK_MS);
 		if (rc < 0 && errno != EINTR) {
 			logmsg("poll failed: %s", strerror(errno));
 			break;
 		}
+
+		/* ---- finish a small-window focus probe if it has an answer --- */
+		(void)u2604_focus_service(&g_focus);
 
 		/* ---- data listener: a container bridge wants to connect ---- */
 		if (pfds[idx_listen].revents & POLLIN) {
@@ -829,8 +928,9 @@ int main(int argc, char **argv)
 		}
 
 		/* ---- periodic environment refresh ---- */
-		update_anland();
+		/* Screen first: "screen off" overrides the focus decision. */
 		update_screen();
+		update_anland();
 
 		if (g_ev_fd >= 0) {
 			struct stat st;
@@ -863,6 +963,7 @@ int main(int argc, char **argv)
 	}
 
 	logmsg("shutting down");
+	u2604_focus_shutdown(&g_focus);
 	do_ungrab("daemon exit");
 	if (g_client_fd >= 0) {
 		close(g_client_fd);

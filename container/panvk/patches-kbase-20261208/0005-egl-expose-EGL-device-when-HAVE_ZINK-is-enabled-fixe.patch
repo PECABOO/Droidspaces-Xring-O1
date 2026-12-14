@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 5 Dec 2026 13:06:46 +0800
+# Subject: egl: expose EGL device when HAVE_ZINK is enabled (fixes Chromium ANGLE)
+#
+# (cherry picked from commit 8b58c42d32f5188445d80cd7152a9ace9ade0974)
+diff --git a/src/egl/main/egldevice.c b/src/egl/main/egldevice.c
+index 3aed87b4..cd432abf 100644
+--- a/src/egl/main/egldevice.c
++++ b/src/egl/main/egldevice.c
+@@ -499,7 +499,7 @@ _eglQueryDevicesEXT(EGLint max_devices, _EGLDevice **devices,
+    num_devs = _eglDeviceRefreshList();
+    devs = _eglGlobal.DeviceList;
+ 
+-#ifdef HAVE_SWRAST
++#if defined(HAVE_SWRAST) || defined(HAVE_ZINK)
+    swrast = devs;
+ #else
+    swrast = NULL;

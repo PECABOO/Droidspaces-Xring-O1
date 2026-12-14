@@ -1,19 +1,38 @@
-# container/ — 容器内（Ubuntu 26.04）GPU / 桌面 / Wine 栈
+# container/ — 容器内（Ubuntu 26.04）GPU / 桌面 / 键鼠 / 功耗 / Wine 栈
 
-容器内三块互相依赖的栈：**Mali 图形**（Vulkan + Zink）、**niri-anland 桌面**、
-**Wine + DXVK 三架构**。全部脚本以 root 在容器内运行（niri 构建脚本例外，见下）。
+容器内核心技术栈包括：**Mali 图形**（PanVK `kbase-20261208` + `xwayland-kbase v1.2.0` + `libgbm` shim）、**GNOME 50 + `mutter-anland` 主线桌面**（及早期 `niri-anland` 对比路线）、**键鼠桥接**（`input-bridges`）、**T22 省电闭环**（`powersave`）、**T26 平板本地内核模块编译**（`kbuild-tools`）、**桌面系统配置与自研 `@u2604` 扩展**（`desktop-config`、`gnome-extensions`）以及 **Wine + DXVK + 原生 ARM64 Steam**。
 
 ```
 container/
 ├── setup-mali-stack.sh                     # O3 Mali 栈 + libgbm 垫片 + ICD + card0
+├── u2604-container-localization.sh         # nosnap 钉死 + PackageKit polkit + zh_CN/Asia-Shanghai
+├── u2604-apps-arm64.sh                     # 10 款 ARM64 非 Snap 应用
 ├── libgbm-shim/shim.c                      # 38 个 gbm 符号的转发垫片（可重编）
-├── niri-anland/
+├── panvk/                                  # PanVK + Native Panfrost kbase-20261208（见 panvk/README.md）
+│   ├── patches-kbase-20261208/             # 12 个 MIT 补丁（Alhkxsj/mesa kbase-20261208 P0+P1）
+│   ├── patches/                            # 5 个 v1.1.0 早期参考 MIT 补丁
+│   ├── u2604-gpu-stack                     # GPU 栈切换命令（status / panvk / panfrost / bridge）
+│   ├── panvk-run                           # PanVK + Zink/kopper 隔离运行包装
+│   └── panfrost-run                        # Native Gallium Panfrost + PanVK 隔离运行包装
+├── mutter-anland/                          # GNOME 50 主线：4 个干净源码补丁 + 重建脚本（见 mutter-anland/README.md）
+├── xwayland/                               # GNOME Xwayland 智能包装 + xwayland-kbase v1.2.0 包装 + 验证（见 xwayland/README.md）
+│   ├── Xwayland                            # GNOME/Mutter 会话包装（auto glamor / -shm）
+│   ├── Xwayland-kbase                      # eMoonT/xwayland-kbase v1.2.0 启动包装
+│   └── xwayland-glamor-verify.sh           # XWayland glamor 一次性验证脚本
+├── input-bridges/                          # 容器侧触控板 & 磁吸键盘桥接守护、CLI、systemd unit 与单测（见 input-bridges/README.md）
+├── powersave/                              # T22 亮熄屏省电闭环守护、CLI、devfreq 钩子与单测（见 powersave/README.md）
+├── kbuild-tools/                           # T26 平板本地 ARM64 模块编译（u2604-build-ko）与 kCFI 审计（见 kbuild-tools/README.md）
+├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim 与音量同步（见 desktop-config/README.md）
+├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness@u2604、clock-left@u2604、snappy-swipe@u2604）
+├── niri-anland/                            # legacy 对比路线：niri 构建脚本与会话包装
 │   ├── build-niri-ubuntu2604.sh            # 出 3 个 .deb（含 sd-notify 0.5 修复）
 │   ├── config.kdl                          # niri 配置（3200x2136 scale 2.0）
 │   ├── ubuntu2604-desktop-session          # 会话启动包装（环境变量全在这）
 │   └── desktop-session.service             # systemd unit
 ├── wine/
 │   ├── setup-wine-dxvk.sh                  # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   ├── BUILD-DXVK-BOX64.md                 # DXVK v3.2.1 (arm64ec / x64) 与 Box64 可复现构建指南
+│   ├── t14-polish/                         # T14 Hangover/Wine CJK/HiDPI/音频完善包与 72 项离线测试（见 wine/t14-polish/README.md）
 │   ├── bin/wine-mali                       # ARM64 原生 + x86 32-bit（WoW64）
 │   ├── bin/wine64-box                      # x86_64（Box64 + Wine 11.23）
 │   ├── bin/wineserver-box                  # x86_64 wineserver 的 Box64 包装
@@ -26,6 +45,12 @@ container/
     ├── deploy-steam-installer.sh           # rootfs 打包辅助：把一键脚本部署到系统与桌面
     └── compat-hangover/                    # Hangover 11.16 + DXVK 2.7.1 (arm64ec) Steam Play 注册模板
 ```
+
+## 0. `v1.2.0` 新增源码组件速览
+
+- **GPU 与 Xwayland**：[`panvk/README.md`](panvk/README.md)（`kbase-20261208` 12 个 P0/P1 MIT 补丁 + `u2604-gpu-stack`）、[`xwayland/README.md`](xwayland/README.md)（`eMoonT/xwayland-kbase v1.2.0` 与 GNOME `Xwayland` 包装）以及 [`mutter-anland/README.md`](mutter-anland/README.md)。
+- **输入、功耗与桌面系统配置**：[`input-bridges/README.md`](input-bridges/README.md)（触控板/键盘桥与 `touchpad-grab` / `kbd-grab`）、[`powersave/README.md`](powersave/README.md)（T22 省电闭环）、[`desktop-config/README.md`](desktop-config/README.md)（PipeWire / PAM / udev / `u2604-volume-sync` / `fstrim`）与 [`gnome-extensions/README.md`](gnome-extensions/README.md)。
+- **外设驱动构建与 Wine 完善**：[`kbuild-tools/README.md`](kbuild-tools/README.md)（T26 `u2604-build-ko` + `audit-ko.py`）、[`wine/BUILD-DXVK-BOX64.md`](wine/BUILD-DXVK-BOX64.md) 与 [`wine/t14-polish/README.md`](wine/t14-polish/README.md)（72 项离线测试）。
 
 ## 1. Mali 图形栈
 

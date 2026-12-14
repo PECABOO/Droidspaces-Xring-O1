@@ -1,0 +1,127 @@
+#!/bin/sh
+# u2604-powersave-devfreq -- T22 动作面的「真机适配后端」。
+#
+# 背景（为什么需要它）
+# --------------------
+# T22 的容器 agent 原本只做一件事：`powerprofilesctl set power-saver|balanced`。
+# 本机（XRING O1 / MediaTek，内核 6.18）实测：
+#   * power-profiles-daemon 能装、能起、`powerprofilesctl get/set` 的 D-Bus 往返
+#     245 ms / ~300 ms（远小于 1 s 预算），**但它枚举到的 PlatformDriver 是
+#     `placeholder`** —— 本机没有 platform_profile、没有 cpufreq EPP、没有
+#     amd/intel_pstate，所以 set 只改一个字段，**对硬件零作用**。
+#   * /sys/class/thermal/power_save/powersave_mode 可写（连 ubuntu 用户都能写），
+#     但实测写入 0/1/-1 前后 cpufreq / gpufreq / ddr / l3 的 governor 与
+#     min/max 频率**完全无变化**，是一个 inert 节点，不能当后端用。
+#   * 真正可写且真机有作用的旋钮只有两个：
+#       /sys/class/devfreq/gpufreq/max_freq   （0444 → 实测可写，GPU 上限）
+#       /sys/class/thermal/thermal_message/balance_mode （0664 ubuntu，平台均衡档）
+#
+# 因此本 hook 作为 agent 的 idle.d / active.d 扩展点，把「省电」落到这两个真旋钮上，
+# 同时**保留** powerprofilesctl 这一层（agent 自己负责），两层互不覆盖。
+#
+# 与宿主 gpufreq-boost 的共存（已实测，不是推断）
+# -----------------------------------------------
+# 宿主 /data/adb/u2604-mali-host/u2604-gpufreq-boostd 也碰 max_freq（它写
+# user_freq，内核映射到 max_freq）。实测：把 max_freq 钉在 441 MHz 后连续观察
+# 12 s（熄屏）与 12 s（亮屏），boostd **没有**把它改回去，status 里 max_freq
+# 如实变成 441600000、state=IDLE —— 即 boostd 只在有需求时抬上限、不会主动
+# 拉回。所以本 hook 的 cap 能稳定生效，且 active 时恢复原值即可。
+#
+# 安全边界
+#   * 只写上面两个节点，写前先记录原值到 $STATE，恢复时写回原值（不是写死常量）。
+#   * 任何一个节点不可写 → 记日志、跳过该项、其余照做，绝不失败退出。
+#   * 幂等：重复 idle 不会把「原值」覆盖成 cap 值（$STATE 已存在就不再采样）。
+#   * 绝不 kill / stop / freeze 任何进程，绝不 reboot。
+#
+# 用法（由 agent 调用，也可手工）：
+#   u2604-powersave-devfreq idle     # 进入省电
+#   u2604-powersave-devfreq active   # 恢复原值
+#   u2604-powersave-devfreq status
+
+set -u
+
+GPU_MAX=/sys/class/devfreq/gpufreq/max_freq
+BALANCE=/sys/class/thermal/thermal_message/balance_mode
+STATE_DIR=/run/u2604-powersave
+STATE=$STATE_DIR/devfreq.saved
+LOG=$STATE_DIR/devfreq.log
+# 省电档 GPU 上限：441.6 MHz（available_frequencies 里第 7 档，桌面静置足够，
+# 也是 A 仓 gpufreq-boost 的 IDLE 档位量级）。想更激进可覆盖。
+CAP_FREQ=${U2604_PS_GPU_CAP:-441600000}
+
+mkdir -p "$STATE_DIR" 2>/dev/null
+chmod 0755 "$STATE_DIR" 2>/dev/null
+
+log() {
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$LOG" 2>/dev/null
+}
+
+rd() { cat "$1" 2>/dev/null | head -1; }
+
+wr() {  # wr <path> <value> ; prints OK/FAIL
+    _p=$1; _v=$2
+    if [ ! -w "$_p" ]; then printf 'NOWRITE'; return 1; fi
+    if printf '%s\n' "$_v" > "$_p" 2>/dev/null; then
+        # 有些节点写完读回会滞后，读回仅作记录
+        printf 'OK(%s)' "$(rd "$_p")"
+        return 0
+    fi
+    printf 'FAIL'
+    return 1
+}
+
+save_once() {
+    [ -f "$STATE" ] && return 0
+    _tmp=$STATE.tmp.$$
+    {
+        printf '# captured before first saver transition\n'
+        printf 'gpu_max_freq=%s\n' "$(rd "$GPU_MAX")"
+        printf 'balance_mode=%s\n' "$(rd "$BALANCE")"
+        printf 'captured_at=%s\n' "$(date +%s)"
+    } > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$STATE" 2>/dev/null || rm -f "$_tmp" 2>/dev/null
+    log "saved originals: gpu_max_freq=$(rd "$GPU_MAX") balance_mode=$(rd "$BALANCE")"
+}
+
+get_saved() {  # get_saved <key>
+    [ -r "$STATE" ] || return 1
+    sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -1
+}
+
+do_idle() {
+    save_once
+    r1=$(wr "$GPU_MAX" "$CAP_FREQ") || true
+    r2=$(wr "$BALANCE" 1) || true
+    log "idle: gpu_max_freq=$r1 balance_mode=$r2"
+    printf 'idle gpu_max_freq=%s balance_mode=%s\n' "$r1" "$r2"
+}
+
+do_active() {
+    if [ ! -f "$STATE" ]; then
+        log "active: no saved state, nothing to restore"
+        printf 'active: no saved state (nothing captured)\n'
+        return 0
+    fi
+    o_gpu=$(get_saved gpu_max_freq)
+    o_bal=$(get_saved balance_mode)
+    r1="-"; r2="-"
+    case "$o_gpu" in ''|*[!0-9]*) log "active: saved gpu_max_freq invalid ('$o_gpu'), skip" ;; *) r1=$(wr "$GPU_MAX" "$o_gpu") || true ;; esac
+    case "$o_bal" in ''|*[!0-9-]*) log "active: saved balance_mode invalid ('$o_bal'), skip" ;; *) r2=$(wr "$BALANCE" "$o_bal") || true ;; esac
+    rm -f "$STATE" 2>/dev/null
+    log "active: restored gpu_max_freq=$r1 balance_mode=$r2"
+    printf 'active gpu_max_freq=%s balance_mode=%s\n' "$r1" "$r2"
+}
+
+do_status() {
+    printf 'gpu_max_freq   = %s (cap %s)\n' "$(rd "$GPU_MAX")" "$CAP_FREQ"
+    printf 'balance_mode   = %s\n' "$(rd "$BALANCE")"
+    printf 'gpu_cur_freq   = %s\n' "$(rd /sys/class/devfreq/gpufreq/cur_freq)"
+    printf 'saved_state    = %s\n' "$([ -f "$STATE" ] && tr '\n' ' ' < "$STATE" || echo '(none)')"
+}
+
+case "${1:-status}" in
+    idle)   do_idle ;;
+    active) do_active ;;
+    status) do_status ;;
+    *) printf 'usage: %s {idle|active|status}\n' "$0" >&2; exit 2 ;;
+esac
+exit 0

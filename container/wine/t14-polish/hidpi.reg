@@ -1,0 +1,70 @@
+Windows Registry Editor Version 5.00
+
+; ===========================================================================
+; u2604-wine-polish :: hidpi.reg  (schema 1)
+;
+; 作用：在 3200x2136 高分屏上把 Wine 的逻辑 DPI 与窗口度量从 96 提到
+;       120/144/168/192（125%/150%/175%/200%），避免界面文字细小到不可读。
+;
+; 本文件是【模板】，导入前必须由 u2604-wine-polish.sh 渲染：
+;   @@DPI_DEC@@            十进制 DPI（注释用）
+;   @@DPI_HEX@@            dword，8 位十六进制 DPI
+;   @@CAPTION_H@@          标题栏高度（负值，按 DPI 缩放）
+;   @@SM_CAPTION_H@@       小标题栏高度
+;   @@MENU_H@@             菜单栏高度
+;   @@SCROLL_W@@           滚动条宽度
+;   @@SCROLL_H@@           滚动条高度
+;   @@BORDER_W@@           边框宽度
+;   @@PADDED_BORDER_W@@    带内边距边框宽度
+;
+; 说明：
+;  * LogPixels 是 Wine 计算 DPI 的权威来源（winex11 的 get_dpi()），
+;    AppliedDPI 让 GetDeviceCaps(LOGPIXELSX) / 应用自检看到一致的值。
+;  * Win8DpiScaling=1 打开「系统 DPI 缩放」语义，使 GetDpiForSystem() 与
+;    GetDeviceCaps 不再分叉（Wine 11.x 已实现 per-monitor 基础支持）。
+;  * FontSmoothingType=1 用灰度抗锯齿而非 RGB 次像素：移动 OLED/高分屏
+;    的像素排列不保证 RGB 条纹，次像素渲染反而会出现彩边。
+; ===========================================================================
+
+
+; ---------------------------------------------------------------------------
+; 1) 逻辑 DPI
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Control Panel\Desktop]
+"LogPixels"=dword:@@DPI_HEX@@
+"Win8DpiScaling"=dword:00000001
+"DesktopDPIOverride"=dword:00000000
+"FontSmoothing"="2"
+"FontSmoothingType"=dword:00000001
+"FontSmoothingGamma"=dword:00000258
+"FontSmoothingOrientation"=dword:00000001
+"DragFullWindows"="1"
+"MenuShowDelay"="400"
+; 当前目标：@@DPI_DEC@@ DPI（= @@DPI_DEC@@ / 96 * 100% 缩放）
+
+
+; ---------------------------------------------------------------------------
+; 2) 窗口度量（Windows 默认值按 DPI 线性缩放）
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Control Panel\Desktop\WindowMetrics]
+"AppliedDPI"=dword:@@DPI_HEX@@
+"CaptionHeight"="@@CAPTION_H@@"
+"SmCaptionHeight"="@@SM_CAPTION_H@@"
+"MenuHeight"="@@MENU_H@@"
+"ScrollWidth"="@@SCROLL_W@@"
+"ScrollHeight"="@@SCROLL_H@@"
+"BorderWidth"="@@BORDER_W@@"
+"PaddedBorderWidth"="@@PADDED_BORDER_W@@"
+
+
+; ---------------------------------------------------------------------------
+; 3) Wine X11 驱动：让窗口由 mutter 托管（有真实标题栏/贴边/缩放）
+;    仅影响 wine 进程读取的前缀内注册表，不触碰桌面会话。
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Software\Wine\X11 Driver]
+"Decorated"="Y"
+"Managed"="Y"
+"UseTakeFocus"="Y"
+"GrabFullscreen"="Y"
+"GrabPointer"="Y"
+"ScreenDepth"="24"

@@ -326,15 +326,16 @@ flowchart TD
 │   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + 守护进程校验
 │   ├── create-ubuntu2604.sh               # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64
 │   ├── u2604-rootfs-snapshot.sh           # rootfs.img 版本化快照 / 校验 / 回滚（fast / zstd）
+│   ├── container.config.template          # v1.2.0 脱敏容器配置模板（enable_hw_access=1）
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd 源码 + 容器内 CLI（supervisor 统一归口 persist/）
-│   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.1.0（仅源码，无 ELF）
-│       ├── README.md                      # 守护进程、refresh-display.sh 逻辑、从源码构建
+│   └── ksu-module/u2604_mali_host/        # 一键 KSU 模块 v1.2.0（仅源码，无 ELF / .ko）
+│       ├── README.md                      # 守护进程、4 个 C 守护交叉编译命令、单测与 g284 说明
 │       ├── module.prop
 │       ├── customize.sh
 │       ├── service.sh
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
-│       └── persist/                       # 7 个守护/管理脚本 + 2 个守护进程 C 源码 + u2604_tp_proto.h
+│       └── persist/                       # 10 个守护/管理脚本 + 4 个守护进程 C 源码 + 协议/策略头与单测
 ├── scripts/
 │   └── verify-repo.sh                     # PC 侧离线门禁：shellcheck / 链接 / 空白 / 隐私 / patch 结构
 ├── container/
@@ -342,10 +343,11 @@ flowchart TD
 │   ├── setup-mali-stack.sh                # O3 栈 + libgbm shim + ICD + card0 + 校验
 │   ├── u2604-container-localization.sh     # nosnap 钉死 + PackageKit polkit + zh_CN/Asia-Shanghai
 │   ├── u2604-apps-arm64.sh                 # 10 款 ARM64 非 Snap 应用
-│   ├── gnome-extensions/                   # 自研 GNOME Shell 50 扩展（仅源码）
-│   │   └── android-brightness@u2604/      # 全宽 QS 亮度滑块，位于音量下方 colSpan=2
-│   │       ├── extension.js
-│   │       └── metadata.json
+│   ├── gnome-extensions/                   # 自研 GNOME Shell 50 扩展（仅源码，含 README.md）
+│   │   ├── android-brightness@u2604/      # 全宽 QS 亮度滑块，位于音量下方 colSpan=2
+│   │   ├── clock-left@u2604/              # 顶栏时间左移避让前置挖孔
+│   │   └── snappy-swipe@u2604/            # 触控板三指切换工作区手感优化
+│   ├── input-bridges/                      # T15+T19 容器侧触控板/键盘桥接 C 源码、CLI、unit 与单测
 │   ├── libgbm-shim/shim.c                 # 38 符号转发 shim
 │   ├── mutter-anland/                      # 4 个干净源码补丁 + 重建脚本（无二进制）
 │   │   ├── README.md                       # 补丁顺序、必须加 --prefix=/usr 的说明
@@ -355,11 +357,15 @@ flowchart TD
 │   │   ├── u2604-touchpad-seat-wrappers.patch
 │   │   ├── u2604-touchpad-bridge-client.patch
 │   │   └── u2604-anland-ondemand-present.patch
-│   ├── xwayland/                           # 智能包装 + 一次性 glamor 验证
+│   ├── xwayland/                           # GNOME Xwayland 智能包装 + xwayland-kbase v1.2.0 包装 + 验证
 │   │   ├── README.md
 │   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
+│   │   ├── Xwayland-kbase                  # eMoonT/xwayland-kbase v1.2.0 启动包装
 │   │   └── xwayland-glamor-verify.sh
-│   ├── panvk/                             # PanVK 运行入口 panvk-run + 5 个 Mesa/kbase 补丁
+│   ├── panvk/                             # kbase-20261208 12 个 MIT 补丁 + 5 个参考补丁 + u2604-gpu-stack / panvk-run / panfrost-run
+│   ├── powersave/                         # T22 亮熄屏省电闭环容器守护、CLI、devfreq 钩子与单测
+│   ├── kbuild-tools/                      # T26 平板本地 ARM64 模块编译（u2604-build-ko）与 kCFI 静态审计
+│   ├── desktop-config/                    # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim 与音量同步
 │   ├── niri-anland/                       # legacy 对比路线：niri 构建脚本与会话包装
 │   │   ├── build-niri-ubuntu2604.sh       # O3 补丁 + sd-notify 0.5 修正 -> 3 个 .deb
 │   │   ├── config.kdl
@@ -367,6 +373,8 @@ flowchart TD
 │   │   └── desktop-session.service
 │   ├── wine/
 │   │   ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   │   ├── BUILD-DXVK-BOX64.md            # DXVK v3.2.1 (arm64ec / x64) 与 Box64 可复现构建指南
+│   │   ├── t14-polish/                    # T14 CJK/HiDPI/音频完善包与 72 项离线测试（无 .exe）
 │   │   ├── bin/wine-mali
 │   │   ├── bin/wine64-box
 │   │   ├── bin/wineserver-box
@@ -383,6 +391,7 @@ flowchart TD
 │   ├── README.md                          # 索引 + 上游 commit 对照
 │   ├── README-IMPORT.md                   # 中英双语 rootfs 导入指南
 │   ├── no-flash-boot-lkm-guide.md         # 中英双语免刷 boot LKM 双档指南（v1.2.6 / stable-nouserns-v1.2.6）
+│   ├── guides/                            # T25/T26 实操指南（本地编译与外设直通、容器空间在线回收）
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md
@@ -1231,15 +1240,16 @@ flowchart TD
 │   ├── install-droidspaces.sh             # Droidspaces + Anland 5.19 compat + daemon verify
 │   ├── create-ubuntu2604.sh               # 32 GB sparse ext4 Ubuntu 26.04 ARM64
 │   ├── u2604-rootfs-snapshot.sh           # versioned rootfs.img snapshot / verify / rollback (fast / zstd)
+│   ├── container.config.template          # v1.2.0 de-identified container config template (enable_hw_access=1)
 │   ├── gpufreq-boost/                     # u2604-gpufreq-boostd source + in-container CLI (supervisor consolidated into persist/)
-│   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.1.0 (source only, no ELF)
-│       ├── README.md                      # daemons, refresh-display.sh logic, build-from-source
+│   └── ksu-module/u2604_mali_host/        # one-click KSU module v1.2.0 (source only, no ELF / .ko)
+│       ├── README.md                      # daemons, cross-compile cmds for 4 C daemons, unit tests & g284 notes
 │       ├── module.prop
 │       ├── customize.sh
 │       ├── service.sh
 │       ├── sepolicy.rule
 │       ├── install-host-mali.sh
-│       └── persist/                       # 7 daemon/manager scripts + 2 daemon C sources + u2604_tp_proto.h
+│       └── persist/                       # 10 daemon/manager scripts + 4 daemon C sources + protocol/focus headers & tests
 ├── scripts/
 │   └── verify-repo.sh                     # PC-side offline gate: shellcheck / links / whitespace / privacy / patch structure
 ├── container/
@@ -1247,10 +1257,11 @@ flowchart TD
 │   ├── setup-mali-stack.sh                # O3 stack + libgbm shim + ICD + card0 + verify
 │   ├── u2604-container-localization.sh     # nosnap pin + PackageKit polkit + zh_CN/Asia-Shanghai
 │   ├── u2604-apps-arm64.sh                 # the 10 ARM64 non-Snap applications
-│   ├── gnome-extensions/                   # custom GNOME Shell 50 extensions (source only)
-│   │   └── android-brightness@u2604/      # full-width QS brightness slider, colSpan=2 below Volume
-│   │       ├── extension.js
-│   │       └── metadata.json
+│   ├── gnome-extensions/                   # custom GNOME Shell 50 extensions (source only, incl. README.md)
+│   │   ├── android-brightness@u2604/      # full-width QS brightness slider, colSpan=2 below Volume
+│   │   ├── clock-left@u2604/              # shifts top-bar clock left of display cutout
+│   │   └── snappy-swipe@u2604/            # snappier 3-finger workspace swipe gestures
+│   ├── input-bridges/                      # T15+T19 container touchpad/keyboard bridges, CLIs, units & tests
 │   ├── libgbm-shim/shim.c                 # 38-symbol forwarding shim
 │   ├── mutter-anland/                      # 4 clean source patches + rebuild scripts (no binaries)
 │   │   ├── README.md                       # patch order, the mandatory --prefix=/usr note
@@ -1260,11 +1271,15 @@ flowchart TD
 │   │   ├── u2604-touchpad-seat-wrappers.patch
 │   │   ├── u2604-touchpad-bridge-client.patch
 │   │   └── u2604-anland-ondemand-present.patch
-│   ├── xwayland/                           # smart wrapper + one-shot glamor verification
+│   ├── xwayland/                           # GNOME Xwayland wrapper + xwayland-kbase v1.2.0 wrapper + verification
 │   │   ├── README.md
 │   │   ├── Xwayland                        # exec -a Xwayland + NODEVICE_SELECT=1
+│   │   ├── Xwayland-kbase                  # eMoonT/xwayland-kbase v1.2.0 launch wrapper
 │   │   └── xwayland-glamor-verify.sh
-│   ├── panvk/                             # PanVK run entry panvk-run + 5 Mesa/kbase patches
+│   ├── panvk/                             # kbase-20261208 12 MIT patches + 5 legacy patches + u2604-gpu-stack / panvk-run / panfrost-run
+│   ├── powersave/                         # T22 screen-off/idle powersave daemon, CLI, devfreq hooks & tests
+│   ├── kbuild-tools/                      # T26 on-tablet ARM64 module builder (u2604-build-ko) & kCFI static auditor
+│   ├── desktop-config/                    # session entry, PipeWire 48kHz, PAM, udev, Chromium, fstrim & volume sync
 │   ├── niri-anland/                       # legacy comparison route: niri build script + session wrapper
 │   │   ├── build-niri-ubuntu2604.sh       # O3 patches + sd-notify 0.5 fix -> 3 .debs
 │   │   ├── config.kdl
@@ -1272,6 +1287,8 @@ flowchart TD
 │   │   └── desktop-session.service
 │   ├── wine/
 │   │   ├── setup-wine-dxvk.sh             # Hangover + DXVK + Box64 v0.4.5 + Wine 11.23
+│   │   ├── BUILD-DXVK-BOX64.md            # reproducible DXVK v3.2.1 (arm64ec / x64) & Box64 build guide
+│   │   ├── t14-polish/                    # T14 CJK/HiDPI/audio polish pack & 72-check offline test suite (no .exe)
 │   │   ├── bin/wine-mali
 │   │   ├── bin/wine64-box
 │   │   ├── bin/wineserver-box
@@ -1288,6 +1305,7 @@ flowchart TD
 │   ├── README.md                          # index + upstream commit map
 │   ├── README-IMPORT.md                   # bilingual (ZH/EN) rootfs import guide
 │   ├── no-flash-boot-lkm-guide.md         # bilingual (ZH/EN) no-flash-boot LKM dual-tier guide (v1.2.6 / stable-nouserns-v1.2.6)
+│   ├── guides/                            # T25/T26 practical guides (on-tablet kbuild & peripheral passthrough, online fstrim)
 │   ├── 01-可行性报告.md … 08-桌面窗口方案定稿.md
 │   ├── kernel-6.18-kabi-report.md
 │   ├── userspace-architecture-report.md

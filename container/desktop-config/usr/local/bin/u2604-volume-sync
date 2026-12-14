@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""u2604-volume-sync - bidirectional volume sync between GNOME (PipeWire) and HyperOS.
+
+Android side : u2604-brightnessd on /opt/mb-sock/brightness.sock
+               VOLGET / VOLSET <0..100> / VOLDELTA <+-N>
+               (STREAM_MUSIC, 0..150 raw steps, reported as a percentage)
+Ubuntu side  : PipeWire/PulseAudio via pactl (@DEFAULT_SINK@)
+
+Directions
+----------
+HyperOS -> Ubuntu : a 2.0 s poll of VOLGET. When the Android percentage differs from
+                    the last value we applied/observed, the GNOME sink volume and mute
+                    state are rewritten so the top-bar icon and the Quick Settings
+                    slider follow HyperOS (Control Center or the tablet volume keys).
+Ubuntu -> HyperOS : `pactl subscribe` events ("change"/"new" on sink) are debounced by
+                    100 ms, then the sink volume + mute are read back and pushed to
+                    Android with VOLSET. A 1.5 s cooldown then suppresses the poll so a
+                    slider drag is not fought by stale reads.
+
+Anti-loop
+---------
+Both directions remember the last Android percentage they know about
+(`last_android_pct`). Before writing anywhere we compare against it, so a value we
+just pushed is never echoed back. While we are applying a HyperOS -> Ubuntu update we
+also set `ignore_events_until`, so the resulting `pactl` change event is dropped
+instead of being pushed back to Android.
+"""
+
+import os
+import re
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+SOCK_PATH = os.environ.get("BRIGHTNESS_SOCK", "/opt/mb-sock/brightness.sock")
+SOCK_TIMEOUT = 3.0
+
+POLL_INTERVAL = 2.0        # HyperOS -> Ubuntu poll period (seconds)
+DEBOUNCE = 0.10            # Ubuntu event debounce (seconds)
+PUSH_COOLDOWN = 1.5        # after a push, ignore Android polls this long
+ECHO_SUPPRESS = 0.5        # after an Android-driven write, drop pactl echoes
+RECONNECT_DELAY = 1.0      # pactl subscribe respawn delay
+
+# "Event 'change' on sink #36" / "Event 'new' on sink #37" but never
+# "Event 'change' on sink-input #12" (per-application streams).
+#
+# pactl is LOCALIZED: on a zh_CN desktop it prints 事件"变更"于 信宿 #54. Every
+# pactl invocation therefore runs with LC_ALL=C (see _pactl_env), and this regex
+# stays English-only on purpose so a locale regression is loud, not silent.
+_SINK_EVENT_RE = re.compile(r"^Event '(?:change|new)' on sink #\d+")
+
+# Force the untranslated (C) message catalog for every pactl call.
+_PACTL_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": ""}
+
+
+def log(msg):
+    sys.stdout.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    sys.stdout.flush()
+
+
+DEBUG = bool(os.environ.get("U2604_VOLSYNC_DEBUG"))
+
+
+def dlog(msg):
+    if DEBUG:
+        log(f"debug: {msg}")
+
+
+# --------------------------------------------------------------- Android socket
+
+def android_request(command):
+    """One command per connection; returns the first reply line (stripped)."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(SOCK_TIMEOUT)
+    try:
+        sock.connect(SOCK_PATH)
+        sock.sendall(command.encode("ascii") + b"\n")
+        chunks = []
+        while True:
+            data = sock.recv(256)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+    finally:
+        sock.close()
+
+    text = b"".join(chunks).decode("ascii", "replace").strip()
+    if not text:
+        raise OSError("empty reply from brightness daemon")
+    line = text.splitlines()[0].strip()
+    if line.startswith("ERR"):
+        raise OSError(line[3:].strip() or "daemon error")
+    return line
+
+
+_VOL_RE = re.compile(r"OK\s+vol=(-?\d+)\s+raw=(-?\d+)\s+max=(-?\d+)\s+muted=([01])")
+
+
+def android_volume():
+    """Return (pct 0..100, muted 0|1)."""
+    m = _VOL_RE.search(android_request("VOLGET"))
+    if not m:
+        raise OSError("unparsable VOLGET reply")
+    return int(m.group(1)), int(m.group(4))
+
+
+def android_set_volume(pct):
+    m = _VOL_RE.search(android_request(f"VOLSET {int(pct)}"))
+    if not m:
+        raise OSError("unparsable VOLSET reply")
+    return int(m.group(1)), int(m.group(4))
+
+
+# ------------------------------------------------------------------ pactl side
+
+def pactl(*args, timeout=5):
+    return subprocess.run(
+        ["pactl", *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=_PACTL_ENV,
+    )
+
+
+_VOL_PCT_RE = re.compile(r"(\d+)%")
+
+
+def ubuntu_volume():
+    """Return (pct, muted) for @DEFAULT_SINK@, or (None, None) when unavailable."""
+    vol = pactl("get-sink-volume", "@DEFAULT_SINK@")
+    mute = pactl("get-sink-mute", "@DEFAULT_SINK@")
+
+    if vol.returncode != 0 or mute.returncode != 0:
+        return None, None
+
+    m = _VOL_PCT_RE.search(vol.stdout)
+    if not m:
+        return None, None
+    pct = max(0, min(100, int(m.group(1))))
+
+    muted = 1 if re.search(r"Mute:\s*yes", mute.stdout, re.IGNORECASE) else 0
+    return pct, muted
+
+
+def ubuntu_apply(pct, muted):
+    pactl("set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0")
+    pactl("set-sink-volume", "@DEFAULT_SINK@", f"{int(pct)}%")
+
+
+# --------------------------------------------------------------------- service
+
+class VolumeSync:
+    def __init__(self):
+        self.last_android_pct = None    # last Android percentage either side agreed on
+        self.last_android_muted = None
+        self.ignore_android_until = 0.0  # monotonic deadline for poll suppression
+        self.ignore_events_until = 0.0   # monotonic deadline for pactl echo suppression
+        self.next_poll = 0.0
+        self.pending_event_at = 0.0      # debounce deadline, 0 == none
+        self.stopping = False
+        self.subscribe_proc = None
+        self.subscribe_buf = b""
+
+    # -- startup ---------------------------------------------------------
+
+    def startup_sync(self):
+        """HyperOS -> Ubuntu: adopt the Android volume as the initial state."""
+        try:
+            pct, muted = android_volume()
+        except OSError as exc:
+            log(f"startup: cannot read Android volume ({exc}); will retry on poll")
+            return False
+
+        ubuntu_apply(pct, muted)
+        self.last_android_pct = pct
+        self.last_android_muted = muted
+        self.ignore_events_until = time.monotonic() + ECHO_SUPPRESS
+        log(f"startup: Android vol={pct}% muted={muted} -> applied to @DEFAULT_SINK@")
+        return True
+
+    # -- Ubuntu -> HyperOS ----------------------------------------------
+
+    def on_ubuntu_event(self):
+        """Called (debounced) when PipeWire reports a sink change."""
+        now = time.monotonic()
+        if now < self.ignore_events_until:
+            return
+
+        pct, muted = ubuntu_volume()
+        if pct is None:
+            log("ubuntu event: sink unavailable, skipping")
+            return
+
+        # Effective volume: a muted sink is 0% for Android (STREAM_MUSIC has a real 0 step).
+        eff = 0 if muted else min(pct, 100)
+
+        if self.last_android_pct is not None and eff == self.last_android_pct:
+            return
+
+        try:
+            applied, amuted = android_set_volume(eff)
+        except OSError as exc:
+            log(f"ubuntu event: VOLSET {eff} failed: {exc}")
+            return
+
+        self.last_android_pct = applied
+        self.last_android_muted = amuted
+        self.ignore_android_until = time.monotonic() + PUSH_COOLDOWN
+        log(f"ubuntu -> android: sink {pct}% muted={muted} -> VOLSET {eff} "
+            f"(android now {applied}% muted={amuted})")
+
+    # -- HyperOS -> Ubuntu ----------------------------------------------
+
+    def poll_android(self):
+        now = time.monotonic()
+        if now < self.ignore_android_until:
+            return
+
+        try:
+            pct, muted = android_volume()
+        except OSError as exc:
+            log(f"poll: VOLGET failed: {exc}")
+            return
+
+        if self.last_android_pct is not None and pct == self.last_android_pct:
+            return
+
+        # External change (HyperOS Control Center, tablet volume keys, or another client).
+        ubuntu_apply(pct, 1 if pct == 0 else 0)
+        self.last_android_pct = pct
+        self.last_android_muted = 1 if pct == 0 else 0
+        self.ignore_events_until = time.monotonic() + ECHO_SUPPRESS
+        log(f"android -> ubuntu: Android vol={pct}% -> sink {pct}% muted={1 if pct == 0 else 0}")
+
+    # -- main loop -------------------------------------------------------
+
+    def spawn_subscribe(self):
+        try:
+            self.subscribe_proc = subprocess.Popen(
+                ["pactl", "subscribe"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                # Binary + unbuffered: select() must stay authoritative. With a
+                # buffered text stream, readline() would swallow every pending byte
+                # and the next select() would never report the fd again.
+                bufsize=0,
+                env=_PACTL_ENV,
+            )
+        except OSError as exc:
+            log(f"pactl subscribe failed to start: {exc}")
+            self.subscribe_proc = None
+            return
+        self.subscribe_buf = b""
+        # Non-blocking so the drain loop can never hang the poll loop.
+        try:
+            os.set_blocking(self.subscribe_proc.stdout.fileno(), False)
+        except OSError:
+            pass
+        log(f"pactl subscribe started (pid {self.subscribe_proc.pid})")
+
+    def _drain_subscribe(self, fd):
+        """Read everything currently available on `fd` without blocking.
+
+        Returns (saw_sink_event, eof).
+        """
+        saw_sink_event = False
+        eof = False
+
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                eof = True
+                break
+
+            if not chunk:
+                eof = True
+                break
+
+            self.subscribe_buf += chunk
+            while b"\n" in self.subscribe_buf:
+                raw, self.subscribe_buf = self.subscribe_buf.split(b"\n", 1)
+                line = raw.decode("utf-8", "replace").strip()
+                dlog(f"subscribe: {line}")
+                # "Event 'change' on sink #36" / "Event 'new' on sink #37"
+                # Deliberately NOT matching "on sink-input #N" (per-application
+                # streams), which must never drive the global volume.
+                if _SINK_EVENT_RE.search(line):
+                    saw_sink_event = True
+
+            if len(chunk) < 4096:
+                break
+
+        return saw_sink_event, eof
+
+    def run(self):
+        self.startup_sync()
+        self.next_poll = time.monotonic() + POLL_INTERVAL
+
+        sel = selectors.DefaultSelector()
+        self.spawn_subscribe()
+        if self.subscribe_proc:
+            # select() on the raw fd: no Python-level buffering can hide data from it.
+            sel.register(self.subscribe_proc.stdout.fileno(),
+                         selectors.EVENT_READ, "pactl")
+
+        log(f"running: poll {POLL_INTERVAL}s, debounce {DEBOUNCE}s, cooldown {PUSH_COOLDOWN}s")
+
+        while not self.stopping:
+            now = time.monotonic()
+            timeout = max(0.0, min(self.next_poll, now + 0.25) - now)
+
+            for key, _ in sel.select(timeout):
+                saw_event, eof = self._drain_subscribe(key.fd)
+                if saw_event:
+                    self.pending_event_at = time.monotonic() + DEBOUNCE
+
+                if eof:
+                    log("pactl subscribe EOF, reconnecting")
+                    try:
+                        sel.unregister(key.fd)
+                    except (KeyError, ValueError):
+                        pass
+                    if self.subscribe_proc:
+                        try:
+                            self.subscribe_proc.terminate()
+                            self.subscribe_proc.wait(timeout=2)
+                        except (OSError, subprocess.TimeoutExpired):
+                            try:
+                                self.subscribe_proc.kill()
+                            except OSError:
+                                pass
+                        self.subscribe_proc = None
+                    time.sleep(RECONNECT_DELAY)
+                    if self.stopping:
+                        break
+                    self.spawn_subscribe()
+                    if self.subscribe_proc:
+                        sel.register(self.subscribe_proc.stdout.fileno(),
+                                     selectors.EVENT_READ, "pactl")
+                    # Adopt whatever the new server reports.
+                    self.last_android_pct = None
+                    self.startup_sync()
+
+            now = time.monotonic()
+
+            if self.pending_event_at and now >= self.pending_event_at:
+                self.pending_event_at = 0.0
+                self.on_ubuntu_event()
+
+            if now >= self.next_poll:
+                self.next_poll = now + POLL_INTERVAL
+                self.poll_android()
+
+        self.shutdown()
+
+    def shutdown(self):
+        if self.subscribe_proc:
+            try:
+                self.subscribe_proc.terminate()
+                self.subscribe_proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    self.subscribe_proc.kill()
+                except OSError:
+                    pass
+            self.subscribe_proc = None
+        log("stopped")
+
+
+def main():
+    svc = VolumeSync()
+
+    def on_signal(signum, _frame):
+        log(f"signal {signum}, shutting down")
+        svc.stopping = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    try:
+        svc.run()
+    except Exception as exc:  # noqa: BLE001 - keep the unit from crash-looping silently
+        log(f"fatal: {exc!r}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,39 @@
+[Unit]
+Description=u2604 keyboard bridge (host EVIOCGRAB -> WIN/F1-F12 remap -> mutter)
+#
+# A USER service, not a system one: the bridge must run as uid 1000 so it can
+# create its socket in $XDG_RUNTIME_DIR (/run/user/1000), which is where mutter
+# looks for it, and so RELEASE_ALL lands in the session that owns keyboard focus.
+#
+# Deliberately NO dependency on graphical-session.target, for the reason already
+# documented in u2604-volume-sync.service: that target is RefuseManualStart and
+# is only reached after gnome-shell reports READY. If the Anland display alias is
+# stale after a cold boot, gnome-shell hits its ~95 s Type=notify timeout and the
+# target is never reached - a unit ordered After= it would sit in "activating"
+# forever. The bridge needs nothing from the session anyway: it binds a socket
+# and retries the host connection by itself, so it can come up first and mutter
+# will attach whenever it is ready.
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/u2604-kbd-bridge
+# on-failure is exact here: main() returns 0 only after SIGTERM (deliberate
+# stop) and 1 on a fatal error, so a clean stop is never restarted and a crash
+# always is.
+Restart=on-failure
+RestartSec=2
+# journal, not a file: /var/log is root:syslog on this image and the bridge runs
+# as uid 1000. Use `journalctl --user -u u2604-kbd-bridge` to read it.
+StandardOutput=journal
+StandardError=journal
+# Keyboard latency matters more than fairness here.
+Nice=-5
+# The bridge must never outlive a stopped user manager in a way that leaves the
+# host grab held: on stop, SIGTERM makes it drop the host link, and the host
+# revokes both grabs on the resulting disconnect.
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

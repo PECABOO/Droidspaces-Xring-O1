@@ -1,0 +1,109 @@
+#!/bin/sh
+# u2604 T22 powersave control CLI -- CONTAINER side.
+#
+#   u2604-powersave-ctl status      one-line-per-key state of the whole chain
+#   u2604-powersave-ctl on          re-enable the idle/power-saver automation
+#   u2604-powersave-ctl off         DISABLE the automation (bypass) and force the
+#                                   desktop back to its normal profile
+#   u2604-powersave-ctl toggle      flip between on / off
+#
+# The switch is the shared flag file powersave.disabled, which lives on the host
+# <-> container bind mount, so `powersave-ctl off` is visible to the host watcher
+# within one poll (1 s) and to the container agent within one safety tick (5 s);
+# the FIFO poke below usually collapses both to well under a second. The host
+# side can also bypass with /data/adb/u2604-mali-host/powersave.disabled.
+#
+# `off` is the "I am compiling / downloading / benchmarking" switch: it never
+# freezes or stops anything, it only makes both sides stay in the active state.
+
+# shellcheck shell=sh
+
+SHARED=${U2604_PS_SHARED:-/opt/mb-sock}
+RUN_DIR=${U2604_PS_RUN_DIR:-/run/u2604-powersave}
+PP=${U2604_PS_POWERPROFILESCTL:-powerprofilesctl}
+
+STATE_FILE=$SHARED/powersave.state
+FIFO=$SHARED/powersave.poke
+DISABLE=$SHARED/powersave.disabled
+AGENT_STATE=$RUN_DIR/agent.state
+PROFILE_SAVED=$RUN_DIR/profile.saved
+
+# poke: wake the container agent now. O_RDWR open never blocks even when the
+# agent is stopped; the byte is discarded and nothing is lost -- the state file
+# stays the source of truth.
+poke() {
+    [ -p "$FIFO" ] || return 0
+    ( exec 9<>"$FIFO" 2>/dev/null && printf 'poke\n' >&9 ) 2>/dev/null
+    return 0
+}
+
+cfg_value() {
+    _cv_k=$1
+    _cv_f=$2
+    [ -r "$_cv_f" ] || return 0
+    while IFS='=' read -r _cv_key _cv_val; do
+        [ "$_cv_key" = "$_cv_k" ] && printf '%s\n' "$_cv_val"
+    done < "$_cv_f"
+}
+
+do_status() {
+    _rc=0
+    printf 'shared_dir=%s\n' "$SHARED"
+    printf 'host_state=%s\n' "$(cfg_value state "$STATE_FILE")"
+    printf 'host_reason=%s\n' "$(cfg_value reason "$STATE_FILE")"
+    printf 'host_hb=%s\n' "$(cfg_value hb "$STATE_FILE")"
+    printf 'host_screen=%s\n' "$(cfg_value screen "$STATE_FILE")"
+    printf 'host_anland_fg=%s\n' "$(cfg_value anland_fg "$STATE_FILE")"
+    printf 'idle_for=%s\n' "$(cfg_value idle_for "$STATE_FILE")"
+    printf 'threshold=%s\n' "$(cfg_value threshold "$STATE_FILE")"
+    printf 'host_pid=%s\n' "$(cfg_value pid "$STATE_FILE")"
+    printf 'agent_state=%s\n' "$(cfg_value state "$AGENT_STATE")"
+    printf 'agent_reason=%s\n' "$(cfg_value reason "$AGENT_STATE")"
+    printf 'agent_pid=%s\n' "$(cfg_value pid "$AGENT_STATE")"
+    printf 'saved_profile=%s\n' "$(cat "$PROFILE_SAVED" 2>/dev/null)"
+    printf 'bypass=%s\n' "$([ -e "$DISABLE" ] && printf yes || printf no)"
+    if command -v "$PP" >/dev/null 2>&1; then
+        printf 'power_profile=%s\n' "$("$PP" get 2>/dev/null)"
+    else
+        printf 'power_profile=unavailable (%s not installed)\n' "$PP"
+        _rc=1
+    fi
+    return $_rc
+}
+
+cmd=${1:-status}
+case "$cmd" in
+    status)
+        do_status
+        ;;
+    on|enable|auto)
+        rm -f "$DISABLE" 2>/dev/null
+        poke
+        printf 'u2604 powersave automation enabled (bypass flag removed)\n'
+        ;;
+    off|disable)
+        mkdir -p "$SHARED" 2>/dev/null
+        : > "$DISABLE" 2>/dev/null
+        poke
+        printf 'u2604 powersave automation DISABLED: agent and watcher stay active; nothing is frozen or stopped\n'
+        ;;
+    toggle)
+        if [ -e "$DISABLE" ]; then
+            rm -f "$DISABLE" 2>/dev/null
+            poke
+            printf 'u2604 powersave automation enabled (bypass flag removed)\n'
+        else
+            mkdir -p "$SHARED" 2>/dev/null
+            : > "$DISABLE" 2>/dev/null
+            poke
+            printf 'u2604 powersave automation DISABLED: agent and watcher stay active; nothing is frozen or stopped\n'
+        fi
+        ;;
+    help|-h|--help)
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        printf 'Usage: u2604-powersave-ctl <status|on|off|toggle> [--help]\n' >&2
+        exit 2
+        ;;
+esac

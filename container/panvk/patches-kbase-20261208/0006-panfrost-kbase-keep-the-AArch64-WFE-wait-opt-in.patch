@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Mon, 7 Dec 2026 01:12:38 +0800
+# Subject: panfrost/kbase: keep the AArch64 WFE wait opt-in
+#
+# ca927cd flipped PANVK_KBASE_WAIT_WFE to default-on and raised the ppoll
+# slice cap to 8 ms. On XRING O1 (kbase 1.30, MC16 CSF) a WFE halt inside
+# kbase_csf_wait() is released by the kernel completion interrupt, not by
+# the userspace seqno poll, so the 250 us poll window turns into a sleep
+# worth ~19-25 us of CPU-visible completion latency per frame: vkmark
+# headless clear 27.4k -> 18.5k, cube 33.6k -> 22.8k, while GPU-bound
+# scenes (phong/cel) only lose ~3%.
+#
+# Restore the pre-ca927cd opt-in default (PANVK_KBASE_WAIT_WFE=1 enables
+# it), which STATUS.md already measured as +405 headless / +1000 xcb over
+# WFE=1.
+#
+# Generated-by: LLM
+# (cherry picked from commit d8402859d0e81a1d63cb4319026d6e2120e89a03)
+diff --git a/docs/panvk-kbase/ARCHITECTURE.md b/docs/panvk-kbase/ARCHITECTURE.md
+index 89dca4c5..4df51683 100644
+--- a/docs/panvk-kbase/ARCHITECTURE.md
++++ b/docs/panvk-kbase/ARCHITECTURE.md
+@@ -47,7 +47,7 @@ Technical reference for the PanVK `mali_kbase` CSF backend, its runtime environm
+   - Batches up to 32 command buffers per `vkQueueSubmit` into one ring entry / doorbell per active subqueue (`PANVK_KBASE_SUBMIT_BATCH=1`), skips full-chip `L2+LSC` clean at secondary command buffer boundaries, and fuses pure-graphics timeline semaphore signals into the trailing batch to avoid extra doorbells.
+   - Per-subqueue cache flush attribution (`collect_subqueue_cache_flushes()`): `HOST_WRITE` flushes only target subqueues and RO L1 `OTHERS=INVALIDATE` filters by destination stages, avoiding waking idle `COMPUTE` subqueues on graphics RTT barriers.
+ - **Low-overhead waiting**:
+-  - `kbase_csf_wait()` and `panvk_kbase_timeline.c` atomically read `seqno_map` on `IO_COHERENT` BOs using AArch64 `sevl/wfe/ldaxr` by default (`PANVK_KBASE_WAIT_WFE=1`, falling back to spin when remaining timeout `< 100 µs` or BO is non-coherent). Spin paths use `CNTVCT_EL0` with adaptive `1× / 4× / 8× ISB` backoff.
++  - `kbase_csf_wait()` and `panvk_kbase_timeline.c` atomically read `seqno_map` on `IO_COHERENT` BOs using AArch64 `sevl/wfe/ldaxr` only when opted in with `PANVK_KBASE_WAIT_WFE=1` (default `0` spins; a `WFE` halt is released by the kernel completion IRQ and eats the `PANVK_KBASE_WAIT_SPIN_US` window). Remaining timeout `< 100 µs` or a non-coherent BO also falls back to spin. Spin paths use `CNTVCT_EL0` with adaptive `1× / 4× / 8× ISB` backoff.
+ - **12-bucket BO cache & MediaTek SLC**:
+   - `kbase_kmod.c` implements a 12-bucket power-of-2 BO cache (`4 KiB`–`8 MiB`), exact `(vm, size, req_flags)` matching, per-bucket LIFO (warm TLB/SLC) + global LRU (64 MiB cap / 2 s TTL, `munmap`/`MEM_FREE` outside locks, automatic flush-and-retry on OOM).
+   - `kbase_kmod_dev_gpu_mem_group()` detects `/sys/devices/platform/mgm` and `prod_id` to bind GPU-only memory and tiler heaps to MTK SLC `group 6` on Dimensity G720/G925 (falling back to `group 0` on error). Internal control/sync BOs (CSF rings, seqno, timeline, `priv_bo`) use hardware ACE-Lite `IO_COHERENT`.
+@@ -111,7 +111,7 @@ Defaults match `main` source.
+ | `PANVK_KBASE_BO_CACHE_MB` | `64` | BO cache size cap in MiB (max `512`) |
+ | `PANVK_KBASE_USER_CACHE_SYNC` | `1` | ARM64 userland `dc civac` cache maintenance (`0` forces kernel ioctl) |
+ | `PANVK_KBASE_DMA_HEAP` | `/dev/dma_heap/system` | DMA-HEAP path for dma-buf export |
+-| `PANVK_KBASE_WAIT_WFE` | `1` | Use `sevl/wfe/ldaxr` on `IO_COHERENT` waits (`0` uses `CNTVCT_EL0` + adaptive ISB) |
++| `PANVK_KBASE_WAIT_WFE` | `0` (opt-in) | Set `1` to use `sevl/wfe/ldaxr` on `IO_COHERENT` waits; default `0` uses `CNTVCT_EL0` + adaptive ISB |
+ | `PANVK_KBASE_WAIT_SPIN_US` | `250` | Userland spin budget (µs) before `ppoll` |
+ | `PANVK_KBASE_ASYNC_SUBMIT` | `1` | Async doorbell submission (`0` forces sync wait per submit) |
+ 
+diff --git a/docs/panvk-kbase/ARCHITECTURE.zh-CN.md b/docs/panvk-kbase/ARCHITECTURE.zh-CN.md
+index d5a0b5f7..6495147b 100644
+--- a/docs/panvk-kbase/ARCHITECTURE.zh-CN.md
++++ b/docs/panvk-kbase/ARCHITECTURE.zh-CN.md
+@@ -47,7 +47,7 @@
+   - 单次 `vkQueueSubmit` 内最多 32 个 Command Buffer 合并为每个活跃子队列单条 ring entry / 单次 doorbell（`PANVK_KBASE_SUBMIT_BATCH=1`）；Secondary Command Buffer 结尾不做全芯片 `L2+LSC` 清理；提交尾清与纯图形 Timeline Semaphore 信号融合进尾批，省去空队列多余 doorbell。
+   - 屏障刷新按子队列归属细化（`collect_subqueue_cache_flushes()`）：`HOST_WRITE` 仅刷目标子队列，RO L1 `OTHERS=INVALIDATE` 按目标阶段过滤，避免纯图形 RTT 采样误唤醒空闲 `COMPUTE` 子队列。
+ - **低开销同步等待**：
+-  - `kbase_csf_wait()` 与 `panvk_kbase_timeline.c` 在 `IO_COHERENT` BO 上直接原子读 `seqno_map`，默认使用 AArch64 `sevl/wfe/ldaxr` 等待（`PANVK_KBASE_WAIT_WFE=1`，剩余超时 `< 100 µs` 或非一致 BO 回退忙等）；忙等路径使用 `CNTVCT_EL0` 计时与自适应 `1× / 4× / 8× ISB` 退避（避免 Cortex-X4/A720 上 NOP 的 `yield`）。
++  - `kbase_csf_wait()` 与 `panvk_kbase_timeline.c` 在 `IO_COHERENT` BO 上直接原子读 `seqno_map`，仅在显式设 `PANVK_KBASE_WAIT_WFE=1` 时使用 AArch64 `sevl/wfe/ldaxr` 等待（默认 `0` 忙等：`WFE` 的恢复依赖内核完成中断，会吃掉 `PANVK_KBASE_WAIT_SPIN_US` 用户态轮询窗口；剩余超时 `< 100 µs` 或非一致 BO 同样回退忙等）；忙等路径使用 `CNTVCT_EL0` 计时与自适应 `1× / 4× / 8× ISB` 退避（避免 Cortex-X4/A720 上 NOP 的 `yield`）。
+ - **用户态 12 桶 BO 缓存与天玑 SLC**：
+   - `kbase_kmod.c` 内置 12 档 2 的幂分桶 BO 缓存（`4 KiB`–`8 MiB`，按 `(vm, size, req_flags)` 精确匹配，桶内 LIFO 保热 TLB/SLC、全局 LRU 默认 64 MiB 上限 / 2 s TTL，`munmap`/`MEM_FREE` 在锁外执行，遇 OOM 自动清空重试）。
+   - 通过 `kbase_kmod_dev_gpu_mem_group()` 统一探测 `/sys/devices/platform/mgm` 与 `prod_id`，在天玑 G720/G925 上自动对纯 GPU 显存和 Tiler Heap 绑定 MTK SLC `group 6`（失败退回 `group 0`）；驱动内部控制流/同步 BO（CSF ring、seqno、timeline、priv_bo）默认开启硬件 ACE-Lite `IO_COHERENT`。
+@@ -133,7 +133,7 @@
+ | `PANVK_KBASE_BO_CACHE_MB` | `64` | 用户态 BO 缓存容量上限（MiB，最大 `512`） |
+ | `PANVK_KBASE_USER_CACHE_SYNC` | `1` | 在 ARM64 用户态执行 `dc civac` 缓存维护（`0` 强制走内核 ioctl） |
+ | `PANVK_KBASE_DMA_HEAP` | `/dev/dma_heap/system` | 导出 dma-buf 时使用的 DMA-HEAP 路径 |
+-| `PANVK_KBASE_WAIT_WFE` | `1` | `IO_COHERENT` 队列等待优先使用 `sevl/wfe/ldaxr`（`0` 改用 `CNTVCT_EL0` + 自适应 ISB 自旋） |
++| `PANVK_KBASE_WAIT_WFE` | `0`（opt-in） | 设 `1` 时 `IO_COHERENT` 队列等待使用 `sevl/wfe/ldaxr`；默认 `0` 走 `CNTVCT_EL0` + 自适应 ISB 自旋 |
+ | `PANVK_KBASE_WAIT_SPIN_US` | `250` | 进 `ppoll` 睡眠前的用户态短自旋上限（微秒） |
+ | `PANVK_KBASE_ASYNC_SUBMIT` | `1` | 异步提交门铃控制（`0` 退回同步等待每次提交） |
+ 
+diff --git a/src/panfrost/lib/kmod/kbase_csf.c b/src/panfrost/lib/kmod/kbase_csf.c
+index 1a961d06..272066db 100644
+--- a/src/panfrost/lib/kmod/kbase_csf.c
++++ b/src/panfrost/lib/kmod/kbase_csf.c
+@@ -1688,7 +1688,7 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
+    int use_wfe = atomic_load_explicit(&wait_wfe_state, memory_order_relaxed);
+    if (use_wfe < 0) {
+       const char *env = getenv("PANVK_KBASE_WAIT_WFE");
+-      use_wfe = (!env || env[0] != '0') ? 1 : 0;
++      use_wfe = (env && env[0] == '1') ? 1 : 0;
+       atomic_store_explicit(&wait_wfe_state, use_wfe, memory_order_relaxed);
+    }
+ 

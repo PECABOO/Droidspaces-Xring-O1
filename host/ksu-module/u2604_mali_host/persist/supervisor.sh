@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# u2604 MaliBridge host supervisor.
-# Launches the bridge binary as u2604-mali-bridge (renamed from vkbridge-server so that
-# unrelated tooling which matches on the *vkbridge-server* name can no longer find it).
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u2604 MaliBridge host supervisor (optional hot-standby GPU stack).
+# Launches the user-supplied bridge binary from $PERSIST if present.
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604

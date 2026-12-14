@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.snappy-swipe-u2604"
+          path="/org/gnome/shell/extensions/snappy-swipe-u2604/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Enable snappy workspace switching</summary>
+      <description>When off, the extension loads but changes nothing, which makes A/B measurement possible without a shell restart.</description>
+    </key>
+    <key name="settle-ms" type="i">
+      <range min="0" max="400"/>
+      <default>150</default>
+      <summary>Settle animation duration in milliseconds</summary>
+      <description>How long the workspace settle animation runs after the fingers lift. GNOME's own value is velocity dependent and clamped to 100-400ms.</description>
+    </key>
+    <key name="interruptible" type="b">
+      <default>true</default>
+      <summary>Allow a new swipe to interrupt a running settle</summary>
+      <description>When a new 3-finger swipe begins while the previous switch is still settling, stop the animation where it is and continue from there instead of ignoring the gesture.</description>
+    </key>
+    <key name="rearm-on-lift" type="b">
+      <default>true</default>
+      <summary>Re-arm the swipe tracker as soon as the fingers lift</summary>
+      <description>GNOME re-enables the workspace swipe tracker only after the settle animation completes, which is what makes back-to-back swipes feel blocked.</description>
+    </key>
+    <key name="verbose" type="b">
+      <default>false</default>
+      <summary>Log every swipe to the journal</summary>
+      <description>Diagnostic aid; leave off for normal use.</description>
+    </key>
+  </schema>
+</schemalist>

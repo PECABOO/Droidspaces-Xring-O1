@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sun, 6 Dec 2026 21:01:11 +0800
+# Subject: xring-o1: wayland + zwp_linux_dmabuf_v1 zero-copy for native panfrost on kbase
+#
+# The Wayland platform had no kbase fallback, so on XRING O1 (no renderD*)
+# dri2_initialize_wayland_drm() always failed and only surfaceless/X11 worked.
+#
+# - platform_wayland.c: add dri2_wl_has_kbase_panfrost(); when PANFROST_KBASE_DEVICE
+#   (or PANVK_KBASE_DEVICE) is set together with
+#   MESA_LOADER_DRIVER_OVERRIDE=panfrost, open /dev/mali0 directly and use it as
+#   both render and display GPU so that buffers are presented through
+#   zwp_linux_dmabuf_v1 without a PRIME linear-copy blit.  Skip wl_drm binding
+#   (mutter-anland does not advertise it) and bypass the DRM-only probing.
+# - egl_dri2.c: do not strdup() a NULL device_name in
+#   dri2_bind_wayland_display_wl().
+# - u_screen.c: only issue DRM_IOCTL_GET_CAP on a real DRM node (major 226).
+#   On kbase the fd is /dev/mali0, which made the mali driver log
+#   "Unknown ioctl 0xc010640c nr:12" once per screen creation.
+# - pan_screen.c: on kbase advertise DRM_PRIME_CAP_IMPORT|EXPORT explicitly, so
+#   EGL_EXT_image_dma_buf_import and EGL_MESA_image_dma_buf_export are enabled.
+# - pan_resource.c: flush CPU cache after zeroing AFBC headers (dma_heap BOs are
+#   not IO-coherent), and allocate SCANOUT/DISPLAY_TARGET BOs as shareable so
+#   they come from /dev/dma_heap and can be exported.
+# - pan_context.c: wait for the kbase queue to drain at end of frame, so the
+#   compositor cannot sample a half-rendered dma_heap buffer.
+#   PANFROST_KBASE_NO_SWAP_WAIT=1 opts out.
+#
+# Generated-by: LLM
+# (cherry picked from commit 9f4a039cdb58c40807cd35bafb3d7c189ff8f364)
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 8d08d122..a2ed76e3 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2728,7 +2728,7 @@ dri2_bind_wayland_display_wl(_EGLDisplay *disp, struct wl_display *wl_dpy)
+       goto fail;
+ 
+    device_name = drmGetRenderDeviceNameFromFd(dri2_dpy->fd_render_gpu);
+-   if (!device_name)
++   if (!device_name && dri2_dpy->device_name)
+       device_name = strdup(dri2_dpy->device_name);
+    if (!device_name)
+       goto fail;
+diff --git a/src/egl/drivers/dri2/platform_wayland.c b/src/egl/drivers/dri2/platform_wayland.c
+index feee9623..7bacc36d 100644
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -2597,6 +2597,32 @@ dri2_wl_add_configs_for_visuals(_EGLDisplay *disp)
+    }
+ }
+ 
++/* XRING O1 native Panfrost over kbase: the device node is /dev/mali0 and there
++ * is no renderD* node, so neither the dma-buf feedback nor wl_drm can hand us a
++ * usable DRM fd.  Detect the kbase bring-up configuration (same contract as
++ * platform_surfaceless.c) so that we can substitute /dev/mali0 ourselves and
++ * present buffers through zwp_linux_dmabuf_v1 instead of falling back to
++ * wl_shm. */
++static bool
++dri2_wl_has_kbase_panfrost(const char **out_dev)
++{
++   const char *kbase_dev = getenv("PANFROST_KBASE_DEVICE");
++   if (!kbase_dev)
++      kbase_dev = getenv("PANVK_KBASE_DEVICE");
++
++   if (!kbase_dev || !*kbase_dev)
++      return false;
++
++   const char *override = getenv("MESA_LOADER_DRIVER_OVERRIDE");
++   if (!override || strcmp(override, "panfrost") != 0)
++      return false;
++
++   if (out_dev)
++      *out_dev = kbase_dev;
++
++   return true;
++}
++
+ static bool
+ dri2_initialize_wayland_drm_extensions(struct dri2_egl_display *dri2_dpy)
+ {
+@@ -2625,6 +2651,12 @@ dri2_initialize_wayland_drm_extensions(struct dri2_egl_display *dri2_dpy)
+    /* We couldn't retrieve a render node from the dma-buf feedback (or the
+     * feedback was not advertised at all), so we must fallback to wl_drm. */
+    if (dri2_dpy->fd_render_gpu == -1) {
++      /* kbase bring-up: mutter-anland only exposes zwp_linux_dmabuf_v1 and
++       * never wl_drm, so there is nothing to bind here.  The kbase device is
++       * opened by dri2_initialize_wayland_drm() below. */
++      if (dri2_dpy->wl_dmabuf && dri2_wl_has_kbase_panfrost(NULL))
++         return true;
++
+       /* wl_drm not advertised by compositor, so can't continue */
+       if (dri2_dpy->wl_drm_name == 0)
+          return false;
+@@ -2683,7 +2715,39 @@ dri2_initialize_wayland_drm(_EGLDisplay *disp)
+    if (!dri2_initialize_wayland_drm_extensions(dri2_dpy))
+       goto cleanup;
+ 
+-   if (dri2_dpy->fd_render_gpu >= 0) {
++   /* XRING O1 native Panfrost over kbase: /dev/mali0 is not a DRM node, so
++    * none of the DRM probing below (loader_get_user_preferred_fd(),
++    * drmGetNodeTypeFromFd(), loader_get_driver_for_fd()) is valid for it.
++    * Open it directly and mark render and display GPU as the same fd so that
++    * the zero-copy zwp_linux_dmabuf_v1 path is taken instead of a PRIME
++    * linear-copy blit. */
++   const char *kbase_dev = NULL;
++   bool kbase_panfrost = dri2_dpy->fd_render_gpu < 0 &&
++                         dri2_dpy->wl_dmabuf &&
++                         dri2_wl_has_kbase_panfrost(&kbase_dev);
++
++   if (kbase_panfrost) {
++      dri2_dpy->fd_render_gpu = open(kbase_dev, O_RDWR | O_CLOEXEC);
++      if (dri2_dpy->fd_render_gpu < 0) {
++         _eglLog(_EGL_WARNING, "wayland-egl: failed to open kbase device %s: %s",
++                 kbase_dev, strerror(errno));
++         _eglError(EGL_BAD_ALLOC, "wayland-egl: failed to open kbase device");
++         goto cleanup;
++      }
++
++      /* Critical: render and display GPU must be the very same fd, otherwise
++       * get_back_bo() allocates a linear copy and blits on every swap. */
++      dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
++      dri2_dpy->is_render_node = false;
++      dri2_dpy->driver_name = strdup("panfrost");
++      free(dri2_dpy->device_name);
++      dri2_dpy->device_name = strdup(kbase_dev);
++      if (!dri2_dpy->driver_name || !dri2_dpy->device_name) {
++         _eglError(EGL_BAD_ALLOC, "wayland-egl: failed to allocate kbase "
++                                  "driver/device name");
++         goto cleanup;
++      }
++   } else if (dri2_dpy->fd_render_gpu >= 0) {
+       loader_get_user_preferred_fd(&dri2_dpy->fd_render_gpu,
+                                    &dri2_dpy->fd_display_gpu);
+ 
+@@ -2706,10 +2770,12 @@ dri2_initialize_wayland_drm(_EGLDisplay *disp)
+          drmGetNodeTypeFromFd(dri2_dpy->fd_render_gpu) == DRM_NODE_RENDER;
+    }
+ 
+-   if (disp->Options.Zink)
+-      dri2_dpy->driver_name = strdup("zink");
+-   else if (dri2_dpy->fd_render_gpu >= 0)
+-      dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
++   if (!kbase_panfrost) {
++      if (disp->Options.Zink)
++         dri2_dpy->driver_name = strdup("zink");
++      else if (dri2_dpy->fd_render_gpu >= 0)
++         dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
++   }
+    if (dri2_dpy->driver_name == NULL) {
+       _eglError(EGL_BAD_ALLOC, "DRI2: failed to get driver name");
+       goto cleanup;
+@@ -2726,7 +2792,11 @@ dri2_initialize_wayland_drm(_EGLDisplay *disp)
+    if (!dri2_create_screen(disp))
+       goto cleanup;
+ 
+-   if (!dri2_setup_device(disp, dri2_dpy->kopper && dri2_dpy->fd_render_gpu < 0)) {
++   /* kbase fd is not a DRM node, so drmGetDevice2() would fail; pass
++    * software=true to bypass the DRM device lookup, matching
++    * platform_surfaceless.c. */
++   if (!dri2_setup_device(disp, kbase_panfrost ||
++                          (dri2_dpy->kopper && dri2_dpy->fd_render_gpu < 0))) {
+       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
+       goto cleanup;
+    }
+diff --git a/src/gallium/auxiliary/util/u_screen.c b/src/gallium/auxiliary/util/u_screen.c
+index d1399bef..3de93ac7 100644
+--- a/src/gallium/auxiliary/util/u_screen.c
++++ b/src/gallium/auxiliary/util/u_screen.c
+@@ -34,9 +34,34 @@
+ #include "util/macros.h"
+ 
+ #ifdef HAVE_LIBDRM
++#include <sys/sysmacros.h>
+ #include <xf86drm.h>
+ #endif
+ 
++#ifdef HAVE_LIBDRM
++/* Returns true if fd refers to a DRM device node (major 226).  Used to avoid
++ * issuing DRM ioctls on non-DRM fds handed out by winsys backends such as
++ * kbase (/dev/mali0), which would otherwise spam the kernel log with
++ * "Unknown ioctl" messages. */
++#ifndef DRM_MAJOR
++#define DRM_MAJOR 226
++#endif
++
++static bool
++u_screen_fd_is_drm_node(int fd)
++{
++   struct stat stat;
++
++   if (fstat(fd, &stat) == -1)
++      return false;
++
++   if (!S_ISCHR(stat.st_mode))
++      return false;
++
++   return major(stat.st_rdev) == DRM_MAJOR;
++}
++#endif
++
+ void
+ u_init_pipe_screen_caps(struct pipe_screen *pscreen, int accel)
+ {
+@@ -179,7 +204,12 @@ u_init_pipe_screen_caps(struct pipe_screen *pscreen, int accel)
+    if (pscreen->get_screen_fd) {
+       uint64_t cap;
+       int fd = pscreen->get_screen_fd(pscreen);
+-      if (fd != -1 && (drmGetCap(fd, DRM_CAP_PRIME, &cap) == 0))
++      /* Only query DRM_CAP_PRIME on a real DRM node.  Some backends (kbase on
++       * Mali) hand out a non-DRM character device such as /dev/mali0, where
++       * DRM_IOCTL_GET_CAP is unknown and the kernel logs
++       * "Unknown ioctl 0xc010640c nr:12" for every screen creation. */
++      if (fd != -1 && u_screen_fd_is_drm_node(fd) &&
++          (drmGetCap(fd, DRM_CAP_PRIME, &cap) == 0))
+          caps->dmabuf = cap;
+    }
+ #endif
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index c692adde..8ec9f62b 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -71,6 +71,23 @@ panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
+    /* Submit all pending jobs */
+    panfrost_flush_all_batches(ctx, "Gallium flush");
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++   /* kbase has no dma-buf fence: the compositor can start sampling the
++    * dma_heap BO as soon as we attach it.  Block until the queue drained the
++    * frame so mutter-anland never reads a half-rendered buffer.  This mirrors
++    * panvk's wait_present_before_queue=true.  Set
++    * PANFROST_KBASE_NO_SWAP_WAIT=1 to opt out. */
++   if (panfrost_is_kbase(dev) && (flags & PIPE_FLUSH_END_OF_FRAME) &&
++       ctx->csf.kbase_queue && ctx->csf.kbase_last_target > 0 &&
++       !debug_get_bool_option("PANFROST_KBASE_NO_SWAP_WAIT", false)) {
++      int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
++                                &ctx->csf.kbase_last_target, UINT64_MAX);
++      if (wret <= 0 && !(wret < 0 && errno == ECANCELED))
++         mesa_loge("panfrost: kbase swap wait failed (ret=%d, errno=%d)\n",
++                   wret, errno);
++   }
++#endif
++
+    if (fence) {
+       struct pipe_fence_handle *f = panfrost_fence_create(ctx);
+       pipe->screen->fence_reference(pipe->screen, fence, NULL);
+diff --git a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+index 5ae02be7..dc8817aa 100644
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -931,6 +931,14 @@ panfrost_resource_init_afbc_headers(struct panfrost_resource *pres)
+          }
+       }
+    }
++
++   /* Exportable BOs come from /dev/dma_heap, which is not IO-coherent on this
++    * SoC: the AFBC headers we just zeroed may still sit in dirty CPU cache
++    * lines that the GPU never sees.  Flush them out before the buffer can be
++    * handed to the compositor. */
++   panfrost_bo_kbase_cache_sync(pres->bo, 0, panfrost_bo_size(pres->bo),
++                                PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
++
+    return 0;
+ }
+ 
+@@ -1150,7 +1158,10 @@ panfrost_resource_create_with_modifier(struct pipe_screen *screen,
+        * care to map e.g. FBOs which the CPU probably won't touch */
+       uint32_t flags = PAN_BO_DELAY_MMAP;
+ 
+-      /* If the resource is never exported, we can make the BO private. */
++      /* If the resource is never exported, we can make the BO private.
++       * SCANOUT/DISPLAY_TARGET buffers are exported as well (WSI creates them
++       * without PIPE_BIND_SHARED), and on kbase an exportable BO must be
++       * allocated from /dev/dma_heap, so they need PAN_BO_SHAREABLE too. */
+       if (template->bind & PAN_BIND_SHARED_MASK)
+          flags |= PAN_BO_SHAREABLE;
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index 8d5f4851..8c33b2e7 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -687,6 +687,16 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+ 
+    struct panfrost_device *dev = &screen->dev;
+ 
++   /* On the kbase backend u_init_pipe_screen_caps() issued DRM_IOCTL_GET_CAP on
++    * /dev/mali0, which the mali driver does not implement (it logs "Unknown
++    * ioctl 0xc010640c" and leaves caps->dmabuf at 0).  kbase has no dma-buf
++    * exporter of its own, but exportable BOs are allocated from
++    * /dev/dma_heap/system, so both import and export are genuinely supported
++    * and must be advertised explicitly to unlock
++    * EGL_EXT_image_dma_buf_import / EGL_MESA_image_dma_buf_export. */
++   if (panfrost_is_kbase(dev))
++      caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
++
+    /* Our GL 3.x implementation is WIP */
+    bool is_gl3 = dev->debug & PAN_DBG_GL3;
+ 

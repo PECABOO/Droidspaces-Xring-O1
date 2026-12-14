@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 5 Dec 2026 13:06:46 +0800
+# Subject: panfrost/kbase: allow >=10 shader cores for XRING O1 Mali-G925-Immortalis MC16
+#
+# (cherry picked from commit e9a7cd2b06a49fccb883f2c2e1e7ed32b14fe301)
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 7c5f29b8..16c7837c 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -1210,7 +1210,7 @@ kbase_kmod_supports_panvk(const struct pan_kmod_dev *dev)
+           dev->driver.version.major == 1 && dev->driver.version.minor >= 18 &&
+           supported_gpu &&
+           dev->props.gpu_variant == 4 &&
+-          util_bitcount64(dev->props.shader_present) == 12 &&
++          util_bitcount64(dev->props.shader_present) >= 10 &&
+           (dev->props.gpu_features & (1ull << 2)) &&
+           MMU_FEATURES_VA_BITS(dev->props.mmu_features) == 48;
+ }

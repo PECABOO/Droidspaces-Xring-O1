@@ -1,0 +1,85 @@
+# Droidspaces Container Configuration — PUBLIC TEMPLATE (v1.2.0)
+# =============================================================================
+# Template for: ubuntu2604-xring-o1-panvk-public-rootfs.tar.zst (v1.2.0)
+#
+# 中文说明
+# --------
+# 本文件是脱敏后的容器配置模板。相对原始配置做了如下改动：
+#   1. `uuid=` 已改为占位符。首次启动时 Droidspaces 会自动生成新的随机 UUID；
+#      如果你保留占位符字符串，启动会失败，请删除整行让 Droidspaces 自动生成，
+#      或自行填入一个 32 位十六进制随机串（每个容器必须唯一）。
+#   2. `static_nat_ip=` 已改为占位符。请改为你自己宿主 NAT 网段中未被占用的
+#      地址；若不需要固定 IP，直接删除整行即可（将使用 DHCP 分配）。
+#   3. `rootfs_path=` 请改为本机实际存放 rootfs.img 的路径。
+#   4. `bind_mounts=` 中的 `/data/local/tmp/mb-sock-<容器名>` 是宿主侧
+#      Anland / MaliBridge / 亮度 / 触控板 / 键盘 / 功耗联动守护进程共享目录。
+#      目录名必须与 `name=` 一致（例如 name=ubuntu2604 → mb-sock-ubuntu2604）。
+#   5. v1.2.0 默认开启 `enable_hw_access=1`（支持 USB/串口等外设直通）并预设
+#      `dns_servers=223.5.5.5,119.29.29.29`（阿里/腾讯国内公共 DNS；海外用户可
+#      按需改为 `1.1.1.1,8.8.8.8` 或删除该行使用宿主默认 DNS）。
+#
+# English
+# -------
+# This is the de-identified v1.2.0 template. Differences from the live config:
+#   1. `uuid=` is a placeholder. Droidspaces generates a fresh random UUID on
+#      first start; a literal placeholder string will NOT work — either delete
+#      the whole line and let Droidspaces generate one, or fill in your own
+#      32-hex-digit random value (must be unique per container).
+#   2. `static_nat_ip=` is a placeholder. Set it to a free address inside your
+#      own host NAT subnet, or delete the whole line to use DHCP.
+#   3. `rootfs_path=` must point at where you actually place rootfs.img.
+#   4. The `/data/local/tmp/mb-sock-<name>` bind mount is the host-side shared
+#      directory for the Anland / MaliBridge / brightness / touchpad / keyboard /
+#      powersave daemons. Its name must match `name=`
+#      (e.g. name=ubuntu2604 -> mb-sock-ubuntu2604).
+#   5. v1.2.0 enables `enable_hw_access=1` (USB / peripheral passthrough) and sets
+#      `dns_servers=223.5.5.5,119.29.29.29` (AliDNS / DNSPod; users outside
+#      mainland China may change this to `1.1.1.1,8.8.8.8` or remove the line).
+# =============================================================================
+
+name=ubuntu2604
+hostname=ubuntu2604
+rootfs_path=/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img
+
+disable_ipv6=0
+enable_x11=0
+enable_android_storage=1
+enable_virgl=0
+enable_pulseaudio=0
+enable_anland=1
+enable_hw_access=1
+enable_gpu_mode=1
+selinux_permissive=0
+allow_sandboxing=1
+allow_vts=0
+allow_swap=1
+volatile_mode=0
+force_cgroupv1=0
+foreground=0
+
+# --- networking -------------------------------------------------------------
+net_mode=nat
+# TODO(user): replace with a free IP in YOUR host NAT subnet, or delete this
+# line entirely to fall back to DHCP.
+static_nat_ip=<YOUR_STATIC_NAT_IP>
+# Public DNS defaults (AliDNS + DNSPod); adjust or remove if outside China.
+dns_servers=223.5.5.5,119.29.29.29
+
+# --- identity ---------------------------------------------------------------
+# TODO(user): DELETE this line to let Droidspaces generate a fresh UUID, or
+# replace the placeholder with your own unique 32-hex-digit value.
+uuid=<GENERATED_BY_DROIDSPACES_ON_FIRST_START>
+
+# --- host integration -------------------------------------------------------
+# /dev/dma_heap  : required by the PanVK direct-drive GPU stack
+# /opt/mb-sock   : host shared dir for Anland / MaliBridge / brightness /
+#                  touchpad / keyboard / powersave daemons; must match `name=`.
+bind_mounts=/dev/dma_heap:/dev/dma_heap,/data/local/tmp/mb-sock-ubuntu2604:/opt/mb-sock
+
+run_at_boot=0
+
+# --- image ------------------------------------------------------------------
+# The published archive expands to ~8-10 GiB of content; a 64 GiB sparse image
+# leaves comfortable room for apt upgrades and user data (increase if needed).
+use_sparse_image=1
+sparse_image_size_gb=64

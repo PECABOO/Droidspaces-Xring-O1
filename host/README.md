@@ -5,37 +5,48 @@
 
 ```
 host/
-├── install-droidspaces.sh                  # Droidspaces v7.2.0 + Anland v5.24 + 守护验证
+├── install-droidspaces.sh                  # Droidspaces + Anland compat + 守护验证
 ├── create-ubuntu2604.sh                    # 32 GB 稀疏 ext4 Ubuntu 26.04 ARM64 容器
 ├── u2604-rootfs-snapshot.sh                # rootfs.img 版本化快照 / 校验 / 回滚（fast / zstd）
+├── container.config.template               # v1.2.0 脱敏容器配置模板（enable_hw_access=1）
 ├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（boostd 源码 + 容器内 CLI）
-└── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.1.0（见其 README.md）
-    ├── module.prop                         # KernelSU 模块元数据（id / version / versionCode）
+└── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.2.0（见其 README.md）
+    ├── module.prop                         # KernelSU 模块元数据（v1.2.0 / versionCode=1200）
     ├── customize.sh                        # 安装钩子：persist/ → /data/adb/u2604-mali-host
-    ├── service.sh                          # late_start：按 pidfile + cmdline 守护拉起 5 个常驻
+    ├── service.sh                          # late_start：按 pidfile + cmdline 守护拉起各常驻并加载 g284 usbserial/ftdi_sio
     ├── sepolicy.rule                       # 2 条最小 allow（Anland consumer 收 GPU sync_file fd）
     ├── install-host-mali.sh                # 可选：手工装 MaliBridge 宿主侧（需自备第三方二进制）
-    ├── README.md                           # 模块说明、守护清单、refresh-display.sh 判定、编译方法
+    ├── README.md                           # 模块说明、守护清单、refresh-display.sh 判定、编译与单测方法
     └── persist/                            # 运行时载荷（模块升级不丢）
         ├── anland-sock-watch.sh            # Anland broker socket 别名自愈
         ├── refresh-display.sh              # 刷新别名 + 确保 com.anland.consumer 已挂载
         ├── brightness-supervisor.sh        # u2604-brightnessd 守护
-        ├── touchpad-grab-supervisor.sh     # u2604-touchpad-grabd 守护
+        ├── touchpad-grab-supervisor.sh     # u2604-touchpad-grabd 守护（T19-FS 全屏独占）
+        ├── kbd-grab-supervisor.sh          # u2604-kbd-grabd 守护（T15+T19 磁吸键盘独占）
+        ├── u2604-powersave-watch.sh        # T22 息屏/后台空闲状态发布（powersave.state + poke FIFO）
         ├── gpufreq-boost-supervisor.sh     # u2604-gpufreq-boostd 守护（192 行加固版，oom=-900）
         ├── gpufreq-boost-watchdog.sh       # 第 3 层守护：supervisor 被杀时重新拉起
+        ├── load-usb-serial.sh              # 可选 USB 转串口模块手动加载/卸载（ch341/cp210x/pl2303）
         ├── supervisor.sh                   # MaliBridge（热备 GPU 栈）守护
-        ├── u2604-brightnessd.c             # 亮度桥守护源码
-        ├── u2604-touchpad-grabd.c          # 触控板独占抓取守护源码
-        └── u2604_tp_proto.h                # 触控板桥协议头（与 mutter 补丁内副本逐字节同源）
+        ├── u2604-brightnessd.c             # 亮度 + 音量桥守护源码
+        ├── u2604-touchpad-grabd.c          # 触控板 T19-FS 全屏独占抓取守护源码
+        ├── u2604-kbd-grabd.c               # 磁吸键盘双 Collection 独占 + /dev/uinput 回注守护源码
+        ├── u2604_focus.h                   # T19/T19-FS 前台焦点与窗口模式策略头
+        ├── u2604_tp_proto.h                # 触控板桥协议头（与 mutter 补丁及 container/input-bridges/ 逐字节同源）
+        ├── u2604_kbd_proto.h               # 键盘桥协议头（与 container/input-bridges/ 同步）
+        ├── u2604_kbd_map.h                 # T15 裸功能键 / Fn+F1..F12 路由与 HyperOS uinput 白名单表
+        ├── u2604-focus-test.c              # u2604_focus.h 单元测试（338 checks）
+        └── u2604-kbd-uinput-test.c         # 键盘 uinput 白名单单元测试（35 checks）
 ```
 
-> **v1.0.0 → v1.1.0**：模块从「只常驻 MaliBridge 一个 supervisor」升级为
-> 「5 个宿主常驻 + Anland socket 别名自愈 + `refresh-display.sh`」。顶层的
-> `supervisor.sh` 已移入 `persist/`；**仓库不提交任何 ELF 二进制** ——
-> 预编译载荷在 Release 的 `u2604-host-oneclick-1.1.0.zip` 里，或按
+> **v1.1.0 → v1.2.0**：新增磁吸键盘独占与按键分流守护（`u2604-kbd-grabd` + `kbd-grab-supervisor.sh`）、
+> `touchpad-grabd` **T19-FS** 全屏独占门控（`u2604_focus.h`）、**T22** 息屏/后台功耗联动（`u2604-powersave-watch.sh`）、
+> `service.sh` 幂等加载 `g284` 原生 `usbserial`/`ftdi_sio` 及可选 `load-usb-serial.sh`（`ko/*.ko` 可由
+> [`../container/kbuild-tools/`](../container/kbuild-tools/README.md) 从 GPL-2.0 内核源码现编），并同步脱敏配置模板
+> [`container.config.template`](container.config.template)（`enable_hw_access=1`）。**仓库不提交任何 ELF 二进制或 `.ko`** ——
+> 预编译载荷在 Release 的 `u2604-host-oneclick-1.2.0.zip` 里，或按
 > [`ksu-module/u2604_mali_host/README.md`](ksu-module/u2604_mali_host/README.md) §4
-> 从 `persist/*.c` 与 `gpufreq-boost/u2604-gpufreq-boostd.c` 自行编译。
-> 第三方 `u2604-mali-bridge`（`vkbridge-server`，许可未声明）**不随模块分发**。
+> 从源码自行编译。第三方 `u2604-mali-bridge`（`vkbridge-server`，许可未声明）**不随模块分发**。
 
 ## 0. 前置
 
@@ -233,9 +244,8 @@ socket 必须存在且权限为 `srw-rw-rw-`，否则容器内的
 
 ## 4. 一键顺序
 
-**最省事的路径**：刷内核 → 装 Droidspaces / Anland 并授权 → KernelSU 里装
-`u2604-host-oneclick-1.1.0.zip`（5 个宿主常驻 + `refresh-display.sh` 一次到位）→
-在 Droidspaces App 里 Import rootfs。完整步骤见
+**最省事的路径**：刷内核（或用 [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) 免刷 `boot` LKM）→ 装 Droidspaces / Anland 5.19 compat 并授权 → KernelSU 里装
+`u2604-host-oneclick-1.2.0.zip` → 在 Droidspaces App 里 Import rootfs 并应用 [`container.config.template`](container.config.template)。完整步骤见
 [`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
 
 从源码手工搭的顺序：
@@ -268,7 +278,8 @@ sh wine/setup-wine-dxvk.sh --stage /opt/mb-sock
 | 容器内 `vulkaninfo` 报 `ERROR_INCOMPATIBLE_DRIVER` | `cat /usr/share/vulkan/icd.d/90-droidbridge.json` | ICD 必须是**绝对路径**（见 `../container/`） |
 | 息屏后桥消失 | `ps -A \| grep u2604-mali-bridge` | SmartPower 白名单没生效，重跑 `install-droidspaces.sh` |
 | 桌面无显示 / gnome-shell 反复 90 s 超时 | `readlink /data/local/tmp/ubuntu2604-display.sock` | `sh /data/adb/u2604-mali-host/refresh-display.sh ubuntu2604` |
-| 三指手势被 HyperOS 截走 | 宿主 `touchpad-grab status`（`grabbed=` / `anland_fg=`） | `anland_fg=0` → consumer 不在前台，跑 `refresh-display.sh` 重新拉起 presenter |
+| 三指手势被 HyperOS 截走 | 容器内 `touchpad-grab status`（`grabbed=` / `anland_fg=` / `focus_mode=`） | 确认 Anland 处于全屏（T19-FS 小窗有意不抓）；若 `anland_fg=0` 跑 `refresh-display.sh` |
+| 磁吸键盘快捷键无效 | 容器内 `kbd-grab status` | 确认 `u2604-kbd-grabd` 与用户级 `u2604-kbd-bridge.service` 在线 |
 
 ## 6. `rootfs.img` 快照与回滚
 
