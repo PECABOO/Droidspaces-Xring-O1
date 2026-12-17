@@ -33,6 +33,7 @@
 | [`container-recovery.md`](container-recovery.md) | `ubuntu2604` 从零重建恢复：误删止损（路径级）、64 GB 稀疏镜像、`nosnap.pref` + PackageKit polkit 授权、`zh_CN.UTF-8` + `Asia/Shanghai`、三个「装完就可能被换掉」的复核项、容器操作红线 |
 | [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.2.0.zip` 模块与宿主守护、内置软件表、脱敏清单、许可归属 |
 | [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：直刷 `noksu-ds` 内核 vs 姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（USER_NS 增强档）与 `stable-nouserns-v1.2.6`（无 USER_NS 稳定档）对比、资产 SHA-256、配合安装流程与熔断运维命令 |
+| [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | **维护者接手指南（公开通用版 · 未解锁 BL 约束）**：双仓库基线地图、不动系统/启动分区红线、5 大已攻克工程陷阱、构建与验证命令及开放路线图 |
 
 ### 四、实操指南（`docs/guides/`）
 
@@ -69,6 +70,8 @@
 
 **想快速上手** → 根 [`README.md`](../README.md) 的状态矩阵 + 复现步骤，然后
 `02-适配要点.md`。
+
+**准备接手维护 / 二次开发（默认未解锁 BL、不动系统分区）** → [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md)（双仓库地图、工程陷阱、构建测试命令与开放路线图）。
 
 **不想刷 `boot`（含锁 BL 临时 Root 设备）** → [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md)（`v1.2.6-antibrick` 增强档与 `stable-nouserns-v1.2.6` 稳定档双档选型与配合步骤）。
 

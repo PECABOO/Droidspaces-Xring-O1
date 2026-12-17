@@ -2,7 +2,7 @@
 
 # Droidspaces on XRING O1 — GKI 6.18 kABI 安全内核 + Ubuntu 26.04 GPU 桌面 + 三架构 Wine
 
-**[English Version / Jump to English](#english)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)**
+**[English Version / Jump to English](#english)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)** · **[维护者接手指南 / Maintainer Guide](docs/MAINTAINER-GUIDE.md)**
 
 > **在小米平板 7 Ultra（`jinghu`，XRING O1 SoC）上跑通 GPU 加速 Linux 桌面容器、
 > 且不破坏厂商 kABI 的完整可复现方案。**
