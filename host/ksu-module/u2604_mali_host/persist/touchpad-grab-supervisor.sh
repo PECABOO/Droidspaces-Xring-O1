@@ -7,7 +7,7 @@
 #   /data/local/tmp/mb-sock-ubuntu2604/touchpad-ctl.sock  (touchpad-grab CLI)
 # both bind-mounted into the ubuntu2604 container as /opt/mb-sock/*.
 #
-# Mirrors brightness-supervisor.sh: root cgroup, pidfiles, no pkill/killall,
+# Mirrors brightness-supervisor.sh: root cgroup, pidfiles, exact-PID signalling only,
 # only ever signals the exact PID it started.
 
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true

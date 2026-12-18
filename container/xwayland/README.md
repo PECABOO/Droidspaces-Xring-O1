@@ -4,10 +4,43 @@
 |---|---|
 | [`Xwayland`](Xwayland) | GNOME/Mutter 会话包装脚本，部署为容器内 `/usr/bin/Xwayland` |
 | [`Xwayland-kbase`](Xwayland-kbase) | `eMoonT/xwayland-kbase` 独立启动包装，部署为 `/opt/u2604-xwayland-kbase/bin/Xwayland` |
+| [`patches-hardening/`](patches-hardening/) | `xwayland-kbase v1.2.0`（`5be94cc4`）的 2 个上游审计加固补丁（`0001-*.patch` + `0002-*.patch`，MIT） |
 | [`xwayland-glamor-verify.sh`](xwayland-glamor-verify.sh) | 单次长会话验证：装补丁版包 → 恢复包装 → `hold` → 干净重启桌面 → `xdpyinfo`/`glxinfo`/`glxgears`/WPS Office 实测 → 事后健康扫描 |
 | [`README.md`](README.md) | 本文件 |
 
 > 仓库**不包含**任何 `.deb` / 二进制。补丁版 GNOME `xwayland` 可从上游 [`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland) `producers/kde/ubuntu2604_v5/xwayland.patch` 构建；独立直通版 `xwayland-kbase v1.2.0` 从 [`eMoonT/xwayland-kbase`](https://github.com/eMoonT/xwayland-kbase) 构建。
+
+---
+
+## 零、审计加固补丁系列（`patches-hardening/`，v1.2.1）
+
+基于 `eMoonT/xwayland-kbase v1.2.0`（`main@5be94cc4`）导出的 2 个可移植补丁
+（作者/提交者 `PECABOO <227432649+PECABOO@users.noreply.github.com>`，`git am` 顺序应用）：
+
+| 补丁 | 上游对应 | 内容 |
+|---|---|---|
+| `0001-audit-decouple-present.c-from-the-Xwayland-backend-f.patch` | `643fe653` | `present.c` 与 Xwayland 后端解耦（移除 `sync probe` 与后端头文件依赖）；修正 AFBC pixmap 的 `devKind` pitch 越界读取（保留客户端 stride 于 `priv->stride`）；把 `miSyncShmScreenInit()` 移到 `XWL_DMABUF_PASSTHROUGH` 门控之后 |
+| `0002-audit-2-release-backend-state-on-CloseScreen-guard-b.patch` | `898f75a3` | `CloseScreen` 清理钩子（释放 `advertised`/state、销毁 linux-dmabuf proxy、恢复钩子）；`wl_registry_bind` 返回 NULL 保护；启动包装默认 `XWL_KBASE_NO_FLIP=1`（copy 路径），`XWL_KBASE_ALLOW_FLIP=1` 显式回切 flip 测试；`build.sh --install` 进程名匹配 `Xwayland.bin` |
+
+应用方式：
+
+```bash
+git clone https://github.com/eMoonT/xwayland-kbase.git
+cd xwayland-kbase
+git checkout 5be94cc47c7e85f8de12652481f2fa640a6526f3   # v1.2.0 + build.sh
+for p in /path/to/container/xwayland/patches-hardening/000*.patch; do
+    patch -p1 < "$p"
+done
+```
+
+补丁版 aarch64 实验产物（独立前缀 `/opt/u2604-xwayland-kbase-next-exp/`，
+不触碰 `/opt/u2604-xwayland-kbase/` 或系统 `/usr/bin/Xwayland`）以可选附件
+`u2604-xwayland-kbase-next-exp.tar.zst` 随 v1.2.1 Release 提供；解包根目录为
+`opt/`，需 `tar --zstd -xf ... -C /`。
+
+> 默认 Present 路径在该加固构建中为 copy（`XWL_KBASE_NO_FLIP=1`），
+> 如需测试 flip 可显式设置 `XWL_KBASE_ALLOW_FLIP=1`。仓库中的
+> [`Xwayland-kbase`](Xwayland-kbase) 仍对应稳定基线 v1.2.0 的启动包装。
 
 ---
 

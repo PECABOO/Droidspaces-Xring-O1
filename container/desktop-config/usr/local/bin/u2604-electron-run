@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+#
+# u2604-electron-run — universal Electron GPU-path wrapper for Droidspaces-Xring-O1
+#
+# Injects the validated Chromium pure ANGLE-Vulkan flags into any Electron
+# executable so its GPU path matches /etc/chromium.d/u2604-wayland instead of
+# falling into the less-tested ANGLE -> GL -> Zink -> PanVK path:
+#
+#   --ozone-platform=wayland
+#   --use-gl=angle
+#   --use-angle=vulkan
+#   --use-webgpu-adapter=opengles
+#   --ignore-gpu-blocklist
+#
+# Escape hatch:
+#   U2604_ELECTRON_SAFE=1
+#     Also injects --disable-partial-raster --disable-gpu-rasterization
+#     (keeps GPU compositing, disables GPU raster / partial raster).
+#
+# User-supplied switches with the same key override the wrapper defaults
+# (e.g. passing --use-angle=gl skips the default --use-angle=vulkan).
+#
+# Usage:
+#   u2604-electron-run [--print-command] [--] APP [APP-ARGS...]
+#   u2604-electron-run --wrap-desktop [--runner PATH] FILE...
+#   u2604-electron-run --rollback-desktop FILE...
+#
+# Desktop wrapping creates FILE.u2604-bak once, rewrites only Exec= lines
+# atomically, inserts the runner after any leading `env` assignments/options,
+# refuses symlinks, and is idempotent. Rollback restores the backup verbatim.
+#
+# Environment:
+#   U2604_ELECTRON_SAFE=1        enable safe mode flags (truthy: 1/true/yes/on)
+#   U2604_ELECTRON_RUN_PATH      runner path used by --wrap-desktop
+#                                (default: /usr/local/bin/u2604-electron-run)
+
+set -euo pipefail
+
+DEFAULT_FLAGS=(
+    --ozone-platform=wayland
+    --use-gl=angle
+    --use-angle=vulkan
+    --use-webgpu-adapter=opengles
+    --ignore-gpu-blocklist
+)
+SAFE_FLAGS=(
+    --disable-partial-raster
+    --disable-gpu-rasterization
+)
+
+MODE=run
+PRINT_ONLY=0
+RUNNER=${U2604_ELECTRON_RUN_PATH:-/usr/local/bin/u2604-electron-run}
+
+usage() {
+    cat <<'EOF'
+u2604-electron-run — Electron pure ANGLE-Vulkan wrapper
+
+Run mode:
+  u2604-electron-run [--print-command] [--] APP [APP-ARGS...]
+  u2604-electron-run --help
+
+Desktop helper:
+  u2604-electron-run --wrap-desktop [--runner /usr/local/bin/u2604-electron-run] FILE...
+  u2604-electron-run --rollback-desktop FILE...
+
+Environment:
+  U2604_ELECTRON_SAFE=1      add --disable-partial-raster --disable-gpu-rasterization
+  U2604_ELECTRON_RUN_PATH    default runner path for --wrap-desktop
+EOF
+}
+
+die() {
+    printf 'u2604-electron-run: %s\n' "$*" >&2
+    exit 2
+}
+
+warn() {
+    printf 'u2604-electron-run: warning: %s\n' "$*" >&2
+}
+
+truthy() {
+    case ${1:-} in
+        1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+has_switch() {
+    local key=$1
+    shift
+    local arg
+    for arg in "$@"; do
+        case $arg in
+            "$key"|"$key"=*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------- run mode
+build_flags() {
+    FLAGS=()
+    local f key
+    for f in "${DEFAULT_FLAGS[@]}"; do
+        key=${f%%=*}
+        if ! has_switch "$key" "$@"; then
+            FLAGS+=("$f")
+        fi
+    done
+    if truthy "${U2604_ELECTRON_SAFE:-}"; then
+        for f in "${SAFE_FLAGS[@]}"; do
+            if ! has_switch "$f" "$@"; then
+                FLAGS+=("$f")
+            fi
+        done
+    fi
+}
+
+run_mode() {
+    [ "$#" -ge 1 ] || die "missing Electron executable (use --help)"
+    local app=$1
+    shift
+    build_flags "$@"
+    if [ "$PRINT_ONLY" -eq 1 ]; then
+        printf '%q ' "$app"
+        if [ "${#FLAGS[@]}" -gt 0 ]; then
+            printf '%q ' "${FLAGS[@]}"
+        fi
+        if [ "$#" -gt 0 ]; then
+            printf '%q ' "$@"
+        fi
+        printf '\n'
+        return 0
+    fi
+    exec "$app" ${FLAGS[@]+"${FLAGS[@]}"} "$@"
+}
+
+# ---------------------------------------------------------- desktop helpers
+# Find where to insert the wrapper token inside a Desktop Entry Exec value.
+# Handles a leading `env` with options/assignments; sets INSERT_OFFSET.
+# Returns 1 if no command token exists, 2 for unsupported env forms.
+INSERT_OFFSET=0
+T_START=0
+T_END=0
+T_TOK=
+
+next_token() {
+    local s=$1 pos=$2 len tok c
+    len=${#s}
+    while [ "$pos" -lt "$len" ]; do
+        c=${s:pos:1}
+        case $c in
+            ' '|$'\t') pos=$((pos + 1)) ;;
+            *) break ;;
+        esac
+    done
+    if [ "$pos" -ge "$len" ]; then
+        T_START=-1
+        T_END=$len
+        T_TOK=
+        return 1
+    fi
+    T_START=$pos
+    tok=
+    local in_quote=0
+    while [ "$pos" -lt "$len" ]; do
+        c=${s:pos:1}
+        if [ "$in_quote" -eq 1 ]; then
+            if [ "$c" = '\' ]; then
+                tok+=${s:pos:2}
+                pos=$((pos + 2))
+                continue
+            fi
+            if [ "$c" = '"' ]; then
+                in_quote=0
+            fi
+            tok+=$c
+            pos=$((pos + 1))
+        else
+            case $c in
+                ' '|$'\t') break ;;
+                '"')
+                    in_quote=1
+                    tok+=$c
+                    pos=$((pos + 1))
+                    ;;
+                '\')
+                    tok+=${s:pos:2}
+                    pos=$((pos + 2))
+                    ;;
+                *)
+                    tok+=$c
+                    pos=$((pos + 1))
+                    ;;
+            esac
+        fi
+    done
+    T_END=$pos
+    T_TOK=$tok
+    return 0
+}
+
+clean_token() {
+    local t=$1
+    t=${t//\"/}
+    t=${t//\\/}
+    printf '%s' "$t"
+}
+
+exec_insert_offset() {
+    local s=$1 pos=0 tok base
+    next_token "$s" 0 || return 1
+    tok=$(clean_token "$T_TOK")
+    base=${tok##*/}
+    if [ "$base" != env ]; then
+        INSERT_OFFSET=$T_START
+        return 0
+    fi
+    pos=$T_END
+    while next_token "$s" "$pos"; do
+        tok=$(clean_token "$T_TOK")
+        pos=$T_END
+        case $tok in
+            --)
+                next_token "$s" "$pos" || return 1
+                INSERT_OFFSET=$T_START
+                return 0
+                ;;
+            -S|--split-string|-S*|--split-string=*)
+                return 2
+                ;;
+            -u|-C|--unset|--chdir)
+                next_token "$s" "$pos" || return 1
+                pos=$T_END
+                ;;
+            -*)
+                ;;
+            *=*)
+                ;;
+            *)
+                INSERT_OFFSET=$T_START
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+validate_runner() {
+    case $RUNNER in
+        '') die "runner path is empty" ;;
+        *[[:space:]]*|*\"*|*\'*|*\\*) die "runner path must not contain whitespace or quotes: $RUNNER" ;;
+    esac
+    case $RUNNER in
+        /*) ;;
+        *) die "runner path must be absolute: $RUNNER" ;;
+    esac
+}
+
+already_wrapped() {
+    local file=$1
+    awk -v r="$RUNNER" '
+        /^[[:space:]]*Exec[[:space:]]*=/ && index($0, r) > 0 { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
+wrap_desktop_file() {
+    local file=$1
+    if [ -L "$file" ]; then
+        warn "refusing symlink: $file"
+        return 1
+    fi
+    if [ ! -f "$file" ]; then
+        warn "not a regular file: $file"
+        return 1
+    fi
+    if already_wrapped "$file"; then
+        printf 'already wrapped: %s\n' "$file"
+        return 0
+    fi
+    local bak=${file}.u2604-bak
+    if [ -e "$bak" ]; then
+        warn "backup already exists, refusing to overwrite: $bak (run --rollback-desktop first)"
+        return 1
+    fi
+
+    local tmp rc=0 line prefix val newval off
+    tmp=$(mktemp "${file}.u2604.XXXXXX") || return 1
+    local changed=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ ^([[:space:]]*Exec[[:space:]]*=)(.*)$ ]]; then
+            prefix=${BASH_REMATCH[1]}
+            val=${BASH_REMATCH[2]}
+            if [[ $val == *"$RUNNER"* ]]; then
+                printf '%s\n' "$line"
+                changed=1
+                continue
+            fi
+            rc=0
+            exec_insert_offset "$val" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+                warn "cannot safely wrap Exec line in $file (unsupported env form)"
+                rm -f "$tmp"
+                return 1
+            fi
+            off=$INSERT_OFFSET
+            newval="${val:0:off}${RUNNER} ${val:off}"
+            printf '%s%s\n' "$prefix" "$newval"
+            changed=1
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$file" > "$tmp" || {
+        rm -f "$tmp"
+        warn "failed while reading $file"
+        return 1
+    }
+    if [ "$changed" -eq 0 ]; then
+        rm -f "$tmp"
+        warn "no Exec= line found in $file"
+        return 1
+    fi
+    cp -p -- "$file" "$bak" || {
+        rm -f "$tmp"
+        warn "failed to create backup for $file"
+        return 1
+    }
+    chmod --reference="$file" "$tmp" 2>/dev/null || true
+    chown --reference="$file" "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$file"; then
+        rm -f "$tmp"
+        rm -f "$bak"
+        warn "failed to replace $file"
+        return 1
+    fi
+    printf 'wrapped: %s (backup: %s)\n' "$file" "$bak"
+}
+
+rollback_desktop_file() {
+    local file=$1
+    if [ -L "$file" ]; then
+        warn "refusing symlink: $file"
+        return 1
+    fi
+    local bak=${file}.u2604-bak
+    if [ -L "$bak" ] || [ ! -f "$bak" ]; then
+        warn "no regular backup found for $file"
+        return 1
+    fi
+    local dir tmp
+    dir=$(dirname -- "$file")
+    tmp=$(mktemp "${dir}/.u2604-rollback.XXXXXX") || return 1
+    if ! cp -p -- "$bak" "$tmp" || ! mv -f -- "$tmp" "$file"; then
+        rm -f "$tmp"
+        warn "failed to restore $file"
+        return 1
+    fi
+    rm -f -- "$bak"
+    printf 'rolled back: %s\n' "$file"
+}
+
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --print-command|--dry-run)
+            PRINT_ONLY=1
+            shift
+            ;;
+        --wrap-desktop)
+            MODE=wrap
+            shift
+            ;;
+        --rollback-desktop)
+            MODE=rollback
+            shift
+            ;;
+        --runner)
+            [ "$#" -ge 2 ] || die "--runner requires a path"
+            RUNNER=$2
+            shift 2
+            ;;
+        --runner=*)
+            RUNNER=${1#*=}
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1 (use --help)"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+case $MODE in
+    wrap)
+        validate_runner
+        [ "$#" -ge 1 ] || die "--wrap-desktop requires at least one .desktop file"
+        rc=0
+        for f in "$@"; do
+            wrap_desktop_file "$f" || rc=1
+        done
+        exit "$rc"
+        ;;
+    rollback)
+        [ "$#" -ge 1 ] || die "--rollback-desktop requires at least one .desktop file"
+        rc=0
+        for f in "$@"; do
+            rollback_desktop_file "$f" || rc=1
+        done
+        exit "$rc"
+        ;;
+    run)
+        run_mode "$@"
+        ;;
+    *)
+        die "internal error: unexpected mode $MODE"
+        ;;
+esac

@@ -3,7 +3,7 @@
 # customize.sh — KernelSU module installer hook.
 # Copies the host payload into its persistent home (/data/adb/u2604-mali-host)
 # so it survives module updates and is reachable from the supervisors' pidfiles.
-ui_print "- u2604_mali_host v1.2.0: installing host payload"
+ui_print "- u2604_mali_host v1.2.1: installing host payload"
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
@@ -15,7 +15,8 @@ chmod 0777 "$SOCK_DIR"
 for f in anland-sock-watch.sh brightness-supervisor.sh \
          gpufreq-boost-supervisor.sh gpufreq-boost-watchdog.sh \
          kbd-grab-supervisor.sh touchpad-grab-supervisor.sh \
-         u2604-powersave-watch.sh supervisor.sh refresh-display.sh \
+         u2604-host-gate.sh u2604-v760-host-preflight.sh \
+         u2604-powersave-watch.sh refresh-display.sh \
          load-usb-serial.sh \
          u2604-brightnessd u2604-kbd-grabd u2604-touchpad-grabd u2604-gpufreq-boostd; do
     if cp -f "$MODPATH/persist/$f" "$PERSIST/$f"; then
@@ -32,8 +33,45 @@ for m in ch341.ko cp210x.ko pl2303.ko; do
         ui_print "! missing payload: persist/ko/$m"
     fi
 done
-# An existing MaliBridge binary (if the user placed one) is kept, never overwritten.
-[ -x "$PERSIST/u2604-mali-bridge" ] && ui_print "- MaliBridge binary present at $PERSIST/u2604-mali-bridge (hot-standby enabled)" \
-                                   || ui_print "- No MaliBridge binary (use the PanVK primary stack; container GPU_STACK=panvk)"
+
+# Overwrite upgrade: retire the previous gate/always-on daemons by exact
+# pidfile + /proc/<pid>/cmdline, then switch to the lifecycle gate (unless the
+# always-on sentinel asks for the legacy mode).  Never issues a system restart.
+stop_exact() {
+    _se_pat=$1
+    _se_pf=$PERSIST/$2
+    _se_pid=$(cat "$_se_pf" 2>/dev/null)
+    case "$_se_pid" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ ! -d "/proc/$_se_pid" ]; then
+        rm -f "$_se_pf" 2>/dev/null
+        return 0
+    fi
+    _se_cmd=$(tr '\0' ' ' < "/proc/$_se_pid/cmdline" 2>/dev/null)
+    case "$_se_cmd" in
+        *"$_se_pat"*) ;;
+        *) return 0 ;;
+    esac
+    kill -TERM "$_se_pid" 2>/dev/null
+    _se_n=0
+    while [ -d "/proc/$_se_pid" ] && [ "$_se_n" -lt 100 ]; do
+        sleep 0.1
+        _se_n=$((_se_n + 1))
+    done
+    [ -d "/proc/$_se_pid" ] && kill -KILL "$_se_pid" 2>/dev/null
+    rm -f "$_se_pf" 2>/dev/null
+}
+
+if [ -x "$PERSIST/u2604-host-gate.sh" ]; then
+    stop_exact "u2604-host-gate.sh" "u2604-host-gate.pid"
+    sh "$PERSIST/u2604-host-gate.sh" --stop-all 2>/dev/null || true
+    if [ -e "$PERSIST/always-on" ]; then
+        sh "$PERSIST/u2604-host-gate.sh" --start-all 2>/dev/null || true
+    else
+        setsid "$PERSIST/u2604-host-gate.sh" </dev/null >/dev/null 2>&1 &
+    fi
+fi
+
 ui_print "- Installed to $PERSIST"
 set_perm_recursive "$MODPATH" 0 0 0755 0755

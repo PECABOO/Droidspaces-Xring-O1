@@ -997,7 +997,10 @@ int main(int argc, char **argv)
 
     while (!g_stop) {
         struct pollfd p = { .fd = lfd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&p, 1, 500);
+        /* Block until a real connection or a signal (EINTR). A timeout here
+         * only woke the daemon twice a second for the whole life of the
+         * tablet; there is no periodic work to do. */
+        int pr = poll(&p, 1, -1);
 
         if (pr < 0) {
             if (errno == EINTR)

@@ -1,0 +1,266 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u2604-host-gate.sh -- container-lifecycle gate for the host daemons.
+#
+# While ubuntu2604 is NOT running there is no reason for the keyboard,
+# touchpad, brightness, powersave, GPU-boost or display-socket daemons to be
+# resident: they only waste CPU, battery and /proc read traffic.  This single
+# lightweight gate replaces them at boot:
+#
+#   * container stopped -> stop every host daemon (exact pidfile + cmdline
+#     verification only) and idle with a zero-fork builtin check every 3 s;
+#   * container started -> start the whole daemon set again in order, reusing
+#     each supervisor's own idempotent pidfile guard, so all sockets exist
+#     before the container's systemd/GNOME finishes coming up.
+#
+# A `/data/adb/u2604-mali-host/always-on` sentinel makes service.sh fall back
+# to the legacy always-on mode instead of starting this gate.
+#
+# Exact-PID signalling only.
+
+# shellcheck shell=sh
+
+PERSIST=${U2604_GATE_PERSIST:-/data/adb/u2604-mali-host}
+SOCK_DIR=${U2604_GATE_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
+DS_PID_FILE=${U2604_GATE_DS_PIDFILE:-/data/local/Droidspaces/Pids/ubuntu2604.pid}
+DS_MOUNT=${U2604_GATE_DS_MOUNT:-/mnt/Droidspaces/ubuntu2604/proc/1}
+GATE_POLL=${U2604_GATE_POLL:-3}
+
+PIDFILE=$PERSIST/u2604-host-gate.pid
+LOG=$SOCK_DIR/host-gate.log
+GATE_FIFO=$SOCK_DIR/host-gate.tick
+LOG_MAX=262144
+SELF=u2604-host-gate.sh
+
+mkdir -p "$PERSIST" "$SOCK_DIR" 2>/dev/null
+chmod 0777 "$SOCK_DIR" 2>/dev/null
+
+# The idle sleep must not fork: on Android a toybox `sleep` exec reads the
+# 254 KB dynamic-linker config on every fork, which is accounted to this
+# process and shows up as ~85 KB/s of rchar in state A.  mksh's builtin
+# `read -t` on an idle FIFO blocks in the kernel with zero forks; shells
+# without that extension fall back to /bin/sleep.
+GATE_READ_T=0
+[ -p "$GATE_FIFO" ] || {
+    rm -f "$GATE_FIFO" 2>/dev/null
+    mkfifo "$GATE_FIFO" 2>/dev/null
+}
+if [ -p "$GATE_FIFO" ] && exec 9<>"$GATE_FIFO" 2>/dev/null; then
+    # shellcheck disable=SC3045  # mksh extension, feature-detected below
+    read -t 0 _gate_probe <&9 2>/dev/null
+    [ "$?" -ne 2 ] && GATE_READ_T=1
+fi
+
+gate_sleep() {
+    if [ "$GATE_READ_T" = "1" ]; then
+        # shellcheck disable=SC3045  # mksh builtin timeout; zero forks
+        read -t "$GATE_POLL" _gate_tick <&9 2>/dev/null || true
+    else
+        sleep "$GATE_POLL"
+    fi
+}
+
+log() {
+    if [ -f "$LOG" ]; then
+        _l_sz=$(stat -c %s "$LOG" 2>/dev/null)
+        case "$_l_sz" in
+            ''|*[!0-9]*) ;;
+            *) [ "$_l_sz" -gt "$LOG_MAX" ] && : > "$LOG" ;;
+        esac
+    fi
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$LOG" 2>/dev/null
+}
+
+# container_up: pure shell builtins (read + test -d), zero forks.  The exact
+# ubuntu2604.pid is authoritative; the random-suffix *.pid.XXXXXX leftovers in
+# the Pids directory are never matched.  The mountpoint is a fallback.
+container_up() {
+    _cu_pid=""
+    [ -r "$DS_PID_FILE" ] && read -r _cu_pid < "$DS_PID_FILE" 2>/dev/null
+    if [ -n "$_cu_pid" ] && [ -d "/proc/$_cu_pid" ]; then
+        return 0
+    fi
+    [ -d "$DS_MOUNT" ]
+}
+
+# stop_pidfile <cmdline-substring> <pidfile-basename>
+# Only signals the exact PID recorded in the pidfile, and only after
+# /proc/<pid>/cmdline still contains the expected script/binary name.
+stop_pidfile() {
+    _sp_pat=$1
+    _sp_pf=$PERSIST/$2
+    _sp_pid=$(cat "$_sp_pf" 2>/dev/null)
+    case "$_sp_pid" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ ! -d "/proc/$_sp_pid" ]; then
+        rm -f "$_sp_pf" 2>/dev/null
+        return 0
+    fi
+    _sp_cmd=$(tr '\0' ' ' < "/proc/$_sp_pid/cmdline" 2>/dev/null)
+    case "$_sp_cmd" in
+        *"$_sp_pat"*) ;;
+        *) return 0 ;;
+    esac
+    kill -TERM "$_sp_pid" 2>/dev/null
+    _sp_n=0
+    while [ -d "/proc/$_sp_pid" ] && [ "$_sp_n" -lt 60 ]; do
+        sleep 0.1
+        _sp_n=$((_sp_n + 1))
+    done
+    if [ -d "/proc/$_sp_pid" ]; then
+        kill -KILL "$_sp_pid" 2>/dev/null
+    fi
+    rm -f "$_sp_pf" 2>/dev/null
+}
+
+stop_all() {
+    # The gpufreq chain is guarded by a STOPMARK: create it first so the
+    # watchdog cannot resurrect the supervisor while we stop it.
+    : > "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
+    stop_pidfile "gpufreq-boost-watchdog.sh" gpufreq-boost-wd.pid
+    stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost-sup.pid
+    stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost.lock/pid
+    stop_pidfile "u2604-gpufreq-boostd" gpufreq-boost.pid
+    stop_pidfile "u2604-powersave-watch.sh" u2604-powersave-watch.pid
+    stop_pidfile "kbd-grab-supervisor.sh" kbd-sup.pid
+    stop_pidfile "u2604-kbd-grabd" kbd.pid
+    stop_pidfile "touchpad-grab-supervisor.sh" touchpad-sup.pid
+    stop_pidfile "u2604-touchpad-grabd" touchpad.pid
+    stop_pidfile "brightness-supervisor.sh" brightness-sup.pid
+    stop_pidfile "u2604-brightnessd" brightness.pid
+    stop_pidfile "anland-sock-watch.sh" anland-sock-watch.pid
+    rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
+    rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
+}
+
+start_guarded() {
+    # start_guarded <cmdline-substring> <script> <pidfile>
+    _sg_pat=$1
+    _sg_script=$2
+    _sg_pf=$PERSIST/$3
+    _sg_pid=$(cat "$_sg_pf" 2>/dev/null)
+    case "$_sg_pid" in
+        ''|*[!0-9]*) _sg_pid="" ;;
+    esac
+    if [ -n "$_sg_pid" ] && [ -d "/proc/$_sg_pid" ] \
+       && grep -q "$_sg_pat" "/proc/$_sg_pid/cmdline" 2>/dev/null; then
+        return 0
+    fi
+    setsid "$PERSIST/$_sg_script" </dev/null >/dev/null 2>&1 &
+}
+
+start_all() {
+    mkdir -p "$SOCK_DIR" 2>/dev/null
+    chmod 0777 "$SOCK_DIR" 2>/dev/null
+
+    [ -x "$PERSIST/anland-sock-watch.sh" ] && \
+        start_guarded "anland-sock-watch.sh" "anland-sock-watch.sh" \
+                      "anland-sock-watch.pid"
+    [ -x "$PERSIST/brightness-supervisor.sh" ] && \
+        start_guarded "brightness-supervisor.sh" "brightness-supervisor.sh" \
+                      "brightness-sup.pid"
+    [ -x "$PERSIST/touchpad-grab-supervisor.sh" ] && \
+        [ -x "$PERSIST/u2604-touchpad-grabd" ] && \
+        start_guarded "touchpad-grab-supervisor.sh" \
+                      "touchpad-grab-supervisor.sh" "touchpad-sup.pid"
+    [ -x "$PERSIST/kbd-grab-supervisor.sh" ] && \
+        [ -x "$PERSIST/u2604-kbd-grabd" ] && \
+        start_guarded "kbd-grab-supervisor.sh" "kbd-grab-supervisor.sh" \
+                      "kbd-sup.pid"
+    [ -x "$PERSIST/u2604-powersave-watch.sh" ] && \
+        start_guarded "u2604-powersave-watch.sh" \
+                      "u2604-powersave-watch.sh" \
+                      "u2604-powersave-watch.pid"
+
+    if [ -x "$PERSIST/gpufreq-boost-watchdog.sh" ]; then
+        _gw=$(cat "$PERSIST/gpufreq-boost-wd.pid" 2>/dev/null)
+        if [ -z "$_gw" ] || \
+           ! grep -q "gpufreq-boost-watchdog.sh" \
+                "/proc/$_gw/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/gpufreq-boost-watchdog.sh" \
+                </dev/null >/dev/null 2>&1 &
+        fi
+    elif [ -x "$PERSIST/gpufreq-boost-supervisor.sh" ]; then
+        _glock=$(cat "$PERSIST/gpufreq-boost.lock/pid" 2>/dev/null)
+        _gsup=$(cat "$PERSIST/gpufreq-boost-sup.pid" 2>/dev/null)
+        _g_live=0
+        if [ -n "$_glock" ] && \
+           grep -q "gpufreq-boost-supervisor.sh" \
+                "/proc/$_glock/cmdline" 2>/dev/null; then
+            _g_live=1
+        elif [ -n "$_gsup" ] && \
+             grep -q "gpufreq-boost-supervisor.sh" \
+                  "/proc/$_gsup/cmdline" 2>/dev/null; then
+            _g_live=1
+        fi
+        if [ "$_g_live" = "0" ]; then
+            setsid "$PERSIST/gpufreq-boost-supervisor.sh" \
+                </dev/null >/dev/null 2>&1 &
+        fi
+    fi
+
+}
+
+case "${1:-}" in
+    --stop-all)
+        stop_all
+        exit 0
+        ;;
+    --start-all)
+        start_all
+        exit 0
+        ;;
+esac
+
+# --- single instance -------------------------------------------------------
+_old=$(cat "$PIDFILE" 2>/dev/null)
+if [ -n "$_old" ] && [ "$_old" != "$$" ] && \
+   grep -q "$SELF" "/proc/$_old/cmdline" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$PIDFILE" 2>/dev/null
+
+STOP=0
+cleanup() {
+    trap '' TERM INT
+    STOP=1
+    stop_all
+    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
+    log "gate stop (requested)"
+    exit 0
+}
+trap cleanup TERM INT
+trap '' HUP QUIT PIPE
+
+_was_up=0
+_down_count=0
+_cleaned=0
+log "gate started (pid $$, poll ${GATE_POLL}s)"
+
+while [ "$STOP" = "0" ]; do
+    if container_up; then
+        _down_count=0
+        if [ "$_was_up" = "0" ]; then
+            log "container up -> starting host daemons"
+            start_all
+            _was_up=1
+            _cleaned=1
+        fi
+    else
+        if [ "$_was_up" = "1" ]; then
+            _down_count=$((_down_count + 1))
+            if [ "$_down_count" -ge 2 ]; then
+                log "container stopped (confirmed x$_down_count) -> stopping host daemons"
+                stop_all
+                _was_up=0
+                _down_count=0
+            fi
+        elif [ "$_cleaned" = "0" ]; then
+            # Cold boot / live upgrade with leftover daemons: clean once.
+            stop_all
+            _cleaned=1
+        fi
+    fi
+    gate_sleep
+done

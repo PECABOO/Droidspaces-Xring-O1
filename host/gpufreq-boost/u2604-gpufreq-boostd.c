@@ -46,6 +46,8 @@
 #define PATH_L3_CUR       "/sys/class/devfreq/l3_devfreq/cur_freq"
 #define PATH_L3_MAX       "/sys/class/devfreq/l3_devfreq/max_freq"
 #define PATH_BACKLIGHT    "/sys/class/backlight/panel0-backlight/brightness"
+#define PATH_CONTAINER_PIDFILE "/data/local/Droidspaces/Pids/ubuntu2604.pid"
+#define PATH_CONTAINER_MOUNT   "/mnt/Droidspaces/ubuntu2604/proc/1"
 
 #define FREQ_BOOST_MED        806400000LL
 #define FREQ_BOOST_HIGH_CAP   960000000LL
@@ -373,9 +375,47 @@ static bool flag_exists(const char *flag1, const char *flag2) {
     return false;
 }
 
+static bool pidfile_alive(const char *path) {
+    int fd;
+    char buf[32];
+    ssize_t n;
+    char *end = NULL;
+    long pid;
+    char procpath[64];
+    struct stat st;
+
+    if (!path || !path[0]) return false;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = '\0';
+    pid = strtol(buf, &end, 10);
+    if (end == buf || pid <= 0) return false;
+    snprintf(procpath, sizeof(procpath), "/proc/%ld", pid);
+    return stat(procpath, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/*
+ * The gate normally owns the daemon lifecycle, but this daemon can also be
+ * started standalone.  Keep it honest in both cases: when ubuntu2604 is not
+ * running there is nothing to boost, so drop to stock and sleep 5 s instead
+ * of hammering the GPU sysfs nodes.
+ */
+static bool container_running(const char *pidfile) {
+    struct stat st;
+
+    if (!pidfile || !pidfile[0] || strcmp(pidfile, "none") == 0)
+        return true;
+    if (pidfile_alive(pidfile)) return true;
+    return stat(PATH_CONTAINER_MOUNT, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 int main(int argc, char **argv) {
     const char *status_path   = "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.status";
     const char *pidfile       = "/data/adb/u2604-mali-host/gpufreq-boost.pid";
+    const char *container_pidfile = PATH_CONTAINER_PIDFILE;
     const char *disable_flag1 = "/data/adb/u2604-mali-host/gpufreq-boost.disabled";
     const char *disable_flag2 = "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.disabled";
     const char *no1200_flag1  = "/data/adb/u2604-mali-host/gpufreq-boost.no-1200";
@@ -386,6 +426,9 @@ int main(int argc, char **argv) {
             status_path = argv[++i];
         else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc)
             pidfile = argv[++i];
+        else if (strcmp(argv[i], "--container-pidfile") == 0 &&
+                 i + 1 < argc)
+            container_pidfile = argv[++i];
     }
 
     signal(SIGTERM, handle_sig);
@@ -423,6 +466,7 @@ int main(int argc, char **argv) {
     uint64_t high_entries = 0;
     uint64_t thermal_throttles = 0;
     bool prev_screen_off = false;
+    bool prev_container_up = true;
 
     while (!g_stop) {
         uint64_t t = now_ms();
@@ -433,7 +477,51 @@ int main(int argc, char **argv) {
 
         bool bl_ok = read_ll(PATH_BACKLIGHT, &bl);
         bool screen_off = bl_ok && (bl == 0);
+        bool container_up = container_running(container_pidfile);
         bool cap_960 = flag_exists(no1200_flag1, no1200_flag2);
+        bool disabled = flag_exists(disable_flag1, disable_flag2);
+
+        /*
+         * Screen off or container stopped: release every boost override and
+         * sleep 5 s.  No GPU/thermal sysfs sampling at 20-50 ms while there
+         * is no consumer for the boost.
+         */
+        if (screen_off || !container_up) {
+            enum boost_state prev = st;
+            uint64_t status_interval = 5000ULL;
+
+            st = disabled ? ST_DISABLED : ST_IDLE;
+            apply_hw(DVFS_STOCK, 0, 0, false,
+                     g_stock_ddr_min, g_stock_l3_min);
+            act_streak = med_streak = high_streak = 0;
+            low_since_ms = 0;
+
+            read_ll(PATH_CUR_FREQ, &cur_freq);
+            read_ll(PATH_MAX_FREQ, &max_freq);
+            if (g_has_gpu_limit) read_ll(PATH_GPU_LIMIT, &gpu_limit);
+            if (g_has_ddr) read_ll(PATH_DDR_CUR, &ddr_cur);
+            if (g_has_l3) read_ll(PATH_L3_CUR, &l3_cur);
+            read_ll(gpu_temp_path, &gpu_temp);
+            read_ll(shell_temp_path, &shell_temp);
+
+            if (st != prev || screen_off != prev_screen_off ||
+                container_up != prev_container_up ||
+                last_status_ms == 0 ||
+                t - last_status_ms >= status_interval) {
+                write_status(status_path, st, 0, 0, 0,
+                             cur_freq, max_freq, gpu_limit,
+                             ddr_cur, l3_cur, gpu_temp, shell_temp,
+                             screen_off, cap_960,
+                             boost_entries, high_entries,
+                             thermal_throttles);
+                last_status_ms = t;
+                prev_screen_off = screen_off;
+                prev_container_up = container_up;
+            }
+            sleep_ms(5000);
+            continue;
+        }
+        prev_container_up = container_up;
 
         read_ll(PATH_UTIL, &util_raw);
         read_ll(PATH_CUR_FREQ, &cur_freq);
@@ -457,7 +545,7 @@ int main(int argc, char **argv) {
 
         enum boost_state prev = st;
 
-        if (flag_exists(disable_flag1, disable_flag2)) {
+        if (disabled) {
             st = ST_DISABLED;
             apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
             act_streak = med_streak = high_streak = 0;

@@ -4,7 +4,7 @@
 # oom_score_adj=0, serving /data/local/tmp/mb-sock-ubuntu2604/brightness.sock
 # (bind-mounted into the ubuntu2604 container as /opt/mb-sock/brightness.sock).
 #
-# Deliberately mirrors supervisor.sh: root cgroup, pidfiles, no pkill/killall,
+# Deliberately uses root cgroup, pidfiles and exact-PID signalling only,
 # only ever signals the exact PID it started.
 
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true

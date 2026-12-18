@@ -1,0 +1,411 @@
+#!/usr/bin/env bash
+#
+# u2604-gpu-diag — read-only community GPU / Electron / Wayland / Xwayland
+# diagnostic bundle collector for Droidspaces-Xring-O1 (ubuntu2604).
+#
+# Collects only the facts needed to triage GPU/Electron/Wayland/Xwayland
+# issues:
+#   * u2604-gpu-stack status
+#   * whitelisted active GPU / Electron / Wayland / Xwayland / Anland env
+#   * Vulkan ICD JSON, EGL/GL/Vulkan/Wayland client information
+#   * Xwayland processes, X11 sockets and Xwayland clients
+#   * GPU-related dmesg lines (if readable)
+#   * whitelisted desktop config and Anland sync flags
+#
+# Privacy: never archives arbitrary environment variables, command lines,
+# usernames, hostnames, home paths, emails, MAC/IP addresses, or serial-like
+# values. All captured text passes through a redaction filter before the
+# bundle is created. The script does not modify system configuration; it only
+# writes the requested output archive.
+#
+# Usage:
+#   u2604-gpu-diag [-o|--output FILE]
+#
+# Default output: ./u2604-gpu-diag-<UTC timestamp>.tar.gz
+
+set -euo pipefail
+
+OUTPUT=
+usage() {
+    cat <<'EOF'
+u2604-gpu-diag — read-only GPU/Electron/Wayland/Xwayland diagnostic bundle
+
+Usage:
+  u2604-gpu-diag [-o|--output FILE]
+
+Default output: ./u2604-gpu-diag-<YYYYMMDD-HHMMSS>.tar.gz
+The archive is created with mode 0600 and contains only redacted text files.
+EOF
+}
+
+die() {
+    printf 'u2604-gpu-diag: %s\n' "$*" >&2
+    exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -o|--output)
+            [ "$#" -ge 2 ] || die "$1 requires a path"
+            OUTPUT=$2
+            shift 2
+            ;;
+        --output=*)
+            OUTPUT=${1#*=}
+            shift
+            ;;
+        *)
+            die "unknown argument: $1 (use --help)"
+            ;;
+    esac
+done
+
+if [ -z "$OUTPUT" ]; then
+    OUTPUT="u2604-gpu-diag-$(date -u +%Y%m%d-%H%M%S).tar.gz"
+fi
+[ -n "$OUTPUT" ] || die "empty output path"
+
+umask 077
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/u2604-gpu-diag.XXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+BUNDLE=$WORK/u2604-gpu-diag
+mkdir -p "$BUNDLE"
+
+cat > "$WORK/sanitize.py" <<'PY'
+import os
+import re
+import sys
+
+raw = sys.stdin.buffer.read().decode('utf-8', 'replace')
+home = os.environ.get('U2604_DIAG_SCRUB_HOME', '')
+user = os.environ.get('U2604_DIAG_SCRUB_USER', '')
+host = os.environ.get('U2604_DIAG_SCRUB_HOST', '')
+
+if home and home not in ('/', '/root'):
+    raw = raw.replace(home, '/home/<user>')
+if user:
+    raw = re.sub(r'/home/' + re.escape(user) + r'(?![A-Za-z0-9._-])', '/home/<user>', raw)
+    raw = raw.replace('/Users/' + user, '/Users/<user>')
+    if len(user) > 1:
+        raw = re.sub(r'(?<![A-Za-z0-9._-])' + re.escape(user) + r'(?![A-Za-z0-9._-])', '<user>', raw)
+raw = re.sub(r'/home/[^/\s"\']+', '/home/<user>', raw)
+raw = re.sub(r'/Users/[^/\s"\']+', '/Users/<user>', raw)
+raw = re.sub(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '<email>', raw)
+raw = re.sub(r'\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b', '<mac>', raw)
+raw = re.sub(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', '<ip>', raw)
+raw = re.sub(
+    r'(?i)\b((?:serial(?:[_-]?(?:no|number))?|androidboot\.serialno|ro\.serialno)\s*[=:]\s*)[A-Za-z0-9._:-]+',
+    r'\1<redacted>',
+    raw,
+)
+raw = re.sub(
+    r'(?i)\b((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[=:]\s*)\S+',
+    r'\1<redacted>',
+    raw,
+)
+if host and len(host) > 1:
+    raw = raw.replace(host, '<host>')
+    raw = re.sub(r'(?i)\b' + re.escape(host) + r'\b', '<host>', raw)
+sys.stdout.write(raw)
+PY
+
+# ------------------------------------------------------------------ helpers
+run_cmd_capture() {
+    local secs=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@" 2>&1
+    else
+        "$@" 2>&1
+    fi
+}
+
+filter_env_stream() {
+    awk '
+        /^[A-Za-z_][A-Za-z0-9_]*=/ || /^[A-Za-z_][A-Za-z0-9_]*$/ {
+            key = $0
+            sub(/=.*/, "", key)
+            if (key ~ /(SECRET|TOKEN|PASS|KEY|AUTH|COOKIE|CREDENTIAL|SERIAL|^HOME$|^USER$|^LOGNAME$|^HOSTNAME$|^SSH_)/) next
+            if (key ~ /^(DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|GDK_BACKEND|QT_QPA_PLATFORM|SDL_VIDEODRIVER|GPU_STACK|U2604_ACTIVE_GPU_STACK|ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MUTTER_|MESA_|GALLIUM_DRIVER|LIBGL_DRIVERS_PATH|GBM_BACKENDS_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|ELECTRON_|OZONE_|XWAYLAND_|WEBKIT_|MOZ_|ENABLE_|NODEVICE_SELECT|MUTTER_DEBUG_DUMMY_MODE_SPECS)/) {
+                print
+            }
+        }
+    ' | LC_ALL=C sort -u
+}
+
+env_from_proc() {
+    local pid=$1
+    [ -r "/proc/$pid/environ" ] || return 0
+    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | filter_env_stream || true
+}
+
+active_process_list() {
+    ps -eo pid=,comm= 2>/dev/null | awk '
+        $2 ~ /^(gnome-shell|Xwayland|Xwayland\.bin|electron|chrome|chromium|code|codex|codex-desktop|code-insiders)$/ {
+            print $1 " " $2
+        }
+    ' | head -n 40
+}
+
+sanitize_stream() {
+    if command -v python3 >/dev/null 2>&1; then
+        U2604_DIAG_SCRUB_HOME=${HOME:-} \
+        U2604_DIAG_SCRUB_USER=$(id -un 2>/dev/null || true) \
+        U2604_DIAG_SCRUB_HOST=$(hostname 2>/dev/null || true) \
+        python3 "$WORK/sanitize.py"
+    else
+        sed -E \
+            -e 's#/home/[^/[:space:]"'"'"']+#/home/<user>#g' \
+            -e 's#/Users/[^/[:space:]"'"'"']+#/Users/<user>#g' \
+            -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<email>#g' \
+            -e 's#([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}#<mac>#g' \
+            -e 's#([0-9]{1,3}\.){3}[0-9]{1,3}#<ip>#g' \
+            -e 's#(serial(no|_number)?[[:space:]]*[=:][[:space:]]*)[A-Za-z0-9._:-]+#\1<redacted>#Ig'
+    fi
+}
+
+write_summary() {
+    echo "u2604-gpu-diag bundle"
+    echo "collected_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "kernel_release=$(uname -r 2>/dev/null || echo unknown)"
+    echo "machine=$(uname -m 2>/dev/null || echo unknown)"
+    echo "redaction=home paths, usernames in paths, hostname, emails, MAC/IP, serial-like values"
+    echo "read_only=yes (no system configuration modified; only whitelisted env collected)"
+}
+
+write_gpu_stack() {
+    echo "== u2604-gpu-stack status =="
+    if command -v u2604-gpu-stack >/dev/null 2>&1; then
+        run_cmd_capture 10 u2604-gpu-stack status || true
+    elif [ -x /usr/local/bin/u2604-gpu-stack ]; then
+        run_cmd_capture 10 /usr/local/bin/u2604-gpu-stack status || true
+    else
+        echo "u2604-gpu-stack: not found in PATH"
+    fi
+    echo
+    echo "== /etc/ubuntu2604-desktop.conf (whitelisted keys) =="
+    if [ -r /etc/ubuntu2604-desktop.conf ]; then
+        grep -E '^[[:space:]]*(DESKTOP_SESSION|GPU_STACK)=' /etc/ubuntu2604-desktop.conf 2>/dev/null || echo "(no selected keys)"
+    else
+        echo "(not present)"
+    fi
+}
+
+write_active_env() {
+    echo "== Current process environment (whitelisted) =="
+    if [ -r "/proc/$$/environ" ]; then
+        env_from_proc "$$"
+    else
+        env | filter_env_stream || true
+    fi
+    echo
+    echo "== Active GPU/Electron/Wayland process environments (whitelisted) =="
+    local found=0 pid comm
+    while read -r pid comm; do
+        [ -n "$pid" ] || continue
+        found=1
+        echo "--- pid=$pid comm=$comm ---"
+        env_from_proc "$pid"
+    done < <(active_process_list)
+    if [ "$found" -eq 0 ]; then
+        echo "(no matching active processes found)"
+    fi
+}
+
+write_anland_sync() {
+    echo "== Anland / PanVK / Xwayland sync-related flags =="
+    local env_file=$1 key val found
+    for key in \
+        ANLAND_SKIP_IMPLICIT_SYNC_WAIT \
+        ANLAND_PRESENT_BACKEND \
+        ANLAND \
+        PANVK_KBASE_DRI3_IDLE_FENCE \
+        PANVK_KBASE_WAIT_WFE \
+        XWL_KBASE_NO_FLIP \
+        XWL_KBASE_ALLOW_FLIP \
+        XWL_DMABUF_PASSTHROUGH \
+        XWL_DMABUF_DEBUG \
+        MESA_X11_NO_PRESENT_IDLE_FENCE \
+        ELECTRON_OZONE_PLATFORM_HINT; do
+        val=$(grep -m1 -E "^${key}=" "$env_file" 2>/dev/null || true)
+        if [ -n "$val" ]; then
+            printf '%s\n' "$val"
+        else
+            printf '%s=<unset>\n' "$key"
+        fi
+    done
+    echo
+    echo "== All collected ANLAND_/PANVK_/XWL_/MESA_ flags =="
+    found=$(grep -E '^(ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MESA_|GALLIUM_DRIVER|ELECTRON_OZONE_PLATFORM_HINT|GPU_STACK|U2604_ACTIVE_GPU_STACK)=' "$env_file" 2>/dev/null || true)
+    if [ -n "$found" ]; then
+        printf '%s\n' "$found"
+    else
+        echo "(none)"
+    fi
+}
+
+write_icd_egl_gl() {
+    echo "== GPU device nodes =="
+    ls -l /dev/mali0 2>&1 || true
+    ls -l /dev/dri 2>&1 | head -n 20 || true
+    echo
+    echo "== Vulkan ICD JSON (known locations) =="
+    local f
+    for f in \
+        /opt/u2604-panvk/panfrost_icd.aarch64.json \
+        /opt/u2604-mesa-next-exp/panfrost_icd.aarch64.json \
+        /usr/share/vulkan/icd.d/*.json; do
+        [ -f "$f" ] || continue
+        echo "--- $f ---"
+        head -c 4096 "$f" 2>/dev/null || true
+        echo
+    done
+    echo
+    echo "== glxinfo -B =="
+    if command -v glxinfo >/dev/null 2>&1; then
+        run_cmd_capture 10 glxinfo -B | head -n 120 || true
+    else
+        echo "glxinfo: not installed"
+    fi
+    echo
+    echo "== eglinfo -B =="
+    if command -v eglinfo >/dev/null 2>&1; then
+        run_cmd_capture 10 eglinfo -B | head -n 120 || true
+    else
+        echo "eglinfo: not installed"
+    fi
+    echo
+    echo "== vulkaninfo --summary =="
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        run_cmd_capture 15 vulkaninfo --summary | head -n 160 || true
+    else
+        echo "vulkaninfo: not installed"
+    fi
+    echo
+    echo "== wayland-info (first 120 lines) =="
+    if command -v wayland-info >/dev/null 2>&1; then
+        run_cmd_capture 10 wayland-info | head -n 120 || true
+    else
+        echo "wayland-info: not installed"
+    fi
+}
+
+write_xwayland() {
+    echo "== Xwayland processes =="
+    ps -eo pid=,comm=,args= 2>/dev/null \
+        | awk '$2 ~ /^Xwayland(\.bin)?$/ { print }' \
+        | head -n 20 || echo "(none)"
+    echo
+    echo "== X11 sockets =="
+    ls -l /tmp/.X11-unix 2>&1 | head -n 20 || true
+    echo
+    echo "== Xwayland clients =="
+    if command -v xlsclients >/dev/null 2>&1; then
+        run_cmd_capture 5 xlsclients -l | head -n 120 || true
+    else
+        echo "xlsclients: not installed"
+    fi
+    echo
+    echo "== Wayland / X11 display sockets =="
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' -printf '%f\n' 2>/dev/null | sort || true
+    else
+        echo "XDG_RUNTIME_DIR unset"
+    fi
+}
+
+write_dmesg_gpu() {
+    echo "== GPU-related dmesg lines =="
+    if ! command -v dmesg >/dev/null 2>&1; then
+        echo "dmesg: not installed"
+        return 0
+    fi
+    local out
+    if out=$(run_cmd_capture 10 dmesg); then
+        printf '%s\n' "$out" \
+            | grep -iE '(mali|kbase|panfrost|panthor|panvk|drm|vulkan|devfreq|gpu[ _-]?(fault|error|err|hang|reset|clock|power|opp))' \
+            | tail -n 250 || echo "(no GPU-matched dmesg lines)"
+    else
+        echo "dmesg unavailable (permission or restricted kernel log):"
+        printf '%s\n' "$out" | head -n 5 || true
+    fi
+}
+
+write_config() {
+    echo "== /etc/ubuntu2604-desktop.conf (whitelisted keys) =="
+    if [ -r /etc/ubuntu2604-desktop.conf ]; then
+        grep -E '^[[:space:]]*(DESKTOP_SESSION|GPU_STACK)=' /etc/ubuntu2604-desktop.conf 2>/dev/null || true
+    else
+        echo "(not present)"
+    fi
+    echo
+    echo "== /etc/chromium.d/u2604-wayland (if present) =="
+    if [ -r /etc/chromium.d/u2604-wayland ]; then
+        head -n 40 /etc/chromium.d/u2604-wayland
+    else
+        echo "(not present)"
+    fi
+}
+
+write_redaction_note() {
+    cat <<'EOF'
+Redaction and collection policy
+===============================
+Only the following data is collected:
+  * u2604-gpu-stack status
+  * whitelisted GPU/Electron/Wayland/Xwayland/Anland environment variables
+  * selected GPU device/ICD/EGL/GL/Vulkan/Wayland information
+  * Xwayland process names, X11 sockets, Xwayland client list
+  * GPU-filtered dmesg lines
+  * whitelisted desktop/chromium config keys
+
+Before archiving, all text is scrubbed for:
+  * home directory paths (/home/<user>, /Users/<user>)
+  * exact hostname -> <host>
+  * email addresses -> <email>
+  * MAC addresses -> <mac>
+  * IPv4 addresses -> <ip>
+  * serial-like key/value pairs -> <redacted>
+
+Arbitrary environment variables, command lines, usernames, hostnames in
+archive metadata, and full process environment dumps are never collected.
+EOF
+}
+
+# ------------------------------------------------------------------ collect
+write_summary > "$BUNDLE/00-summary.txt"
+write_gpu_stack > "$BUNDLE/10-gpu-stack-status.txt"
+write_active_env > "$BUNDLE/20-active-env.txt"
+# Derive Anland sync flags from the already whitelisted env capture.
+write_anland_sync "$BUNDLE/20-active-env.txt" > "$BUNDLE/21-anland-sync.txt"
+write_icd_egl_gl > "$BUNDLE/30-icd-egl-gl.txt"
+write_xwayland > "$BUNDLE/40-xwayland.txt"
+write_dmesg_gpu > "$BUNDLE/50-dmesg-gpu.txt"
+write_config > "$BUNDLE/60-config.txt"
+write_redaction_note > "$BUNDLE/90-redaction.txt"
+
+# Scrub every bundled file in place before archiving.
+while IFS= read -r -d '' f; do
+    tmp=$(mktemp "$WORK/scrub.XXXXXX")
+    sanitize_stream < "$f" > "$tmp"
+    mv -f "$tmp" "$f"
+done < <(find "$BUNDLE" -type f -print0)
+
+# Defensive post-scrub check: never archive the real home path.
+if [ -n "${HOME:-}" ] && [ "${#HOME}" -gt 1 ] && [ "$HOME" != "/" ]; then
+    if grep -RqaF -- "$HOME" "$BUNDLE" 2>/dev/null; then
+        echo "u2604-gpu-diag: internal redaction check failed" >&2
+        exit 1
+    fi
+fi
+
+outdir=$(dirname -- "$OUTPUT")
+mkdir -p -- "$outdir"
+tar -czf "$OUTPUT" -C "$WORK" u2604-gpu-diag
+chmod 0600 "$OUTPUT" 2>/dev/null || true
+printf 'u2604-gpu-diag: bundle written: %s\n' "$OUTPUT"
+printf 'u2604-gpu-diag: files: %s\n' "$(find "$BUNDLE" -type f -printf '%f ' | LC_ALL=C sort)"

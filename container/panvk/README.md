@@ -1,13 +1,14 @@
-# `container/panvk/` — Mesa `kbase-20261208` (PanVK + Zink & Native Panfrost)
+# `container/panvk/` — Mesa `kbase-20261208` / `main@1d45bee2` (PanVK + Zink & Native Panfrost)
 
 > **License / 许可证**:
-> - `patches-kbase-20261208/*.patch` & `patches/*.patch`: `SPDX-License-Identifier: MIT` (upstream `Alhkxsj/mesa` + XRING O1 patches)
+> - `patches-kbase-20261218/*.patch`, `patches-kbase-20261208/*.patch` & `patches/*.patch`: `SPDX-License-Identifier: MIT` (upstream `Alhkxsj/mesa` + XRING O1 patches)
 > - `u2604-gpu-stack`, `panvk-run`, `panfrost-run`: `GPL-3.0-or-later` (see [../../LICENSES.md](../../LICENSES.md))
 
 ## 目录内容
 
 | 路径 | 说明 |
 |---|---|
+| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.1 新基线**（`Alhkxsj/mesa` `main@1d45bee2` + 3 个重基 MIT 补丁；`kbase-20261208` 的 12 个补丁中已有 9 个合入上游） |
 | [`patches-kbase-20261208/`](patches-kbase-20261208/) | v1.2.0 统一基线（`Alhkxsj/mesa` `main` @ `kbase-20261208` / `d7d33b99` + XRING O1 PanVK/Native Panfrost P0+P1 共 12 个 MIT 补丁） |
 | [`patches/`](patches/) | v1.1.0 早期参考补丁（5 个 MIT 补丁，保留供对照） |
 | [`u2604-gpu-stack`](u2604-gpu-stack) | 容器内 GPU 栈切换命令（`status` / `panvk` / `panfrost` / `bridge`） |
@@ -16,7 +17,39 @@
 
 ---
 
-## 一、补丁栈说明（`patches-kbase-20261208/`）
+## 零、`main@1d45bee2` 3 补丁系列（`patches-kbase-20261218/`，v1.2.1）
+
+上游 [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) 的 `main` 已推进到
+`1d45bee2864986fbcf9d2f89424fd7b57cbf7c52`（`kbase-20261208` 标签随后只指向文档提交）。
+对比 `d7d33b99..1d45bee2` 的 31 个提交后确认：**`patches-kbase-20261208/` 的 12 个补丁中
+有 9 个已合入 / 被上游等价实现覆盖**（`0001` 核心数白名单由 `9016d141`/`3574de86` 的
+`pan_get_model()` 取代；`0002`、`0003`、`0005`、`0006`、`0007`、`0008`、`0009`、`0010`
+分别由 `169825e4`、`a28f2af5` 合入或改进）。因此新基线只需保留 3 个重基后的干净 MIT 补丁：
+
+| 补丁 | 对应旧补丁 | 说明 |
+|---|---|---|
+| `0001-panfrost-kbase-skip-112-byte-CSG_CREATE-probe-on-16-.patch` | 旧 `0004` | 16 核 G925（`PAN_PROD_ID(13, 8, 0)`）自动跳过 `0xc070803a` 112 字节 `CSG_CREATE` 探测，保留 `PANVK_KBASE_CSG_CREATE_1_18=0/1` 覆盖与单元测试 |
+| `0002-xring-o1-export-and-import-kbase-sync_file-fences.patch` | 旧 `0011` | P0：导出/导入 kbase `sync_file` fence（`PANFROST_KBASE_SYNC_FD`，默认启用；`=0` 回退旧路径） |
+| `0003-xring-o1-batch-KCPU-fence-export-widen-non-OOM-fast-.patch` | 旧 `0012` | P1-A：`CQS_WAIT` + `FENCE_SIGNAL` 单 ioctl 批量入队（`PANFROST_KBASE_KCPU_BATCH`，内核不支持自动回落双次入队）；P1-B：非 OOM 快路径放宽至 4096×4096（`PANFROST_KBASE_FAST_BATCH_4K`） |
+
+作者 / 提交者统一为 `PECABOO <227432649+PECABOO@users.noreply.github.com>`。
+`patches-kbase-20261208/` 保持原样作为 v1.2.0 历史基线，不删除、不改写。
+
+```bash
+git clone https://github.com/Alhkxsj/mesa.git mesa-next
+cd mesa-next
+git checkout 1d45bee2864986fbcf9d2f89424fd7b57cbf7c52   # main@1d45bee2
+for p in /path/to/container/panvk/patches-kbase-20261218/*.patch; do
+    patch -p1 < "$p"
+done
+```
+
+对应的实验性 aarch64 产物（独立前缀 `/opt/u2604-mesa-next-exp/`，不覆盖系统 Mesa 或
+`/opt/u2604-panvk`）在 Release 中以可选附件 `u2604-mesa-next-exp.tar.zst` 提供。
+
+---
+
+## 一、旧基线补丁栈说明（`patches-kbase-20261208/`，保留作历史对照）
 
 基线为 [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) 的 `kbase-20261208` 标签（commit `d7d33b99`），依次叠加 12 个补丁：
 
@@ -39,16 +72,19 @@
 
 所有构建产物均安装到独立前缀（`/opt/u2604-panvk` 或 `/opt/u2604-panfrost-exp`），不覆盖系统 `/usr/lib/aarch64-linux-gnu/` 下的发行版 Mesa。
 
-### 1. 拉取基线并应用补丁
+### 1. 拉取基线并应用补丁（v1.2.0 / `kbase-20261208` 历史路径）
 
 ```bash
 git clone https://github.com/Alhkxsj/mesa.git mesa-kbase
 cd mesa-kbase
 git checkout kbase-20261208   # commit d7d33b99
-git am /path/to/container/panvk/patches-kbase-20261208/*.patch
-# 若用 patch -p1:
-# for p in /path/to/container/panvk/patches-kbase-20261208/*.patch; do patch -p1 < "$p"; done
+for p in /path/to/container/panvk/patches-kbase-20261208/*.patch; do
+    patch -p1 < "$p"
+done
 ```
+
+> v1.2.1 起推荐使用上面的 `main@1d45bee2` + `patches-kbase-20261218/` 3 补丁系列；
+> 本节保留用于复现 v1.2.0 基线或对照旧补丁。
 
 ### 2. 构建 PanVK + Zink/kopper 栈（`/opt/u2604-panvk`）
 

@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 19 Dec 2026 01:17:50 +0800
+# Subject: [PATCH 2/2] audit-2: release backend state on CloseScreen, guard bind, fix launcher/build defaults
+#
+#
+# Ported from eMoonT/xwayland-kbase fix/audit-hardening-2 (898f75a3) onto v1.2.0 (5be94cc4) after 643fe653.
+
+diff --git a/build.sh b/build.sh
+index 33f5c95..65cc1b0 100644
+--- a/build.sh
++++ b/build.sh
+@@ -195,9 +195,11 @@ if [ $_install = 1 ]; then
+     # Do not replace the binary while the X server is running from it:
+     # exit niri first, then install, then start niri again.
+     if command -v pgrep >/dev/null 2>&1; then
+-        _xwl_pids=$(pgrep -x Xwayland || true)
++        # the server runs as Xwayland.bin (the wrapper exec -a Xwayland ...),
++        # so match both the comm name and the full command line.
++        _xwl_pids=$(pgrep -f '[X]wayland(\.bin)?( |$)' || true)
+     elif command -v pidof >/dev/null 2>&1; then
+-        _xwl_pids=$(pidof Xwayland || true)
++        _xwl_pids=$(pidof Xwayland.bin Xwayland 2>/dev/null || true)
+     else
+         _xwl_pids=
+     fi
+diff --git a/packaging/Xwayland b/packaging/Xwayland
+index 5601ee5..01c88f7 100644
+--- a/packaging/Xwayland
++++ b/packaging/Xwayland
+@@ -51,6 +51,13 @@ ROOT=$(cd -- "$ROOT/.." && pwd)
+ export LD_LIBRARY_PATH="$ROOT/deps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+ export XWL_DMABUF_PASSTHROUGH=1
+ export XWL_KBASE_DEVICE="${XWL_KBASE_DEVICE:-${PANVK_KBASE_DEVICE:-/dev/mali0}}"
++# README pins the copy path: xwayland-satellite never releases flipped
++# dma-buf buffers, so flip starves the client's swapchain after one round and
++# the window freezes. Default to copy; set XWL_KBASE_ALLOW_FLIP=1 to opt back
++# into flip for testing.
++if [ -z "${XWL_KBASE_ALLOW_FLIP:-}" ]; then
++    export XWL_KBASE_NO_FLIP=1
++fi
+ 
+ unset DISPLAY
+ export NODEVICE_SELECT=1
+diff --git a/src/xwayland-dmabuf-pixmap.c b/src/xwayland-dmabuf-pixmap.c
+index 68ae8b7..c11adcd 100644
+--- a/src/xwayland-dmabuf-pixmap.c
++++ b/src/xwayland-dmabuf-pixmap.c
+@@ -137,6 +137,7 @@ static DevPrivateKeyRec xwl_dmabuf_pixmap_private_key;
+ static DevPrivateKeyRec xwl_dmabuf_screen_private_key;
+ 
+ static DestroyPixmapProcPtr xwl_dmabuf_saved_destroy_pixmap;
++static Bool (*xwl_dmabuf_saved_close_screen)(ScreenPtr screen);
+ 
+ /* Per-screen backend state. The stock xwl_screen->dmabuf is only set up
+  * by the glamor/GBM dmabuf feedback code, so the passthrough backend
+@@ -875,6 +876,33 @@ xwl_dmabuf_destroy_pixmap(PixmapPtr pixmap)
+     return ret;
+ }
+ 
++/* Release the per-screen backend state on server teardown (or a Xwayland
++ * reset). Without this the advertised (format,modifier) array and the
++ * linux-dmabuf proxy leak, and a reset re-runs xwl_dmabuf_passthrough_init
++ * which re-registers the same private keys -- dixRegisterPrivateKey would
++ * then fail and the backend would silently not come up. Clear our private
++ * and free the state BEFORE chaining, so the normal close path never sees
++ * a dangling pointer.
++ */
++static Bool
++xwl_dmabuf_close_screen(ScreenPtr screen)
++{
++    struct xwl_dmabuf_screen *state = xwl_dmabuf_screen_get(screen);
++
++    screen->CloseScreen = xwl_dmabuf_saved_close_screen;
++
++    if (state) {
++        dixSetPrivate(&screen->devPrivates,
++                      &xwl_dmabuf_screen_private_key, NULL);
++        if (state->dmabuf)
++            zwp_linux_dmabuf_v1_destroy(state->dmabuf);
++        free(state->advertised);
++        free(state);
++    }
++
++    return screen->CloseScreen(screen);
++}
++
+ static dri3_screen_info_rec xwl_dmabuf_dri3_info = {
+     .version = 2,
+     .open_client = xwl_dmabuf_open_client,
+@@ -959,6 +987,8 @@ xwl_dmabuf_registry_global(void *data, struct wl_registry *registry,
+         state->dmabuf = wl_registry_bind(registry, id,
+                                          &zwp_linux_dmabuf_v1_interface,
+                                          bind_version);
++        if (!state->dmabuf)
++            return;
+         state->dmabuf_version = bind_version;
+         zwp_linux_dmabuf_v1_add_listener(state->dmabuf,
+                                          &xwl_dmabuf_dmabuf_listener,
+@@ -1036,9 +1066,12 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
+ 
+     xwl_dmabuf_saved_destroy_pixmap = screen->DestroyPixmap;
+     screen->DestroyPixmap = xwl_dmabuf_destroy_pixmap;
++    xwl_dmabuf_saved_close_screen = screen->CloseScreen;
++    screen->CloseScreen = xwl_dmabuf_close_screen;
+ 
+     if (!dri3_screen_init(screen, &xwl_dmabuf_dri3_info)) {
+         screen->DestroyPixmap = xwl_dmabuf_saved_destroy_pixmap;
++        screen->CloseScreen = xwl_dmabuf_saved_close_screen;
+         dixSetPrivate(&screen->devPrivates,
+                       &xwl_dmabuf_screen_private_key, NULL);
+         free(state->advertised);

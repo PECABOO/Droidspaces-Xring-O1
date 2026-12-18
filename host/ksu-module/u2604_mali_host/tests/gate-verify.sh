@@ -1,0 +1,203 @@
+#!/bin/sh
+# PC-side integration test of u2604-host-gate.sh with fake daemons:
+#   * container down -> only the gate runs (initial cleanup of leftovers);
+#   * exact-pid + cmdline guard never kills an unrelated process;
+#   * container up -> all daemons started in order;
+#   * container down -> 2-check debounce, then all daemons stopped;
+#   * container restart -> daemons started again;
+#   * gate TERM -> cleans up and exits;
+#   * --start-all / --stop-all helpers used by service.sh/customize.sh.
+
+# shellcheck shell=sh
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+GATE=$(cd "$HERE/.." && pwd)/persist/u2604-host-gate.sh
+
+PASS=0
+FAIL=0
+FAILED=""
+T=""
+GPID=""
+CPID=""
+DECOY=""
+
+ok()   { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); FAILED="$FAILED | $1"; printf '  FAIL %s\n' "$1"; }
+check() { if [ "$2" = "1" ]; then ok "$1"; else bad "$1"; fi; }
+
+cleanup() {
+    for _p in "$GPID" "$CPID" "$DECOY"; do
+        [ -n "$_p" ] && [ -d "/proc/$_p" ] && kill -KILL "$_p" 2>/dev/null
+    done
+    [ -n "$T" ] && rm -rf "$T"
+}
+trap cleanup EXIT INT TERM
+
+wait_for_file() {
+    _wf_i=0
+    while [ "$_wf_i" -lt 400 ]; do
+        [ -e "$1" ] && return 0
+        sleep 0.01
+        _wf_i=$((_wf_i + 1))
+    done
+    return 1
+}
+
+wait_for_gone() {
+    _wg_i=0
+    while [ "$_wg_i" -lt 600 ]; do
+        [ -e "$1" ] || return 0
+        sleep 0.01
+        _wg_i=$((_wg_i + 1))
+    done
+    return 1
+}
+
+make_fake_daemon() {
+    _md_name=$1
+    _md_pidf=$2
+    cat > "$P/$_md_name" <<EOF
+#!/bin/sh
+trap 'exit 0' TERM INT
+echo \$\$ > "$P/$_md_pidf"
+while :; do sleep 0.1; done
+EOF
+    chmod 755 "$P/$_md_name"
+}
+
+daemon_pids() {
+    for _dp_f in anland-sock-watch.pid brightness-sup.pid touchpad-sup.pid \
+                 kbd-sup.pid u2604-powersave-watch.pid gpufreq-boost-wd.pid; do
+        cat "$P/$_dp_f" 2>/dev/null
+        printf '\n'
+    done
+}
+
+all_daemons_up() {
+    for _du_f in anland-sock-watch.pid brightness-sup.pid touchpad-sup.pid \
+                 kbd-sup.pid u2604-powersave-watch.pid gpufreq-boost-wd.pid; do
+        _du_p=$(cat "$P/$_du_f" 2>/dev/null)
+        case "$_du_p" in ''|*[!0-9]*) return 1 ;; esac
+        [ -d "/proc/$_du_p" ] || return 1
+    done
+    return 0
+}
+
+all_daemons_down() {
+    for _dd_f in anland-sock-watch.pid brightness-sup.pid touchpad-sup.pid \
+                 kbd-sup.pid u2604-powersave-watch.pid gpufreq-boost-wd.pid; do
+        _dd_p=$(cat "$P/$_dd_f" 2>/dev/null)
+        if [ -n "$_dd_p" ] && [ -d "/proc/$_dd_p" ]; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/u2604-gate.XXXXXX")
+P=$T/persist
+S=$T/sock
+mkdir -p "$P" "$S"
+export U2604_GATE_PERSIST=$P
+export U2604_GATE_SOCK_DIR=$S
+export U2604_GATE_DS_PIDFILE=$T/ubuntu2604.pid
+export U2604_GATE_DS_MOUNT=$T/no-mount
+export U2604_GATE_POLL=0.5
+
+make_fake_daemon anland-sock-watch.sh anland-sock-watch.pid
+make_fake_daemon brightness-supervisor.sh brightness-sup.pid
+make_fake_daemon touchpad-grab-supervisor.sh touchpad-sup.pid
+make_fake_daemon kbd-grab-supervisor.sh kbd-sup.pid
+make_fake_daemon u2604-powersave-watch.sh u2604-powersave-watch.pid
+make_fake_daemon gpufreq-boost-watchdog.sh gpufreq-boost-wd.pid
+: > "$P/u2604-kbd-grabd"
+: > "$P/u2604-touchpad-grabd"
+chmod 755 "$P/u2604-kbd-grabd" "$P/u2604-touchpad-grabd"
+
+printf '== host gate verification ==\n'
+
+# Start gate with container absent.
+sh "$GATE" >/dev/null 2>&1 &
+GPID=$!
+wait_for_file "$P/u2604-host-gate.pid" || bad "gate pidfile never appeared"
+sleep 0.3
+check "container-down: only gate is running" \
+      "$(all_daemons_down && echo 1 || echo 0)"
+check "gate pidfile holds gate pid" \
+      "$([ "$(cat "$P/u2604-host-gate.pid" 2>/dev/null)" = "$GPID" ] && echo 1 || echo 0)"
+
+# Exact-pid + cmdline guard: unrelated process in kbd.pid must survive stop-all.
+sleep 30 >/dev/null 2>&1 &
+DECOY=$!
+echo "$DECOY" > "$P/kbd.pid"
+sh "$GATE" --stop-all 2>/dev/null
+check "stop-all does not kill unrelated PID from stale pidfile" \
+      "$([ -d "/proc/$DECOY" ] && echo 1 || echo 0)"
+kill -TERM "$DECOY" 2>/dev/null
+wait "$DECOY" 2>/dev/null
+DECOY=""
+rm -f "$P/kbd.pid"
+
+# Container appears -> all fake daemons start.
+sleep 60 >/dev/null 2>&1 &
+CPID=$!
+echo "$CPID" > "$T/ubuntu2604.pid"
+_i=0
+while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
+check "container-up: gate starts all 6 daemons" \
+      "$(all_daemons_up && echo 1 || echo 0)"
+
+# Container disappears -> debounce keeps daemons for at least one check.
+kill -TERM "$CPID" 2>/dev/null
+wait "$CPID" 2>/dev/null
+CPID=""
+rm -f "$T/ubuntu2604.pid"
+sleep 0.1
+check "container-down debounce: daemons still alive before 2nd check" \
+      "$(all_daemons_up && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 400 ] && ! all_daemons_down; do sleep 0.02; _i=$((_i + 1)); done
+check "container-down confirmed: all daemons stopped" \
+      "$(all_daemons_down && echo 1 || echo 0)"
+
+# Container restarts -> daemons come back.
+sleep 60 >/dev/null 2>&1 &
+CPID=$!
+echo "$CPID" > "$T/ubuntu2604.pid"
+_i=0
+while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
+check "container-restart: gate starts all daemons again" \
+      "$(all_daemons_up && echo 1 || echo 0)"
+
+# Gate TERM -> cleanup stops daemons and removes its pidfile.
+kill -TERM "$GPID" 2>/dev/null
+_i=0
+while [ "$_i" -lt 500 ] && [ -d "/proc/$GPID" ]; do sleep 0.02; _i=$((_i + 1)); done
+check "gate TERM: gate exited" \
+      "$([ ! -d "/proc/$GPID" ] && echo 1 || echo 0)"
+check "gate TERM: daemons stopped" \
+      "$(all_daemons_down && echo 1 || echo 0)"
+check "gate TERM: gate pidfile removed" \
+      "$([ ! -e "$P/u2604-host-gate.pid" ] && echo 1 || echo 0)"
+GPID=""
+kill -TERM "$CPID" 2>/dev/null
+wait "$CPID" 2>/dev/null
+CPID=""
+rm -f "$T/ubuntu2604.pid"
+
+# Legacy helpers.
+sh "$GATE" --start-all 2>/dev/null
+_i=0
+while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
+check "--start-all starts all daemons" \
+      "$(all_daemons_up && echo 1 || echo 0)"
+sh "$GATE" --stop-all 2>/dev/null
+check "--stop-all stops all daemons" \
+      "$(all_daemons_down && echo 1 || echo 0)"
+
+printf 'gate: pass=%d fail=%d\n' "$PASS" "$FAIL"
+if [ "$FAIL" -gt 0 ]; then
+    printf 'failed:%s\n' "$FAILED"
+    exit 1
+fi
+exit 0

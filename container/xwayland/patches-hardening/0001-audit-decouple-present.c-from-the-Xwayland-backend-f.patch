@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 19 Dec 2026 01:17:48 +0800
+# Subject: [PATCH 1/2] audit: decouple present.c from the Xwayland backend, fix AFBC pitch and fence-init order
+#
+#
+# Ported from eMoonT/xwayland-kbase fix/audit-hardening (643fe653) onto v1.2.0 (5be94cc4).
+
+diff --git a/patches/0001-xwayland-dmabuf-passthrough-integration.patch b/patches/0001-xwayland-dmabuf-passthrough-integration.patch
+index 04ff250..5af73ab 100644
+--- a/patches/0001-xwayland-dmabuf-passthrough-integration.patch
++++ b/patches/0001-xwayland-dmabuf-passthrough-integration.patch
+@@ -113,27 +113,7 @@
+  
+ --- a/present/present.c
+ +++ b/present/present.c
+-@@ -23,6 +23,19 @@
+- 
+- #include "present_priv.h"
+- #include <gcstruct.h>
+-+#include <errno.h>
+-+#include <poll.h>
+-+
+-+/* Sync probe (kbase, direction #4 Step 1): the probe in
+-+ * present_copy_region below reads the dma-buf fd of a passthrough
+-+ * pixmap through the hw/xwayland backend's getter. The present
+-+ * library's include path does not contain hw/xwayland, so the
+-+ * header is included by a path relative to this file; this keeps
+-+ * the change confined to present.c. The getter is safe to call
+-+ * even when the backend is disabled (it returns NULL, and the
+-+ * backend registers its private keys unconditionally at init).
+-+ */
+-+#include "../hw/xwayland/xwayland-dmabuf-pixmap.h"
+- 
+- uint32_t
+- present_query_capabilities(RRCrtcPtr crtc)
+-@@ -72,9 +85,127 @@
++@@ -72,9 +72,127 @@
+  {
+      ScreenPtr   screen = drawable->pScreen;
+      GCPtr       gc;
+@@ -262,7 +242,7 @@
+          ChangeGCVal     changes[2];
+  
+          changes[0].val = x_off;
+-@@ -82,17 +213,71 @@
++@@ -82,17 +200,49 @@
+          ChangeGC(serverClient, gc,
+                   GCClipXOrigin|GCClipYOrigin,
+                   changes);
+@@ -271,28 +251,6 @@
+      }
+      ValidateGC(drawable, gc);
+ +
+-+    /* Sync probe (kbase, direction #4 Step 1): sampled,
+-+     * XWL_DMABUF_DEBUG gated, reusing the §2.1 sample above so
+-+     * this line and the copy log below describe the same present.
+-+     * poll(0) on the pixmap's dma-buf fd asks whether the implicit
+-+     * fence is already signaled at copy time, without ever
+-+     * blocking (timeout 0 is a pure measurement). A
+-+     * non-passthrough pixmap has no dma-buf fd (priv is NULL) and
+-+     * is skipped, as is a pixmap whose fd is closed. r > 0 with
+-+     * POLLIN set means signaled; r == 0 means pending (GPU still
+-+     * writing); r < 0 means poll failed (errno is logged).
+-+     */
+-+    if (copy_sample) {
+-+        struct xwl_dmabuf_pixmap *priv = xwl_dmabuf_pixmap_get(pixmap);
+-+        if (priv && priv->fd >= 0) {
+-+            struct pollfd pfd = { .fd = priv->fd, .events = POLLIN };
+-+            int r = poll(&pfd, 1, 0);
+-+            int e = (r < 0) ? errno : 0;
+-+            ErrorF("xwayland-kbase: sync probe pixmap %p poll %d revents 0x%x errno %d\n",
+-+                   (void *)pixmap, r, (unsigned)pfd.revents, e);
+-+        }
+-+    }
+-+
+ +    copy_us = 0;
+ +    if (copy_sample)
+ +        clock_gettime(CLOCK_MONOTONIC, &copy_t0);
+diff --git a/src/xwayland-dmabuf-pixmap.c b/src/xwayland-dmabuf-pixmap.c
+index 31d0141..68ae8b7 100644
+--- a/src/xwayland-dmabuf-pixmap.c
++++ b/src/xwayland-dmabuf-pixmap.c
+@@ -664,16 +664,19 @@ xwl_dmabuf_pixmap_from_fds(ScreenPtr screen, CARD8 num_fds, const int *fds,
+                 munmap(map, (size_t) size);
+             }
+         } else if (xwl_dmabuf_is_afbc_modifier(modifier)) {
+-            /* AFBC pixmaps are never mmap'd (compressed data), but the
+-             * pixmap header must still carry the DRI3 stride so that
+-             * DRI3 fence operations (FenceFromFD) and other paths that
+-             * inspect the header see a consistent pixmap. Keep the fb
+-             * allocation as the data pointer; the pixels are never
+-             * CPU-accessed for AFBC (flip-only), so the fb allocation
+-             * size is irrelevant.
++            /* AFBC pixmaps are never mmap'd (compressed data) and are
++             * flip-only. Keep the fb allocation's OWN pitch (devKind)
++             * instead of the client's strides[0]: the backing store is
++             * fbCreatePixmap's width*4 buffer, and storing a larger
++             * client stride in the header makes any fb/GetImage read
++             * (e.g. the copy path when flip is unavailable) run past
++             * the end of that buffer. The client stride is still kept
++             * in priv->stride for fds_from_pixmap. The pixels are never
++             * CPU-accessed for AFBC, so devKind only needs to stay
++             * consistent with the backing allocation.
+              */
+             screen->ModifyPixmapHeader(pixmap, width, height,
+-                                       depth, bpp, strides[0],
++                                       depth, bpp, pixmap->devKind,
+                                        pixmap->devPrivate.ptr);
+         }
+     }
+@@ -996,19 +999,20 @@ xwl_dmabuf_passthrough_init(ScreenPtr screen)
+                                PRIVATE_SCREEN, 0))
+         return FALSE;
+ 
++    if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
++        return TRUE;
++
+     /* Ensure the DRI3 shm-fence (Sync) screen private is set up: the
+      * glamor sync init is supposed to call miSyncShmScreenInit, but on
+      * this stack the fence private is NULL (FenceFromFD returns
+      * BadMatch), so DRI3 fences can never be created. Calling it here
+      * is idempotent -- miSyncFdScreenInit returns FALSE if the screen
+      * was already initialized, and miSyncShmScreenInit propagates
+-     * that without disturbing the existing setup.
++     * that without disturbing the existing setup. Done only past the
++     * env gate above, so a server without the backend stays untouched.
+      */
+     miSyncShmScreenInit(screen);
+ 
+-    if (!xwl_dmabuf_getenv("XWL_DMABUF_PASSTHROUGH"))
+-        return TRUE;
+-
+     state = calloc(1, sizeof(*state));
+     if (!state)
+         return FALSE;

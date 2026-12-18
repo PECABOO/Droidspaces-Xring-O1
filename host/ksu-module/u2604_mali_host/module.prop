@@ -1,6 +1,6 @@
 id=u2604_mali_host
 name=Ubuntu2604 Host Daemons (Xring-O1 oneclick)
-version=v1.2.0
-versionCode=1200
+version=v1.2.1
+versionCode=1210
 author=PECABOO
-description=Starts the host-side daemons for Droidspaces ubuntu2604 (Anland socket watch, MaliBridge*, brightnessd, touchpad-grabd [T19-FS fullscreen-only], kbd-grabd [T15+T19], gpufreq-boostd, powersave-watch [T22], g284 stock usbserial/ftdi_sio guard) and prepares /data/local/tmp/mb-sock-ubuntu2604 with refresh-display.sh. Userspace/stock-dlkm only: no boot/init_boot/SELinux-policy edits. *MaliBridge binary is NOT bundled (third-party, see README); drop it in /data/adb/u2604-mali-host/ to enable the hot-standby GPU stack.
+description=Starts the host-side daemons for Droidspaces ubuntu2604 under a zero-idle container-lifecycle gate (u2604-host-gate.sh): Anland socket watch, brightnessd, touchpad-grabd [T19-FS fullscreen-only], kbd-grabd [T15+T19], gpufreq-boostd, powersave-watch [T22], optional v7.6.0 host preflight helper, and g284 stock usbserial/ftdi_sio guard; prepares /data/local/tmp/mb-sock-ubuntu2604. Userspace/stock-dlkm only: no boot/init_boot/SELinux-policy edits. Optional third-party bridge binaries are not bundled.

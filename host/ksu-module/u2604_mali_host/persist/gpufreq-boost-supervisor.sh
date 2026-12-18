@@ -7,7 +7,7 @@
 #     ($LOCKDIR = .../gpufreq-boost.lock) holding the owner PID. `mkdir` is the
 #     only atomic primitive available to toybox sh, so it is the mutex. A lock is
 #     only considered live when /proc/<pid>/cmdline still names this script, which
-#     makes PID reuse after a reboot harmless. A stale lock is reaped and re-taken.
+#     makes PID reuse after a restart harmless. A stale lock is reaped and re-taken.
 #     Nothing else in the system may run two supervisors: two of them would each
 #     own a boostd and the two would fight over user_freq / dvfs_period.
 #
@@ -31,7 +31,7 @@
 # Idle cost is zero by construction: the supervisor only ever blocks in `wait`,
 # and the watchdog wakes once every 10 s to stat one directory.
 #
-# Exact-PID signalling only. No pkill, no killall, ever.
+# Exact-PID signalling only.
 
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 

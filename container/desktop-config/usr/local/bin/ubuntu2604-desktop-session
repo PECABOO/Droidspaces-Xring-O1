@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
+# ubuntu2604-desktop-session — v1.2.0 GNOME/mutter-anland session entry for the
+# Droidspaces ubuntu2604 container.
+#
+# v7.6.0-compatible update (SPDX-License-Identifier: GPL-3.0-or-later):
+#   * before the Anland wait, the script re-runs /usr/local/sbin/xring-card0.sh
+#     once. On v7.6.0 the container may still be privileged (this stack's
+#     normal case) and the node is already there; if the container was
+#     converted to unprivileged, the helper fails soft and this script logs
+#     why instead of burning the 60 s wait and the Anland 90 s notify timeout
+#     on a node that can never appear.
+#   * the wait loop now also stops early when the Anland socket is gone for
+#     good, so a stopped broker cannot hold the unit in "activating".
+#
+# Everything else (GPU stack selection, environment, GNOME defaults) is
+# unchanged from the v1.2.0 desktop-config entry.
 set -euo pipefail
 
 DESKTOP_SESSION="gnome"
 GPU_STACK="bridge"
+# shellcheck disable=SC1091  # the config exists only inside the container
 [ -f /etc/ubuntu2604-desktop.conf ] && source /etc/ubuntu2604-desktop.conf
 
 _uid="$(id -u)"
@@ -10,13 +26,26 @@ export XDG_RUNTIME_DIR="/run/user/${_uid}"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
+# v7.6.0 / devtmpfs=0: give xring-card0 one more chance before GPU stack
+# degradation and the Anland wait. The unit already ran it at boot; this covers
+# a re-start where the tmpfs /dev was rebuilt and /dev/mali0 or /dev/dri/card0
+# went missing. The helper fails soft (exit 0) when mknod is not permitted.
+if { [ ! -c /dev/mali0 ] || [ ! -c /dev/dri/card0 ]; } && [ -x /usr/local/sbin/xring-card0.sh ]; then
+    /usr/local/sbin/xring-card0.sh || true
+fi
+
 if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
     GPU_STACK="bridge"
 fi
-# panfrost: Native Gallium Panfrost (GL/GLES) + PanVK (Vulkan). Degrade to panvk
-# (and then to bridge) if the isolated stack or the kbase device is missing.
 if [ "$GPU_STACK" = "panfrost" ] && { [ ! -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] || [ ! -c /dev/mali0 ]; }; then
     GPU_STACK="panvk"
+fi
+
+if [ "$GPU_STACK" != "bridge" ] && [ ! -c /dev/mali0 ]; then
+    echo "u2604-desktop-session: WARNING /dev/mali0 missing; PanVK/Panfrost cannot reach kbase" >&2
+fi
+if [ "$GPU_STACK" != "bridge" ] && [ ! -c /dev/dri/card0 ]; then
+    echo "u2604-desktop-session: WARNING /dev/dri/card0 missing; PanVK/Panfrost GBM will not initialise" >&2
 fi
 
 for _i in $(seq 1 60); do
@@ -49,8 +78,6 @@ if [ "$GPU_STACK" = "panvk" ]; then
     export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
 elif [ "$GPU_STACK" = "panfrost" ]; then
-    # Native Gallium Panfrost 7e6aeeb drives GL/GLES/Wayland-EGL straight to
-    # kbase; Vulkan stays on PanVK d840285 (the only Vulkan driver here).
     export PANFROST_ROOT="/opt/u2604-panfrost-exp"
     export LD_LIBRARY_PATH="/opt/u2604-panfrost-exp/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="/opt/u2604-panfrost-exp/lib/dri"
@@ -178,11 +205,15 @@ WANT = [
     'ding@rastersoft.com',
 ]
 out = subprocess.run(['gsettings', 'get', 'org.gnome.shell', 'enabled-extensions'], capture_output=True, text=True).stdout.strip()
-try: cur = ast.literal_eval(out)
-except Exception: cur = []
-if not isinstance(cur, list): cur = []
+try:
+    cur = ast.literal_eval(out)
+except Exception:
+    cur = []
+if not isinstance(cur, list):
+    cur = []
 for uuid in WANT:
-    if uuid not in cur: cur.append(uuid)
+    if uuid not in cur:
+        cur.append(uuid)
 subprocess.run(['gsettings', 'set', 'org.gnome.shell', 'enabled-extensions', '[' + ', '.join(repr(u) for u in cur) + ']'])
 PYEXT
 
@@ -190,12 +221,17 @@ python3 - <<'PYNOSNAP' || true
 import ast, subprocess
 BAN = ['snapd-prompting@canonical.com', 'snapd-search-provider@canonical.com']
 out = subprocess.run(['gsettings', 'get', 'org.gnome.shell', 'disabled-extensions'], capture_output=True, text=True).stdout.strip()
-try: cur = ast.literal_eval(out)
-except Exception: cur = []
-if not isinstance(cur, list): cur = []
+try:
+    cur = ast.literal_eval(out)
+except Exception:
+    cur = []
+if not isinstance(cur, list):
+    cur = []
 changed = False
 for uuid in BAN:
-    if uuid not in cur: cur.append(uuid); changed = True
+    if uuid not in cur:
+        cur.append(uuid)
+        changed = True
 if changed:
     subprocess.run(['gsettings', 'set', 'org.gnome.shell', 'disabled-extensions', '[' + ', '.join(repr(u) for u in cur) + ']'])
 PYNOSNAP

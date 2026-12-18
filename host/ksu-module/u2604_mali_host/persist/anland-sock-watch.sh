@@ -8,7 +8,7 @@
 # stable path: every boot / container start Droidspaces mints a new
 #   /data/local/Droidspaces/Net/anland-<hash>.sock
 # and records it in /data/local/Droidspaces/Pids/ubuntu2604.asock. After a cold
-# boot the two aliases therefore still point at the pre-reboot socket, which no
+# boot the two aliases therefore still point at the previous socket, which no
 # longer exists; the consumer cannot connect, mutter-anland never receives
 # SCREEN_INFO and gnome-shell burns a ~95 s Type=notify timeout per round.
 #
@@ -24,9 +24,9 @@
 #     or broken target.
 #   * Aliases are swapped with ln + mv (rename(2)), so a consumer connecting at
 #     that instant sees either the old or the new target, never a missing path.
-#   * Never signals any process: no pkill, no killall, no kill at all.
+#   * Never signals any process at all: aliases are swapped atomically.
 #
-# Mirrors the pidfile + /proc/<pid>/cmdline convention of supervisor.sh,
+# Mirrors the pidfile + /proc/<pid>/cmdline convention of the other
 # brightness-supervisor.sh and touchpad-grab-supervisor.sh.
 
 PERSIST=/data/adb/u2604-mali-host
@@ -38,11 +38,37 @@ CTR=ubuntu2604
 DS_DIR=/data/local/Droidspaces
 NET_DIR=$DS_DIR/Net
 ASOCK_FILE=$DS_DIR/Pids/$CTR.asock
+DS_PID_FILE=$DS_DIR/Pids/$CTR.pid
 LINK_DAEMON=/data/local/tmp/display_daemon.sock
 LINK_CTR=/data/local/tmp/$CTR-display.sock
 LINK_CTX=u:object_r:shell_data_file:s0
 
 POLL=2
+
+# Zero-fork sleep for the idle loop, same technique as the host gate: toybox
+# `sleep` exec reads the 254 KB dynamic-linker config on every fork, which
+# turns this watcher's 2 s poll into ~130 KB/s of rchar.  mksh's builtin
+# `read -t` on an idle FIFO has zero forks; shells without it fall back.
+AW_TICK=$SOCK_DIR/anland-watch.tick
+AW_READ_T=0
+[ -p "$AW_TICK" ] || {
+    rm -f "$AW_TICK" 2>/dev/null
+    mkfifo "$AW_TICK" 2>/dev/null
+}
+if [ -p "$AW_TICK" ] && exec 7<>"$AW_TICK" 2>/dev/null; then
+    # shellcheck disable=SC3045  # mksh extension, feature-detected below
+    read -t 0 _aw_probe <&7 2>/dev/null
+    [ "$?" -ne 2 ] && AW_READ_T=1
+fi
+
+watch_sleep() {
+    if [ "$AW_READ_T" = "1" ]; then
+        # shellcheck disable=SC3045  # mksh builtin timeout; zero forks
+        read -t "$1" _aw_tick <&7 2>/dev/null || true
+    else
+        sleep "$1"
+    fi
+}
 
 mkdir -p "$SOCK_DIR" 2>/dev/null
 chmod 0777 "$SOCK_DIR" 2>/dev/null
@@ -140,6 +166,18 @@ target_of() {
     readlink "$1" 2>/dev/null
 }
 
+# container_alive: pure shell builtins, zero forks.  The exact $CTR.pid file
+# (never the stale random-suffix *.pid.XXXXXX leftovers) is authoritative;
+# the mountpoint is a fallback for runtimes that expose it.
+container_alive() {
+    _ca_pid=""
+    [ -r "$DS_PID_FILE" ] && read -r _ca_pid < "$DS_PID_FILE" 2>/dev/null
+    if [ -n "$_ca_pid" ] && [ -d "/proc/$_ca_pid" ]; then
+        return 0
+    fi
+    [ -d "/mnt/Droidspaces/$CTR/proc/1" ]
+}
+
 # set_link <link> <target>: atomic swap, keeps the /data/local/tmp SELinux label.
 set_link() {
     _l=$1
@@ -178,6 +216,12 @@ log "watcher started (pid $$, poll ${POLL}s, links: $LINK_DAEMON $LINK_CTR)"
 _ticks=0
 _skip=0
 while [ "$STOP" = "0" ]; do
+    if ! container_alive; then
+        # Container stopped: skip every awk /proc/net/unix, readlink and stat.
+        # Nothing to heal until the gate restarts us with a live container.
+        watch_sleep 5
+        continue
+    fi
     _ticks=$((_ticks + 1))
 
     # --- fast path: builtins only -----------------------------------------
@@ -191,58 +235,70 @@ while [ "$STOP" = "0" ]; do
         _skip=$((_skip + 1))
     else
         _skip=0
-        _cur1=$(target_of "$LINK_DAEMON")
-        _cur2=$(target_of "$LINK_CTR")
 
-        # 1) The path Droidspaces recorded for this container is authoritative,
-        #    provided it is actually listening right now.
-        ACTIVE=""
-        if is_listen "$_rec"; then
-            ACTIVE=$_rec
+        # Steady-state shortcut: the recorded broker is listening and both
+        # aliases already point at it.  Verify with builtins only and skip the
+        # two readlink forks entirely.
+        if [ -n "$_rec" ] && is_listen "$_rec" \
+           && [ "$LINK_DAEMON" -ef "$_rec" ] && [ "$LINK_CTR" -ef "$_rec" ]; then
+            :
         else
-            # 2) Otherwise: newest socket that is really LISTENing.
-            ACTIVE=$(listen_newest)
-        fi
+            _cur1=$(target_of "$LINK_DAEMON")
+            _cur2=$(target_of "$LINK_CTR")
 
-        # 3) Pick the target.
-        #    Priority is deliberate: the socket Droidspaces recorded for THIS
-        #    container is the only one the running container's mutter/anland is
-        #    using. Any other listening anland-*.sock belongs to a previous
-        #    container instance and must not win, or the consumer would attach
-        #    to a dead display pipe and gnome-shell would time out again.
-        TARGET=""
-        if [ -n "$ACTIVE" ]; then
-            TARGET=$ACTIVE
-        elif is_listen "$_cur1"; then
-            TARGET=$_cur1
-        elif is_listen "$_cur2"; then
-            TARGET=$_cur2
-        elif { [ -z "$_cur1" ] || [ ! -S "$_cur1" ]; } && { [ -z "$_cur2" ] || [ ! -S "$_cur2" ]; }; then
-            # Nothing listening and both aliases already broken: seed from a
-            # freshly created socket file so a daemon that binds a moment later
-            # is reachable. Old leftovers are rejected (FRESH_SECS).
-            TARGET=$(newest_sock_file)
-            [ -n "$TARGET" ] && log "no LISTEN socket yet; seeding alias from newest socket file $TARGET"
-        fi
+            # 1) The path Droidspaces recorded for this container is
+            #    authoritative, provided it is actually listening right now.
+            ACTIVE=""
+            if is_listen "$_rec"; then
+                ACTIVE=$_rec
+            else
+                # 2) Otherwise: newest socket that is really LISTENing.
+                ACTIVE=$(listen_newest)
+            fi
 
-        # 4) Heal both aliases.
-        if [ -n "$TARGET" ] && [ -S "$TARGET" ]; then
-            _fixed=""
-            for _l in "$LINK_DAEMON" "$LINK_CTR"; do
-                _cur=$(target_of "$_l")
-                [ "$_cur" = "$TARGET" ] && [ -S "$_l" ] && continue
-                _from=${_cur:-MISSING}
-                if set_link "$_l" "$TARGET"; then
-                    _fixed="$_fixed $_l"
-                    log "repaired $_l: $_from -> $TARGET"
+            # 3) Pick the target.
+            #    Priority is deliberate: the socket Droidspaces recorded for
+            #    THIS container is the only one the running container's
+            #    mutter/anland is using. Any other listening anland-*.sock
+            #    belongs to a previous container instance and must not win, or
+            #    the consumer would attach to a dead display pipe and
+            #    gnome-shell would time out again.
+            TARGET=""
+            if [ -n "$ACTIVE" ]; then
+                TARGET=$ACTIVE
+            elif is_listen "$_cur1"; then
+                TARGET=$_cur1
+            elif is_listen "$_cur2"; then
+                TARGET=$_cur2
+            elif { [ -z "$_cur1" ] || [ ! -S "$_cur1" ]; } && \
+                 { [ -z "$_cur2" ] || [ ! -S "$_cur2" ]; }; then
+                # Nothing listening and both aliases already broken: seed from
+                # a freshly created socket file so a daemon that binds a moment
+                # later is reachable. Old leftovers are rejected (FRESH_SECS).
+                TARGET=$(newest_sock_file)
+                [ -n "$TARGET" ] && \
+                    log "no LISTEN socket yet; seeding alias from newest socket file $TARGET"
+            fi
+
+            # 4) Heal both aliases.
+            if [ -n "$TARGET" ] && [ -S "$TARGET" ]; then
+                _fixed=""
+                for _l in "$LINK_DAEMON" "$LINK_CTR"; do
+                    _cur=$(target_of "$_l")
+                    [ "$_cur" = "$TARGET" ] && [ -S "$_l" ] && continue
+                    _from=${_cur:-MISSING}
+                    if set_link "$_l" "$TARGET"; then
+                        _fixed="$_fixed $_l"
+                        log "repaired $_l: $_from -> $TARGET"
+                    fi
+                done
+                if [ -n "$_fixed" ]; then
+                    # Anland creates the broker socket 0666; re-assert it in
+                    # case a stricter umask was in effect, so
+                    # com.anland.consumer can always connect.
+                    chmod 0666 "$TARGET" 2>/dev/null
+                    rotate_log
                 fi
-            done
-            if [ -n "$_fixed" ]; then
-                # Anland creates the broker socket 0666; re-assert it in case a
-                # stricter umask was in effect, so com.anland.consumer can
-                # always connect.
-                chmod 0666 "$TARGET" 2>/dev/null
-                rotate_log
             fi
         fi
     fi
@@ -258,5 +314,5 @@ while [ "$STOP" = "0" ]; do
         rotate_log
     fi
 
-    sleep "$POLL"
+    watch_sleep "$POLL"
 done

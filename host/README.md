@@ -10,16 +10,18 @@ host/
 ├── u2604-rootfs-snapshot.sh                # rootfs.img 版本化快照 / 校验 / 回滚（fast / zstd）
 ├── container.config.template               # v1.2.0 脱敏容器配置模板（enable_hw_access=1）
 ├── gpufreq-boost/                          # XRING O1 GPU 频率按需升频（boostd 源码 + 容器内 CLI）
-└── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.2.0（见其 README.md）
-    ├── module.prop                         # KernelSU 模块元数据（v1.2.0 / versionCode=1200）
+└── ksu-module/u2604_mali_host/             # KernelSU 一键模块 v1.2.1（见其 README.md）
+    ├── module.prop                         # KernelSU 模块元数据（v1.2.1 / versionCode=1210）
     ├── customize.sh                        # 安装钩子：persist/ → /data/adb/u2604-mali-host
-    ├── service.sh                          # late_start：按 pidfile + cmdline 守护拉起各常驻并加载 g284 usbserial/ftdi_sio
+    ├── service.sh                          # late_start：默认只启动生命周期门控 u2604-host-gate.sh；存在 always-on 哨兵时回退全量常驻
     ├── sepolicy.rule                       # 2 条最小 allow（Anland consumer 收 GPU sync_file fd）
-    ├── install-host-mali.sh                # 可选：手工装 MaliBridge 宿主侧（需自备第三方二进制）
     ├── README.md                           # 模块说明、守护清单、refresh-display.sh 判定、编译与单测方法
+    ├── tests/                              # T34 PC 侧单元/集成测试（空转策略、门控、息屏限频、T19 回归）
     └── persist/                            # 运行时载荷（模块升级不丢）
         ├── anland-sock-watch.sh            # Anland broker socket 别名自愈
+        ├── u2604-host-gate.sh              # 容器生命周期门控（零 fork builtin 探测）
         ├── refresh-display.sh              # 刷新别名 + 确保 com.anland.consumer 已挂载
+        ├── u2604-v760-host-preflight.sh    # 只读宿主预检（Droidspaces v7.4.0 / v7.6.0 兼容）
         ├── brightness-supervisor.sh        # u2604-brightnessd 守护
         ├── touchpad-grab-supervisor.sh     # u2604-touchpad-grabd 守护（T19-FS 全屏独占）
         ├── kbd-grab-supervisor.sh          # u2604-kbd-grabd 守护（T15+T19 磁吸键盘独占）
@@ -27,7 +29,6 @@ host/
         ├── gpufreq-boost-supervisor.sh     # u2604-gpufreq-boostd 守护（192 行加固版，oom=-900）
         ├── gpufreq-boost-watchdog.sh       # 第 3 层守护：supervisor 被杀时重新拉起
         ├── load-usb-serial.sh              # 可选 USB 转串口模块手动加载/卸载（ch341/cp210x/pl2303）
-        ├── supervisor.sh                   # MaliBridge（热备 GPU 栈）守护
         ├── u2604-brightnessd.c             # 亮度 + 音量桥守护源码
         ├── u2604-touchpad-grabd.c          # 触控板 T19-FS 全屏独占抓取守护源码
         ├── u2604-kbd-grabd.c               # 磁吸键盘双 Collection 独占 + /dev/uinput 回注守护源码
@@ -44,7 +45,7 @@ host/
 > `service.sh` 幂等加载 `g284` 原生 `usbserial`/`ftdi_sio` 及可选 `load-usb-serial.sh`（`ko/*.ko` 可由
 > [`../container/kbuild-tools/`](../container/kbuild-tools/README.md) 从 GPL-2.0 内核源码现编），并同步脱敏配置模板
 > [`container.config.template`](container.config.template)（`enable_hw_access=1`）。**仓库不提交任何 ELF 二进制或 `.ko`** ——
-> 预编译载荷在 Release 的 `u2604-host-oneclick-1.2.0.zip` 里，或按
+> 预编译载荷在 Release 的 `u2604-host-oneclick-1.2.1.zip` 里，或按
 > [`ksu-module/u2604_mali_host/README.md`](ksu-module/u2604_mali_host/README.md) §4
 > 从源码自行编译。第三方 `u2604-mali-bridge`（`vkbridge-server`，许可未声明）**不随模块分发**。
 
@@ -156,96 +157,17 @@ adb shell su -c 'sh /data/local/tmp/create-ubuntu2604.sh \
 > 所以 `card0` 必须由容器内的 `xring-card0.service` 用 `mknod c 226 0` 自建
 > （见 `../container/setup-mali-stack.sh`）。
 
-## 3. 常驻 MaliBridge 服务端
+## 3. 可选第三方 GPU 桥（v1.2.1 起不再随模块分发）
 
-### 3.1 为什么需要 `supervisor.sh`
-
-`vkbridge-server` 装了 `PR_SET_PDEATHSIG`：父线程一死，内核立刻 SIGKILL 它。
-在 `adb shell su -c '...'` 下父进程就是 adbd 会话，adb 一断，Android 顺手把整个
-cgroup 回收 —— GPU 桥在渲染中途消失，容器里的 Vulkan 客户端拿到 `ECONNRESET`
-或直接挂死。
-
-两处修复，缺一不可：
-
-1. **永退不出的父进程**：`supervisor.sh` 自己不会退出，所以 PDEATHSIG 永不触发；
-   子进程若因别的原因死了，它 `sleep 1` 后重启（吸收瞬时 `EADDRINUSE`）。
-2. **迁移到根 cgroup**：把 supervisor 和 server 的 PID 都写进
-   `/sys/fs/cgroup/cgroup.procs`，Android 的「按会话回收 cgroup」就收不到它们。
-
-另外 MaliBridge 守护链 `oom_score_adj = 0`，避免 LMKD 在内存压力下挑 GPU 桥开刀。
-（注意：`gpufreq` 守护链例外 —— `gpufreq-boost-watchdog.sh` /
-`gpufreq-boost-supervisor.sh` / `u2604-gpufreq-boostd` 全链为 `-900`，
-见 [`ksu-module/u2604_mali_host/README.md`](ksu-module/u2604_mali_host/README.md) §5。）
-
-> **supervisor 统一归口**：`gpufreq-boostd` 的守护只有一份 ——
-> `persist/gpufreq-boost-supervisor.sh`（192 行加固版：原子锁目录、指数退避、
-> `oom_score_adj=-900`，且 **SIGHUP 不是停止信号**）。`gpufreq-boost/` 下不再
-> 保留 48 行简版副本；`gpufreq-boost/` 目录只放 `u2604-gpufreq-boostd.c` 源码
-> 与容器内 CLI `u2604-gpufreq-boost`。
-
-### 3.2 安装
-
-```bash
-STAGE=/data/local/tmp/ds-mali-stage
-adb shell su -c "mkdir -p $STAGE"
-# vkbridge-server 来自 xring-o3-mali-host-2026.11.08-2.tar.zst 的 mali-host/bin/
-adb push vkbridge-server "$STAGE/"
-
-adb push host/ksu-module/u2604_mali_host /data/local/tmp/u2604_mali_host
-adb shell su -c 'sh /data/local/tmp/u2604_mali_host/install-host-mali.sh \
-    --stage /data/local/tmp/ds-mali-stage'
-```
-
-> 脚本会把上游的 `vkbridge-server` **改名安装**为 `u2604-mali-bridge`
-> （v1.1.0 的 `persist/supervisor.sh` 启动的就是这个名字；改名的目的是让按
-> `vkbridge-server` 名字匹配的无关工具找不到它）。该二进制是第三方产物
-> （许可未声明），**不随一键模块 zip 分发**。
-
-安装布局：
-
-```
-/data/adb/u2604-mali-host/            # 持久化（/data/local/tmp 会被某些清理路径干掉）
-├── u2604-mali-bridge                 # 由 vkbridge-server 改名而来
-├── supervisor.sh
-├── sup.pid
-└── server.pid
-
-/data/adb/modules/u2604_mali_host/    # KernelSU 模块（纯用户态）
-├── module.prop
-└── service.sh
-```
-
-### 3.3 重启后自检
-
-```bash
-adb reboot
-adb shell su -c 'ls -la /data/local/tmp/mb-sock-ubuntu2604/mali.sock'
-adb shell su -c 'ps -A | grep u2604-mali-bridge'
-adb shell su -c 'cat /data/local/tmp/mb-sock-ubuntu2604/server.log | tail -20'
-```
-
-socket 必须存在且权限为 `srw-rw-rw-`，否则容器内的
-`VKBRIDGE_SOCKET=/opt/mb-sock/mali.sock` 连不上。
-
-### 3.4 环境变量（内存预算）
-
-`supervisor.sh` 导出的默认值：
-
-| 变量 | 默认 | 含义 |
-|---|---|---|
-| `VKBRIDGE_MEM_BUDGET_TOTAL_MB` | 4096 | 全桥总预算 |
-| `VKBRIDGE_MEM_BUDGET_PID_MB` | 2048 | 单客户端上限 |
-| `VKBRIDGE_MEM_MIN_AVAIL_MB` | 2048 | 系统可用内存下限，低于此拒绝新分配 |
-| `VKBRIDGE_MAP_LIMIT` | 60000 | 单进程映射数上限 |
-| `VKBRIDGE_MEM_STATS` | 1 | 周期性打印内存统计 |
-| `VKBRIDGE_CACHED_READBACK` | 1 | 缓存回读（合成器路径必需） |
-
-不设预算时，一个跑飞的客户端可以把整机内存钉住 —— 这是实测踩过的坑。
+v1.2.1 宿主模块默认走 PanVK 主力栈，不再捆绑或安装未声明许可的第三方 GPU 桥
+二进制与 `supervisor.sh`；`u2604_mali_host` 只保留自编守护与 GPL-2.0 USB 串口模块。
+历史背景与根 cgroup / `PR_SET_PDEATHSIG` 说明见
+[`docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](../docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)。
 
 ## 4. 一键顺序
 
 **最省事的路径**：刷内核（或用 [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) 免刷 `boot` LKM）→ 装 Droidspaces / Anland 5.19 compat 并授权 → KernelSU 里装
-`u2604-host-oneclick-1.2.0.zip` → 在 Droidspaces App 里 Import rootfs 并应用 [`container.config.template`](container.config.template)。完整步骤见
+`u2604-host-oneclick-1.2.1.zip` → 在 Droidspaces App 里 Import rootfs 并应用 [`container.config.template`](container.config.template)。完整步骤见
 [`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
 
 从源码手工搭的顺序：
@@ -259,7 +181,6 @@ fastboot flash boot_b new-boot.img
 sh install-droidspaces.sh --stage /data/local/tmp/ds-install --anland-apk …/Anland-v5.24.apk
 # 重启
 sh create-ubuntu2604.sh --stage /data/local/tmp/ds-u2604-stage
-sh ksu-module/u2604_mali_host/install-host-mali.sh --stage /data/local/tmp/ds-mali-stage
 
 # 3) 容器内（另见 ../container/）
 sh setup-mali-stack.sh --stage /opt/mb-sock

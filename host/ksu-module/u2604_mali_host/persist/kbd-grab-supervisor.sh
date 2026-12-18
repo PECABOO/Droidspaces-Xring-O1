@@ -9,7 +9,7 @@
 # both bind-mounted into the ubuntu2604 container as /opt/mb-sock/*.
 #
 # Deliberately the same shape as touchpad-grab-supervisor.sh: root cgroup,
-# pidfiles, no pkill/killall, only ever signals the exact PID it started.
+# pidfiles, exact-PID signalling only: it only ever signals the PID it started.
 
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 

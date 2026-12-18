@@ -2,7 +2,7 @@
 
 # Droidspaces on XRING O1 — GKI 6.18 kABI 安全内核 + Ubuntu 26.04 GPU 桌面 + 三架构 Wine
 
-**[English Version / Jump to English](#english)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)** · **[维护者接手指南 / Maintainer Guide](docs/MAINTAINER-GUIDE.md)**
+**[English Version / Jump to English](#english)** · **[一键导入指南 / Import Guide](docs/README-IMPORT.md)** · **[已知问题与排障 / Known Issues](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)** · **[维护者接手指南 / Maintainer Guide](docs/MAINTAINER-GUIDE.md)**
 
 > **在小米平板 7 Ultra（`jinghu`，XRING O1 SoC）上跑通 GPU 加速 Linux 桌面容器、
 > 且不破坏厂商 kABI 的完整可复现方案。**
@@ -412,6 +412,8 @@ flowchart TD
 
 ### `v1.2.0`（Latest）— Mesa `kbase-20261208` + `xwayland-kbase v1.2.0` + GNOME 50 / 键鼠 / 音频 / 功耗公开版
 
+> **v1.2.1 增量更新与排障**：宿主模块 v1.2.1 / 增量热修复包 / 性能裁剪 / Droidspaces v7.6.0 兼容 / Electron GPU 路径与 KernelSU `kg5` vs `kg6` 防变砖提醒见 **[已知问题与排障 / Known Issues & Troubleshooting](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)**。
+
 **[⬇ 前往 Release `v1.2.0`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0)**
 
 > [!IMPORTANT]
@@ -807,7 +809,7 @@ Droidspaces 官方补丁把被移动的成员包进
    让按会话的回收够不着它们。
 
 再加上 `oom_score_adj=0`，避免内存压力时 LMKD 挑中 GPU 桥。
-见 [`host/ksu-module/u2604_mali_host/persist/supervisor.sh`](host/ksu-module/u2604_mali_host/persist/supervisor.sh)。
+> v1.2.1 起宿主模块不再捆绑/安装该可选第三方 GPU 桥 supervisor；宿主守护说明见 [`host/ksu-module/u2604_mali_host/README.md`](host/ksu-module/u2604_mali_host/README.md)。
 
 ### 4. 相对路径的 Vulkan ICD 会静默失败
 
@@ -1755,7 +1757,7 @@ Vulkan clients get `ECONNRESET` or hang.
    `/sys/fs/cgroup/cgroup.procs`, so per-session reaping cannot reach them.
 
 Plus `oom_score_adj=0` so LMKD does not pick the GPU bridge during memory pressure.
-See [`host/ksu-module/u2604_mali_host/persist/supervisor.sh`](host/ksu-module/u2604_mali_host/persist/supervisor.sh).
+> Since v1.2.1 the host module no longer bundles or installs that optional third-party GPU bridge supervisor; see [`host/ksu-module/u2604_mali_host/README.md`](host/ksu-module/u2604_mali_host/README.md) for the host daemon layout.
 
 ### 4. Relative-path Vulkan ICD silently fails
 

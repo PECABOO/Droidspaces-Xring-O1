@@ -43,8 +43,7 @@
 #        active and is re-checked every tick.
 #
 # Style mirrors anland-sock-watch.sh / gpufreq-boost-supervisor.sh: pidfile guard
-# verified through /proc/<pid>/cmdline, bounded log, exact-PID signalling only,
-# never pkill / killall, no reboot instruction anywhere.
+# verified through /proc/<pid>/cmdline, bounded log, exact-PID signalling only.
 
 # shellcheck shell=sh
 
@@ -102,6 +101,26 @@ case "$SAVER_POLL" in
 esac
 [ "$PID_RESCAN" -ge 1 ] || PID_RESCAN=1
 [ "$HB_EVERY" -ge 1 ] || HB_EVERY=1
+umask 022
+
+# The steady-state sleep must not fork either: on Android each toybox `sleep`
+# exec is attributed ~254 KB of rchar to this process when it is reaped, which
+# is what turned the old 0.25 s saver loop into a GB/day /proc read machine.
+# mksh's builtin `read -t` on an idle FIFO sleeps in the kernel with zero
+# forks; shells without it fall back to /bin/sleep.
+PS_READ_T=0
+if [ -z "$SLEEP_CMD" ]; then
+    PS_TICK=$SOCK_DIR/powersave.tick
+    [ -p "$PS_TICK" ] || {
+        rm -f "$PS_TICK" 2>/dev/null
+        mkfifo "$PS_TICK" 2>/dev/null
+    }
+    if [ -p "$PS_TICK" ] && exec 9<>"$PS_TICK" 2>/dev/null; then
+        # shellcheck disable=SC3045  # mksh extension, feature-detected below
+        read -t 0 _ps_probe <&9 2>/dev/null
+        [ "$?" -ne 2 ] && PS_READ_T=1
+    fi
+fi
 
 mkdir -p "$SOCK_DIR" 2>/dev/null
 chmod 0777 "$SOCK_DIR" 2>/dev/null
@@ -109,7 +128,7 @@ mkdir -p "$PERSIST" 2>/dev/null
 
 # --- single instance -------------------------------------------------------
 # Same convention as anland-sock-watch.sh: the pidfile alone is not trusted,
-# /proc/<pid>/cmdline must still name this script, so a PID recycled by a reboot
+# /proc/<pid>/cmdline must still name this script, so a PID recycled by a restart
 # can never make a dead watcher look alive.
 _old=$(cat "$PIDFILE" 2>/dev/null)
 if [ -n "$_old" ] && [ "$_old" != "$$" ] && grep -q "$SELF" "/proc/$_old/cmdline" 2>/dev/null; then
@@ -129,11 +148,49 @@ rotate_log() {
     mv -f "$LOG" "$LOG.1" 2>/dev/null
 }
 
-now_s() {
+now_set() {
+    # `_now` only drives idle/hb scheduling, so a monotonic "seconds since
+    # start" is enough.  mksh's SECONDS builtin keeps this fork-free; the
+    # CLOCK hook (tests) keeps the old fake-epoch semantics.
     if [ -n "$CLOCK" ]; then
-        "$CLOCK" 2>/dev/null
+        _now=$("$CLOCK" 2>/dev/null)
     else
-        date +%s
+        # shellcheck disable=SC3028  # mksh/dash provide SECONDS; feature-tested
+        _now=${SECONDS:-}
+        case "$_now" in
+            ''|*[!0-9]*) _now=$(date +%s) ;;
+        esac
+    fi
+    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+}
+
+abs_now_set() {
+    # Only the state-file heartbeat is compared against the container agent's
+    # absolute `date +%s`, so the external date fork happens only when a state
+    # write is actually due (transition or HB_EVERY heartbeat).
+    _abs_now=""
+    if [ -n "$CLOCK" ]; then
+        _abs_now=$("$CLOCK" 2>/dev/null)
+    elif [ -n "${_start_epoch:-}" ]; then
+        # shellcheck disable=SC3028  # SECONDS is the mksh/dash builtin clock
+        _abs_now=${SECONDS:-}
+        case "$_abs_now" in
+            ''|*[!0-9]*) ;;
+            *) _abs_now=$((_start_epoch + _abs_now)) ;;
+        esac
+    fi
+    case "$_abs_now" in ''|*[!0-9]*) _abs_now=$(date +%s) ;; esac
+    case "$_abs_now" in ''|*[!0-9]*) _abs_now=0 ;; esac
+}
+
+sleep_interval() {
+    if [ -n "$SLEEP_CMD" ]; then
+        "$SLEEP_CMD" "$1"
+    elif [ "$PS_READ_T" = "1" ]; then
+        # shellcheck disable=SC3045  # mksh builtin timeout; zero forks
+        read -t "$1" _ps_tick <&9 2>/dev/null || true
+    else
+        sleep "$1"
     fi
 }
 
@@ -157,7 +214,7 @@ ensure_fifo() {
 # the source of truth.
 poke() {
     [ -p "$FIFO" ] || return 0
-    ( exec 9<>"$FIFO" 2>/dev/null && printf 'poke\n' >&9 ) 2>/dev/null
+    [ "$PS_POKE_FD" -eq 8 ] && echo poke >&8 2>/dev/null
     return 0
 }
 
@@ -166,24 +223,27 @@ poke() {
 # u2604-gpufreq-boostd.c. A reader never sees a truncated file.
 write_state() {
     _ws_tmp="$STATE_FILE.tmp.$$"
+    abs_now_set
+    _ws_hb=$_abs_now
+    case "$_ws_hb" in ''|*[!0-9]*) _ws_hb="$6" ;; esac
     if ! {
-        printf 'version=1\n'
-        printf 'state=%s\n' "$1"
-        printf 'reason=%s\n' "$2"
-        printf 'since=%s\n' "$_since"
-        printf 'hb=%s\n' "$6"
-        printf 'screen=%s\n' "$3"
-        printf 'anland_fg=%s\n' "$4"
-        printf 'idle_for=%s\n' "$5"
-        printf 'threshold=%s\n' "$IDLE_THRESHOLD"
-        printf 'soff_confirm=%s\n' "$SOFF_CONFIRM"
-        printf 'poll=%s\n' "$POLL"
-        printf 'pid=%s\n' "$$"
+        echo 'version=1'
+        echo "state=$1"
+        echo "reason=$2"
+        echo "since=$_since"
+        echo "hb=$_ws_hb"
+        echo "screen=$3"
+        echo "anland_fg=$4"
+        echo "idle_for=$5"
+        echo "threshold=$IDLE_THRESHOLD"
+        echo "soff_confirm=$SOFF_CONFIRM"
+        echo "poll=$POLL"
+        echo "pid=$$"
     } > "$_ws_tmp" 2>/dev/null; then
         rm -f "$_ws_tmp" 2>/dev/null
         return 1
     fi
-    chmod 0644 "$_ws_tmp" 2>/dev/null
+    # mode 0644 comes from umask 022; no external chmod fork per heartbeat.
     mv -f "$_ws_tmp" "$STATE_FILE" 2>/dev/null || {
         rm -f "$_ws_tmp" 2>/dev/null
         return 1
@@ -196,7 +256,7 @@ write_state() {
 # read_screen: 1 == panel lit, 0 == off. An unreadable node means "assume on":
 # guessing "off" would park a visible desktop in saver, which is the one failure
 # mode this component must never produce.
-read_screen() {
+read_screen_set() {
     # `read` is deliberately not used as the success condition: on a node whose
     # content lacks a trailing newline it still assigns the value but returns 1,
     # and on a missing node it leaves the variable empty. The value is what
@@ -208,8 +268,8 @@ read_screen() {
         read -r _rs_b < "$BACKLIGHT" 2>/dev/null
     fi
     case "$_rs_b" in
-        ''|*[!0-9]*) printf '1' ;;
-        *) if [ "$_rs_b" -gt 0 ]; then printf '1'; else printf '0'; fi ;;
+        ''|*[!0-9]*) _screen=1 ;;
+        *) if [ "$_rs_b" -gt 0 ]; then _screen=1; else _screen=0; fi ;;
     esac
 }
 
@@ -250,14 +310,35 @@ _idle_since=0
 _pids=""
 _scan_in=0
 _tick=0
+_steady_hb=0
+_next_scan_at=0
+_screen=1
+_screen_txt=on
+_abs_now=0
+_now=0
+PS_POKE_FD=0
+_start_epoch=""
+if [ -z "$CLOCK" ]; then
+    _start_epoch=$(date +%s 2>/dev/null)
+    case "$_start_epoch" in ''|*[!0-9]*) _start_epoch="" ;; esac
+fi
+_screen=1
+_screen_txt=on
+_abs_now=0
+_now=0
 
 finish() {
     # Fault safety #1: a clean stop must hand the desktop back at full speed.
     # Written before the pidfile is dropped so the agent can never observe
     # "watcher gone" while still being told saver.
-    _now=$(now_s)
-    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
-    if write_state active watcher_stop "$(read_screen)" 0 0 "$_now"; then
+    read_screen_set
+    if [ "$_screen" = "1" ]; then
+        _screen_txt=on
+    else
+        _screen_txt=off
+    fi
+    now_set
+    if write_state active watcher_stop "$_screen_txt" 0 0 "$_now"; then
         poke
     fi
     [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
@@ -272,27 +353,68 @@ trap '' HUP QUIT PIPE
 
 ensure_fifo || log "WARN cannot create $FIFO; agent will fall back to its safety tick"
 chmod 0666 "$FIFO" 2>/dev/null
+# Keep the poke FIFO open read-write so a wake-up is one builtin `echo` and no
+# fork/subshell (the FIFO stays writable even with no reader attached).
+if [ -p "$FIFO" ] && exec 8<>"$FIFO" 2>/dev/null; then
+    PS_POKE_FD=8
+fi
 
 log "watcher started (pid $$, poll ${POLL}s, idle_threshold=${IDLE_THRESHOLD}s, soff_confirm=${SOFF_CONFIRM}s, hb=${HB_EVERY}s)"
 
 while [ "$STOP" = "0" ]; do
     _tick=$((_tick + 1))
-    [ -n "$TICKS_FILE" ] && printf '%s\n' "$_tick" > "$TICKS_FILE" 2>/dev/null
+    [ -n "$TICKS_FILE" ] && echo "$_tick" > "$TICKS_FILE" 2>/dev/null
 
-    _now=$(now_s)
-    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
-
-    _screen=$(read_screen)
-
-    _scan_in=$((_scan_in - 1))
-    if [ -z "$_pids" ] || [ "$_scan_in" -le 0 ]; then
-        _pids=$(anland_pids)
-        _scan_in=$PID_RESCAN
+    read_screen_set
+    if [ "$_screen" = "1" ]; then
+        _screen_txt=on
+    else
+        _screen_txt=off
     fi
 
+    # Screen-off saver steady state: read only the backlight node with shell
+    # builtins, never call pidof/date, and only rewrite the state file for the
+    # periodic heartbeat.  The 1 s cadence keeps wakeups bounded while still
+    # detecting a screen-on transition within a second.
+    if [ "$STATE" = "saver" ] && [ "$_screen" = "0" ] \
+       && [ ! -e "$DISABLE_LOCAL" ] && [ ! -e "$DISABLE_SHARED" ]; then
+        _steady_hb=$((_steady_hb + 1))
+        if [ "$_steady_hb" -ge "$HB_EVERY" ]; then
+            now_set
+            _idle_for=$((_now - _idle_since))
+            [ "$_idle_for" -ge 0 ] || _idle_for=0
+            if write_state saver screen_off off 0 "$_idle_for" "$_now"; then
+                _last_write=$_now
+                _steady_hb=0
+            else
+                log "WARN cannot write $STATE_FILE"
+            fi
+        fi
+        sleep_interval 1
+        continue
+    fi
+    _steady_hb=0
+    now_set
+
     _fg=0
-    if [ "$_screen" = "1" ] && anland_fg; then
-        _fg=1
+    if [ "$_screen" = "1" ]; then
+        # Never call pidof while the screen is off.  While it is on, an empty
+        # pid list must still obey the rescan limit (at most once per 5 s):
+        # the old `[ -z "$_pids" ] ||` condition rescanned every tick when
+        # Anland was not running, which is what burned 115 GB of rchar.
+        _scan_in=$((_scan_in - 1))
+        if [ "$_scan_in" -le 0 ] && [ "$_now" -ge "$_next_scan_at" ]; then
+            _pids=$(anland_pids)
+            _scan_in=$PID_RESCAN
+            _next_scan_at=$((_now + 5))
+        fi
+        if [ -n "$_pids" ] && anland_fg; then
+            _fg=1
+        fi
+    else
+        _pids=""
+        _scan_in=0
+        _next_scan_at=0
     fi
 
     _idle_for=0
@@ -340,7 +462,7 @@ while [ "$STOP" = "0" ]; do
             _since=$_now
         fi
         if write_state "$_want" "$_reason" \
-             "$([ "$_screen" = "1" ] && printf on || printf off)" \
+             "$_screen_txt" \
              "$_fg" "$_idle_for" "$_now"; then
             _last_write=$_now
             if [ "$_want" != "$STATE" ]; then
@@ -357,14 +479,12 @@ while [ "$STOP" = "0" ]; do
 
     # Saver runs at the faster cadence so a screen-on / foreground event is
     # observed (and published) well inside the 1 s recovery budget.
-    if [ "$STATE" = "saver" ]; then
+    if [ "$STATE" = "saver" ] && [ "$_screen" = "0" ]; then
+        _interval=1
+    elif [ "$STATE" = "saver" ]; then
         _interval=$SAVER_POLL
     else
         _interval=$POLL
     fi
-    if [ -n "$SLEEP_CMD" ]; then
-        "$SLEEP_CMD" "$_interval"
-    else
-        sleep "$_interval"
-    fi
+    sleep_interval "$_interval"
 done

@@ -75,7 +75,17 @@
 #define INPUT_PROP_DIRECT 0x01
 #endif
 
-#define TICK_MS            100
+#define ACTIVE_TICK_MS     100
+#define BACKGROUND_TICK_MS 250
+#define MISSING_POLL_MS    500
+#define SCREEN_OFF_TICK_MS 1000
+#define NO_CLIENT_CTL_TICK_MS 1000
+#define ANLAND_SCAN_MS     2000
+#define DISCOVER_RETRY_MS  2000
+#define ANLAND_FULL_SCAN_MS 60000
+#define ANLAND_SCAN_WINDOW  64
+#define ANLAND_PID_CACHE   4096
+#define ANLAND_CACHE_BASE_MS 30000
 #define MAX_EVDEV          64
 #define MAX_CTL_CONNS      8
 #define CTL_CONN_TIMEOUT_S 3
@@ -94,11 +104,33 @@ static const char *g_data_sock = U2604_KBD_HOST_SOCK_HOST;
 static const char *g_ctl_sock  = U2604_KBD_CTL_SOCK_HOST;
 static const char *g_log_path;
 static const char *g_pidfile;
+static const char *g_backlight_path = BACKLIGHT_PATH;
 
 static int g_enabled = 1;
 static int g_listen_fd = -1;
 static int g_ctl_fd    = -1;
 static int g_client_fd = -1;
+
+/* Monotonic rate-limit state for the two expensive scans. */
+static int64_t g_last_scan_ms;
+static int64_t g_last_disc_ms;
+static pid_t g_last_seen_pid;
+static int64_t g_last_full_scan_ms;
+
+/*
+ * Cache of /proc/<pid> entries already checked and found NOT to be Anland.
+ * Scanning every cmdline in /proc costs ~23 KiB of rchar per pass; doing that
+ * once per 2 s still adds up over a day. New PIDs are always checked (so an
+ * Anland start is seen within 2 s); known non-Anland PIDs are rechecked only
+ * after a staggered 30-60 s TTL, which keeps the average read rate far below
+ * 1 KiB/s while still catching PID reuse / exec within a minute.
+ */
+struct pid_cache_ent {
+	pid_t pid;
+	int64_t checked_ms;
+	unsigned char seen;
+};
+static struct pid_cache_ent g_pid_cache[ANLAND_PID_CACHE];
 
 /* Per-slot state: the two keyboard HID collections. */
 struct kbd_slot {
@@ -203,6 +235,92 @@ static void set_cloexec_nonblock(int fd)
 	fl = fcntl(fd, F_GETFD, 0);
 	if (fl >= 0)
 		(void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+static int64_t mono_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int should_scan_anland(int64_t now_ms, int64_t last_ms, int force)
+{
+	if (force || last_ms == 0)
+		return 1;
+	return now_ms - last_ms >= ANLAND_SCAN_MS;
+}
+
+static int should_discover(int64_t now_ms, int64_t last_ms, int missing,
+			   int force)
+{
+	if (!missing)
+		return 0;
+	if (force || last_ms == 0)
+		return 1;
+	return now_ms - last_ms >= DISCOVER_RETRY_MS;
+}
+
+/*
+ * The whole idle-cost policy in one pure function (also exercised by the
+ * host-idle-opt-stage unit test).  -1 means block forever in poll().
+ */
+static int compute_poll_timeout(int has_client, int n_ctl, int screen_on,
+				pid_t anland_pid, int oom, int missing_dev,
+				int probe_in_flight)
+{
+	if (!has_client)
+		return n_ctl > 0 ? NO_CLIENT_CTL_TICK_MS : -1;
+	if (!screen_on)
+		return SCREEN_OFF_TICK_MS;
+	if (anland_pid <= 0)
+		return MISSING_POLL_MS;
+	if (probe_in_flight)
+		return ACTIVE_TICK_MS;
+	if (oom < 0 || oom > 250)
+		return BACKGROUND_TICK_MS;
+	if (missing_dev)
+		return MISSING_POLL_MS;
+	return ACTIVE_TICK_MS;
+}
+
+static int any_slot_missing(void)
+{
+	int s;
+
+	for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
+		if (!g_slots[s].found)
+			return 1;
+	return 0;
+}
+
+static int has_ctl_conn(void)
+{
+	int j;
+
+	for (j = 0; j < MAX_CTL_CONNS; j++)
+		if (g_ctl_conns[j].fd >= 0)
+			return 1;
+	return 0;
+}
+
+/*
+ * No container bridge attached: drop every piece of environment state and
+ * cancel any in-flight dumpsys probe, so the main loop can block in poll()
+ * with zero wakeups and zero syscalls until a client or a ctl connection
+ * arrives.
+ */
+static void reset_for_no_client(void)
+{
+	u2604_focus_cancel(&g_focus);
+	u2604_focus_forget(&g_focus);
+	g_anland_pid = 0;
+	g_anland_fg = 0;
+	g_anland_oom = -1;
+	g_focus_mode = U2604_FOCUS_MODE_OFF;
+	g_focus_status = U2604_FOCUS_PROBE_NONE;
+	g_focus_logged_mode = -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -492,14 +610,116 @@ static int cmdline_is_anland(pid_t pid)
 	return strncmp(buf, ANLAND_CMDLINE, strlen(ANLAND_CMDLINE)) == 0;
 }
 
-static pid_t scan_anland_pid(void)
+static int pid_cache_fresh(pid_t pid, int64_t now)
+{
+	unsigned idx;
+	unsigned probes;
+
+	idx = (unsigned)pid % ANLAND_PID_CACHE;
+	for (probes = 0; probes < ANLAND_PID_CACHE; probes++) {
+		struct pid_cache_ent *e = &g_pid_cache[idx];
+
+		if (e->pid == 0)
+			return 0;
+		if (e->pid != pid) {
+			idx = (idx + 1) % ANLAND_PID_CACHE;
+			continue;
+		}
+		e->seen = 1;
+		if (now >= e->checked_ms &&
+		    now - e->checked_ms <
+			    ANLAND_CACHE_BASE_MS + (int64_t)(pid % 30000))
+			return 1;
+		return 0;
+	}
+	return 0;
+}
+
+static void pid_cache_store(pid_t pid, int64_t now)
+{
+	unsigned idx;
+	unsigned probes;
+
+	idx = (unsigned)pid % ANLAND_PID_CACHE;
+	for (probes = 0; probes < ANLAND_PID_CACHE; probes++) {
+		struct pid_cache_ent *e = &g_pid_cache[idx];
+
+		if (e->pid == pid) {
+			e->checked_ms = now;
+			e->seen = 1;
+			return;
+		}
+		if (e->pid == 0) {
+			e->pid = pid;
+			e->checked_ms = now;
+			e->seen = 1;
+			return;
+		}
+		idx = (idx + 1) % ANLAND_PID_CACHE;
+	}
+	/* Table full (short-lived pid churn): reset and retry once. */
+	memset(g_pid_cache, 0, sizeof(g_pid_cache));
+	g_pid_cache[idx].pid = pid;
+	g_pid_cache[idx].checked_ms = now;
+	g_pid_cache[idx].seen = 1;
+}
+
+static void pid_cache_prune(void)
+{
+	int i;
+
+	for (i = 0; i < ANLAND_PID_CACHE; i++) {
+		if (g_pid_cache[i].pid != 0 && !g_pid_cache[i].seen)
+			g_pid_cache[i].pid = 0;
+		g_pid_cache[i].seen = 0;
+	}
+}
+
+static pid_t read_last_pid(void)
+{
+	char buf[128];
+	char *tok = NULL;
+	char *p;
+	ssize_t n;
+	int fd = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	buf[n] = '\0';
+
+	/* "... 2/9813 11299" -> last token is the kernel's last allocated pid. */
+	for (p = buf; *p != '\0'; ) {
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		if (*p == '\0')
+			break;
+		tok = p;
+		while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n')
+			p++;
+	}
+	if (!tok)
+		return 0;
+	return (pid_t)strtol(tok, NULL, 10);
+}
+
+static pid_t scan_anland_pid_full(void)
 {
 	DIR *d = opendir("/proc");
 	struct dirent *de;
 	pid_t best = 0;
+	int64_t now;
+	int i;
 
 	if (!d)
 		return 0;
+
+	now = mono_ms();
+	for (i = 0; i < ANLAND_PID_CACHE; i++)
+		g_pid_cache[i].seen = 0;
 
 	while ((de = readdir(d)) != NULL) {
 		char *end = NULL;
@@ -512,16 +732,63 @@ static pid_t scan_anland_pid(void)
 		if (!end || *end != '\0' || v <= 0)
 			continue;
 		pid = (pid_t)v;
+		if (pid_cache_fresh(pid, now))
+			continue;
 		if (cmdline_is_anland(pid)) {
 			if (best == 0 || pid < best)
 				best = pid;
+		} else {
+			pid_cache_store(pid, now);
 		}
 	}
 	closedir(d);
+	pid_cache_prune();
 	return best;
 }
 
-static void update_anland(void)
+/*
+ * Full /proc readdir costs ~8 ms of kernel time (829 entries on this tablet).
+ * Doing that five times a second is what made the old daemon burn 30% CPU.
+ *
+ * Steady state therefore only probes the newest ANLAND_SCAN_WINDOW pids the
+ * kernel has allocated (the last field of /proc/loadavg is the highest pid in
+ * use).  A freshly started com.anland.consumer always has one of the highest
+ * pids, so it is found on the very next 2 s tick; the opens are one syscall
+ * each and most fail with ENOENT before any read, so rchar stays at a few
+ * bytes per second.  A full readdir runs every ANLAND_FULL_SCAN_MS to catch
+ * anything that fell out of the window (and on pid wrap / first use).
+ */
+static pid_t scan_anland_pid(void)
+{
+	pid_t last = read_last_pid();
+	pid_t best = 0;
+	pid_t pid;
+	pid_t first;
+	int64_t now = mono_ms();
+
+	if (last <= 0 ||
+	    g_last_seen_pid == 0 ||
+	    now - g_last_full_scan_ms >= ANLAND_FULL_SCAN_MS ||
+	    last < g_last_seen_pid) {
+		best = scan_anland_pid_full();
+		g_last_full_scan_ms = now;
+	} else {
+		first = last - ANLAND_SCAN_WINDOW + 1;
+		if (first < 1)
+			first = 1;
+		for (pid = first; pid <= last; pid++) {
+			if (cmdline_is_anland(pid)) {
+				if (best == 0 || pid < best)
+					best = pid;
+			}
+		}
+	}
+	if (last > 0)
+		g_last_seen_pid = last;
+	return best;
+}
+
+static void update_anland(int force_scan)
 {
 	int oom;
 
@@ -532,13 +799,20 @@ static void update_anland(void)
 	}
 
 	if (g_anland_pid <= 0) {
-		pid_t p = scan_anland_pid();
-		if (p != g_anland_pid) {
-			g_anland_pid = p;
-			if (p > 0)
-				logmsg("anland pid = %d", (int)p);
-			else
-				logmsg("anland not running");
+		int64_t now = mono_ms();
+
+		if (should_scan_anland(now, g_last_scan_ms, force_scan)) {
+			pid_t p;
+
+			g_last_scan_ms = now;
+			p = scan_anland_pid();
+			if (p != g_anland_pid) {
+				g_anland_pid = p;
+				if (p > 0)
+					logmsg("anland pid = %d", (int)p);
+				else
+					logmsg("anland not running");
+			}
 		}
 	}
 
@@ -575,7 +849,7 @@ static void update_screen(void)
 {
 	int b;
 
-	if (read_int_file(BACKLIGHT_PATH, &b) == 0)
+	if (read_int_file(g_backlight_path, &b) == 0)
 		g_screen_on = (b > 0);
 	else
 		g_screen_on = 1; /* backlight node unavailable: assume on */
@@ -886,6 +1160,13 @@ static void handle_ctl_line(int fd, char *line)
 		do_ungrab_all("ctl off");
 		status_line(reply, sizeof(reply), "OK ");
 	} else if (strcmp(p, "status") == 0) {
+		/*
+		 * Never poll sysfs in the main loop without a client; a status
+		 * query is the one place where reading the backlight once is
+		 * both cheap and useful.
+		 */
+		if (g_client_fd < 0)
+			update_screen();
 		status_line(reply, sizeof(reply), "");
 	} else if (p[0] == '\0') {
 		return; /* nothing to answer yet */
@@ -1041,6 +1322,13 @@ int main(int argc, char **argv)
 		}
 	}
 
+	{
+		const char *bp = getenv("U2604_BACKLIGHT_PATH");
+
+		if (bp && *bp)
+			g_backlight_path = bp;
+	}
+
 	for (i = 0; i < MAX_CTL_CONNS; i++)
 		g_ctl_conns[i].fd = -1;
 
@@ -1086,10 +1374,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	update_screen();
-	update_anland();
-	discover_devices();
-
 	/* The passthrough device is created eagerly so HyperOS already knows the
 	 * node before the first HyperOS-routed key arrives (a device created
 	 * lazily can miss the very first key). */
@@ -1099,10 +1383,14 @@ int main(int argc, char **argv)
 	while (!g_stop) {
 		int nfds = 0;
 		int rc;
+		int timeout_ms;
 		int idx_listen, idx_ctl, idx_client;
 		int ev_start;
 		int ctl_start;
 		int j;
+
+		if (g_client_fd < 0)
+			reset_for_no_client();
 
 		memset(pfds, 0, sizeof(pfds));
 
@@ -1141,14 +1429,21 @@ int main(int argc, char **argv)
 		pfds[nfds].events = POLLIN;
 		nfds++;
 
-		rc = poll(pfds, (nfds_t)nfds, TICK_MS);
+		timeout_ms = compute_poll_timeout(
+			g_client_fd >= 0, has_ctl_conn(), g_screen_on,
+			g_anland_pid, g_anland_oom, any_slot_missing(),
+			g_focus.in_flight);
+		rc = poll(pfds, (nfds_t)nfds, timeout_ms);
 		if (rc < 0 && errno != EINTR) {
 			logmsg("poll failed: %s", strerror(errno));
 			break;
 		}
+		if (g_stop)
+			break;
 
 		/* ---- finish a small-window focus probe if it has an answer --- */
-		(void)u2604_focus_service(&g_focus);
+		if (g_client_fd >= 0 && g_screen_on)
+			(void)u2604_focus_service(&g_focus);
 
 		/* ---- data listener: a container bridge wants to connect ---- */
 		if (pfds[idx_listen].revents & POLLIN) {
@@ -1162,6 +1457,16 @@ int main(int argc, char **argv)
 				}
 				g_client_fd = fd;
 				logmsg("container client connected (fd=%d)", fd);
+				/*
+				 * The idle loop did not touch sysfs, /proc or
+				 * /dev/input while no bridge was attached.
+				 * Refresh everything once right now so the
+				 * connection is seamless.
+				 */
+				update_screen();
+				update_anland(1);
+				discover_devices();
+				g_last_disc_ms = mono_ms();
 			}
 		}
 
@@ -1231,6 +1536,9 @@ int main(int argc, char **argv)
 				do_ungrab_all("client gone");
 				close(g_client_fd);
 				g_client_fd = -1;
+				g_last_scan_ms = 0;
+				g_last_disc_ms = 0;
+				reset_for_no_client();
 			} else if (rev & POLLIN) {
 				struct u2604_kbd_msg m;
 				char cbuf[CMSG_SPACE(sizeof(int))];
@@ -1255,6 +1563,9 @@ int main(int argc, char **argv)
 					do_ungrab_all("client gone");
 					close(g_client_fd);
 					g_client_fd = -1;
+					g_last_scan_ms = 0;
+					g_last_disc_ms = 0;
+					reset_for_no_client();
 				} else if (n == (ssize_t)sizeof(m)) {
 					for (cm = CMSG_FIRSTHDR(&msg); cm;
 					     cm = CMSG_NXTHDR(&msg, cm)) {
@@ -1289,47 +1600,90 @@ int main(int argc, char **argv)
 				logmsg("slot%d grabbed fd error/hangup (keyboard detached?)", s);
 				slot_release(s, "evdev hangup");
 				forget_slot(s, "evdev hangup");
+				/* POLLHUP/POLLERR: rescan immediately, then
+				 * fall back to the 2 s retry cadence. */
+				discover_devices();
+				g_last_disc_ms = mono_ms();
 			}
 		}
 
 		/* ---- periodic environment refresh ---- */
-		/* Screen first: the focus decision must see the current screen
-		 * state, because "screen off" overrides everything. */
-		update_screen();
-		update_anland();
+		if (g_client_fd >= 0) {
+			/* Screen first: "screen off" overrides everything. */
+			update_screen();
+			if (!g_screen_on) {
+				/* Screen off: no anland scan, no device scan,
+				 * no dumpsys probe - only the 1 Hz backlight
+				 * read above. */
+				u2604_focus_cancel(&g_focus);
+				u2604_focus_forget(&g_focus);
+				g_anland_fg = 0;
+				g_anland_oom = -1;
+				g_focus_mode = U2604_FOCUS_MODE_OFF;
+				g_focus_status = U2604_FOCUS_PROBE_NONE;
+				if (g_focus_logged_mode !=
+				    U2604_FOCUS_MODE_OFF) {
+					logmsg("focus: mode=off oom=-1 fg=0 (screen off)");
+					g_focus_logged_mode =
+						U2604_FOCUS_MODE_OFF;
+				}
+			} else {
+				int force_disc = 0;
 
-		for (s = 0; s < U2604_KBD_DEVS_MAX; s++) {
-			struct stat st;
-			if (g_slots[s].ev_fd >= 0 &&
-			    stat(g_slots[s].path, &st) < 0) {
-				logmsg("slot%d device node %s vanished", s,
-				       g_slots[s].path);
-				slot_release(s, "device vanished");
-				forget_slot(s, "device vanished");
+				update_anland(0);
+
+				for (s = 0; s < U2604_KBD_DEVS_MAX; s++) {
+					struct stat st;
+					if (g_slots[s].ev_fd >= 0 &&
+					    stat(g_slots[s].path, &st) < 0) {
+						logmsg("slot%d device node %s vanished",
+						       s, g_slots[s].path);
+						slot_release(s,
+							     "device vanished");
+						forget_slot(s,
+							    "device vanished");
+						force_disc = 1;
+					}
+				}
+
+				if (force_disc) {
+					discover_devices();
+					g_last_disc_ms = mono_ms();
+				} else if (any_slot_missing()) {
+					int64_t now = mono_ms();
+					if (should_discover(now,
+							    g_last_disc_ms, 1,
+							    0)) {
+						discover_devices();
+						g_last_disc_ms = now;
+					}
+				}
 			}
-		}
 
-		discover_devices();
+			{
+				int want = g_enabled && g_client_fd >= 0 &&
+					   g_anland_fg && g_screen_on;
+				int any_grabbed = 0;
 
-		{
-			int want = g_enabled && g_client_fd >= 0 &&
-				   g_anland_fg && g_screen_on;
-			int any_grabbed = 0;
-
-			for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
-				if (g_slots[s].ev_fd >= 0)
-					any_grabbed = 1;
-
-			if (want) {
 				for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
-					slot_try_grab(s);
-			} else if (any_grabbed) {
-				const char *why = !g_enabled    ? "disabled" :
-						  g_client_fd < 0 ? "no client" :
-						  !g_anland_fg    ? "anland not foreground" :
-								    "screen off";
-				do_ungrab_all(why);
+					if (g_slots[s].ev_fd >= 0)
+						any_grabbed = 1;
+
+				if (want) {
+					for (s = 0; s < U2604_KBD_DEVS_MAX;
+					     s++)
+						slot_try_grab(s);
+				} else if (any_grabbed) {
+					const char *why =
+						!g_enabled    ? "disabled" :
+						g_client_fd < 0 ? "no client" :
+						!g_anland_fg ? "anland not foreground" :
+							       "screen off";
+					do_ungrab_all(why);
+				}
 			}
+		} else {
+			reset_for_no_client();
 		}
 	}
 

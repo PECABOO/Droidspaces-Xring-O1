@@ -8,6 +8,9 @@
 |---|---|---|
 | [`etc/ubuntu2604-desktop.conf`](etc/ubuntu2604-desktop.conf) | `/etc/ubuntu2604-desktop.conf` | 默认桌面会话（`gnome` / `niri`）与 GPU 栈（`panvk` / `panfrost` / `bridge`）配置 |
 | [`usr/local/bin/ubuntu2604-desktop-session`](usr/local/bin/ubuntu2604-desktop-session) | `/usr/local/bin/ubuntu2604-desktop-session` | 桌面会话启动入口（按 `GPU_STACK` 注入 `LD_LIBRARY_PATH`/Vulkan ICD/Anland 环境变量，同步到 `systemd --user` 并启用扩展） |
+| [`usr/local/sbin/xring-card0.sh`](usr/local/sbin/xring-card0.sh) | `/usr/local/sbin/xring-card0.sh` | GPU 设备节点助手：创建 `/dev/dri/card0`（`226:0`）并在 `devtmpfs=0` 时补建 `/dev/mali0`（`10:295`）；`mknod` 不可用时软失败（退出 0） |
+| [`usr/local/bin/u2604-electron-run`](usr/local/bin/u2604-electron-run) | `/usr/local/bin/u2604-electron-run` | Electron 纯 ANGLE → Vulkan → PanVK 启动包装；`U2604_ELECTRON_SAFE=1` 保守开关；含 `--print-command` 与安全的 `.desktop` `Exec=` 包装/回滚 |
+| [`usr/local/bin/u2604-gpu-diag`](usr/local/bin/u2604-gpu-diag) | `/usr/local/bin/u2604-gpu-diag` | 只读、自动脱敏的 GPU/Electron/Wayland/Xwayland 诊断包采集器（输出 `0600` tar.gz） |
 | [`etc/pam.d/u2604-autologin`](etc/pam.d/u2604-autologin) | `/etc/pam.d/u2604-autologin` | 原生 `seat0` 图形会话 PAM 登录配置（配合 Polkit 原生放行外接 USB 挂载） |
 | [`etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf`](etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf) | `/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf` | T20 锁定 48 kHz 与 `512` quantum 低延迟音频管线（10.7 ms） |
 | [`usr/local/bin/u2604-volume-sync`](usr/local/bin/u2604-volume-sync) | `/usr/local/bin/u2604-volume-sync` | HyperOS `STREAM_MUSIC` 与 GNOME PipeWire 双向音量同步守护进程 |

@@ -34,6 +34,7 @@
 | [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App 一键导入（`.tar.xz`）与命令行路径、`u2604-host-oneclick-1.2.0.zip` 模块与宿主守护、内置软件表、脱敏清单、许可归属 |
 | [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：直刷 `noksu-ds` 内核 vs 姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（USER_NS 增强档）与 `stable-nouserns-v1.2.6`（无 USER_NS 稳定档）对比、资产 SHA-256、配合安装流程与熔断运维命令 |
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | **维护者接手指南（公开通用版 · 未解锁 BL 约束）**：双仓库基线地图、不动系统/启动分区红线、5 大已攻克工程陷阱、构建与验证命令及开放路线图 |
+| [`KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](KNOWN-ISSUES-AND-TROUBLESHOOTING.md) | **已知问题与排障（中英双语）**：Electron/Codex Desktop GPU 路径与 `u2604-electron-run`/`u2604-gpu-diag`、Droidspaces v7.6.0 兼容（`unprivileged=0`、Issue #438、`refuse_mounted_image`、`idmapped_binds`）、KernelSU `android17-6.18` `kg5` vs `kg6` 防变砖警告、`u2604_mali_host` v1.2.1 门控与 `always-on` 回退 |
 
 ### 四、实操指南（`docs/guides/`）
 

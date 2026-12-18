@@ -1,0 +1,316 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Fri, 18 Dec 2026 23:33:23 +0800
+# Subject: [PATCH 2/3] xring-o1: export and import kbase sync_file fences
+#
+#
+# Gallium Panfrost on kbase reported native_fence_fd=false, so mutter-anland fell back to a per-frame glFinish(). Enable EGL_ANDROID_native_fence_sync on kbase behind PANFROST_KBASE_SYNC_FD (default on): exports go through a KCPU CQS wait on the CS queue seqno cell followed by a fence signal, cached per fence and guarded by a device-level lock, and imports are stored as a duplicated sync_file fd instead of going through the kbase syncobj path.
+#
+# PANFROST_KBASE_SYNC_FD=0 restores the pre-P0 behaviour on the same binary. The KCPU queues live on the device and are destroyed before kbase_csf.
+
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 99b227ee..badd2f48 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -1329,6 +1329,11 @@ panfrost_fence_server_sync(struct pipe_context *pctx,
+          if (ret <= 0)
+             mesa_loge("panfrost: kbase fence_server_sync wait failed (ret=%d, errno=%d)\n",
+                       ret, errno);
++      } else if (f && f->kbase_sync_fd >= 0) {
++         ret = sync_accumulate("panfrost", &ctx->in_sync_fd, f->kbase_sync_fd);
++         if (ret)
++            mesa_loge("panfrost: kbase fence_server_sync accumulate failed (errno=%d)\n",
++                      errno);
+       }
+       return;
+    }
+diff --git a/src/gallium/drivers/panfrost/pan_device.c b/src/gallium/drivers/panfrost/pan_device.c
+index 1098a911..5171ac2f 100644
+--- a/src/gallium/drivers/panfrost/pan_device.c
++++ b/src/gallium/drivers/panfrost/pan_device.c
+@@ -63,6 +63,7 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
+       dev->kmod.kbase_csf = kbase_csf_context_create(dev->kmod.dev);
+       if (!dev->kmod.kbase_csf)
+          goto err_free_kmod_dev;
++      mtx_init(&dev->kbase_fence_lock, mtx_plain);
+       if (kbase_csf_context_get_csif(dev->kmod.kbase_csf, &dev->kmod.kbase_csif))
+          goto err_free_kmod_dev;
+       dev->kmod.vm = kbase_csf_context_vm(dev->kmod.kbase_csf);
+@@ -174,6 +175,11 @@ err_free_kmod_dev:
+       dev->kmod.kbase_dvfs = NULL;
+    }
+    if (dev->kmod.kbase_csf) {
++      kbase_csf_kcpu_destroy(dev->kbase_fence_pending_kcpu);
++      kbase_csf_kcpu_destroy(dev->kbase_fence_immediate_kcpu);
++      dev->kbase_fence_pending_kcpu = NULL;
++      dev->kbase_fence_immediate_kcpu = NULL;
++      mtx_destroy(&dev->kbase_fence_lock);
+       kbase_csf_context_unref(dev->kmod.kbase_csf);
+       dev->kmod.kbase_csf = NULL;
+       dev->kmod.vm = NULL;
+@@ -211,6 +217,11 @@ panfrost_close_device(struct panfrost_device *dev)
+       dev->kmod.kbase_dvfs = NULL;
+    }
+    if (dev->kmod.kbase_csf) {
++      kbase_csf_kcpu_destroy(dev->kbase_fence_pending_kcpu);
++      kbase_csf_kcpu_destroy(dev->kbase_fence_immediate_kcpu);
++      dev->kbase_fence_pending_kcpu = NULL;
++      dev->kbase_fence_immediate_kcpu = NULL;
++      mtx_destroy(&dev->kbase_fence_lock);
+       kbase_csf_context_unref(dev->kmod.kbase_csf);
+       dev->kmod.kbase_csf = NULL;
+       dev->kmod.vm = NULL;
+diff --git a/src/gallium/drivers/panfrost/pan_device.h b/src/gallium/drivers/panfrost/pan_device.h
+index a969ae33..5c737cc1 100644
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -11,6 +11,7 @@
+ 
+ #include <xf86drm.h>
+ #include "renderonly/renderonly.h"
++#include "c11/threads.h"
+ #include "util/bitset.h"
+ #include "util/list.h"
+ #include "util/sparse_array.h"
+@@ -64,6 +65,7 @@ extern "C" {
+ struct panfrost_precomp_cache;
+ #ifdef HAVE_PAN_KMOD_KBASE
+ struct kbase_csf_context;
++struct kbase_csf_kcpu;
+ struct panvk_kbase_dvfs_state;
+ #endif
+ 
+@@ -172,6 +174,13 @@ struct panfrost_device {
+    struct panfrost_bo *sample_positions;
+ 
+    struct panfrost_precomp_cache *precomp_cache;
++
++#ifdef HAVE_PAN_KMOD_KBASE
++   mtx_t kbase_fence_lock;
++   struct kbase_csf_kcpu *kbase_fence_pending_kcpu;
++   struct kbase_csf_kcpu *kbase_fence_immediate_kcpu;
++   bool kbase_fence_kcpu_failed;
++#endif
+ };
+ 
+ static inline bool
+diff --git a/src/gallium/drivers/panfrost/pan_fence.c b/src/gallium/drivers/panfrost/pan_fence.c
+index 84ef10ad..789ad9f6 100644
+--- a/src/gallium/drivers/panfrost/pan_fence.c
++++ b/src/gallium/drivers/panfrost/pan_fence.c
+@@ -12,11 +12,26 @@
+ #include "pan_context.h"
+ #include "pan_screen.h"
+ 
++#include <limits.h>
++#include <unistd.h>
++
++#include "util/libsync.h"
++#include "util/os_file.h"
+ #include "util/os_time.h"
++#include "util/u_debug.h"
+ #include "util/u_inlines.h"
+ #include "kmod/pan_kmod.h"
+ #ifdef HAVE_PAN_KMOD_KBASE
+ #include "kmod/kbase_csf.h"
++#include "drm-uapi/mali_kbase_ioctl.h"
++#endif
++
++#ifdef HAVE_PAN_KMOD_KBASE
++bool
++panfrost_kbase_sync_fd_enabled(void)
++{
++   return debug_get_bool_option("PANFROST_KBASE_SYNC_FD", true);
++}
+ #endif
+ 
+ void
+@@ -30,6 +45,10 @@ panfrost_fence_reference(struct pipe_screen *pscreen,
+    if (pipe_reference(&old->reference, &fence->reference)) {
+ #ifdef HAVE_PAN_KMOD_KBASE
+       if (panfrost_is_kbase(dev)) {
++         if (old->kbase_sync_fd >= 0) {
++            close(old->kbase_sync_fd);
++            old->kbase_sync_fd = -1;
++         }
+          if (old->kbase_queue)
+             kbase_csf_queue_unref(old->kbase_queue);
+       } else
+@@ -56,6 +75,26 @@ panfrost_fence_finish(struct pipe_screen *pscreen, struct pipe_context *ctx,
+ #ifdef HAVE_PAN_KMOD_KBASE
+    if (panfrost_is_kbase(dev)) {
+       if (!fence->kbase_queue || !fence->kbase_target) {
++         if (fence->kbase_sync_fd >= 0) {
++            int timeout_ms;
++
++            if (timeout == 0)
++               timeout_ms = 0;
++            else if (timeout == OS_TIMEOUT_INFINITE)
++               timeout_ms = -1;
++            else {
++               uint64_t ms = (timeout + 999999) / 1000000;
++
++               timeout_ms = ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms;
++            }
++
++            if (sync_wait(fence->kbase_sync_fd, timeout_ms))
++               return false;
++
++            fence->signaled = true;
++            return true;
++         }
++
+          fence->signaled = true;
+          return true;
+       }
+@@ -93,8 +132,78 @@ panfrost_fence_get_fd(struct pipe_screen *screen, struct pipe_fence_handle *f)
+    int fd = -1;
+ 
+ #ifdef HAVE_PAN_KMOD_KBASE
+-   if (panfrost_is_kbase(dev))
+-      return -1;
++   if (panfrost_is_kbase(dev)) {
++      if (!panfrost_kbase_sync_fd_enabled())
++         return -1;
++
++      mtx_lock(&dev->kbase_fence_lock);
++
++      if (f->kbase_sync_fd >= 0) {
++         fd = os_dupfd_cloexec(f->kbase_sync_fd);
++         mtx_unlock(&dev->kbase_fence_lock);
++         return fd;
++      }
++
++      if (dev->kbase_fence_kcpu_failed || !dev->kmod.kbase_csf) {
++         mtx_unlock(&dev->kbase_fence_lock);
++         return -1;
++      }
++
++      bool need_wait = !f->signaled && f->kbase_queue && f->kbase_target > 0;
++      struct kbase_csf_kcpu **kcpu = need_wait ? &dev->kbase_fence_pending_kcpu
++                                               : &dev->kbase_fence_immediate_kcpu;
++
++      if (!*kcpu) {
++         *kcpu = kbase_csf_kcpu_create(dev->kmod.kbase_csf);
++         if (!*kcpu) {
++            dev->kbase_fence_kcpu_failed = true;
++            mtx_unlock(&dev->kbase_fence_lock);
++            return -1;
++         }
++      }
++
++      int sync_fd = -1;
++
++      if (need_wait) {
++         uint64_t seqno_va = kbase_csf_queue_seqno_va(f->kbase_queue);
++
++         if (!seqno_va || (seqno_va & 15)) {
++            mtx_unlock(&dev->kbase_fence_lock);
++            return -1;
++         }
++
++         struct base_cqs_wait_operation_info obj = {
++            .addr = seqno_va,
++            .val = f->kbase_target - 1,
++            .operation = BASEP_CQS_WAIT_OPERATION_GT,
++            .data_type = BASEP_CQS_DATA_TYPE_U64,
++         };
++         struct base_kcpu_command command = {
++            .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
++            .info.cqs_wait_operation = {
++               .objs = (uint64_t)(uintptr_t)&obj,
++               .nr_objs = 1,
++            },
++         };
++
++         if (kbase_csf_kcpu_enqueue(*kcpu, &command)) {
++            mtx_unlock(&dev->kbase_fence_lock);
++            return -1;
++         }
++      }
++
++      if (kbase_csf_kcpu_fence_signal(*kcpu, &sync_fd)) {
++         if (sync_fd >= 0)
++            close(sync_fd);
++         mtx_unlock(&dev->kbase_fence_lock);
++         return -1;
++      }
++
++      f->kbase_sync_fd = sync_fd;
++      fd = os_dupfd_cloexec(sync_fd);
++      mtx_unlock(&dev->kbase_fence_lock);
++      return fd;
++   }
+ #endif
+ 
+    pan_kmod_sync_export_file(dev->kmod.dev, f->syncobj, &fd);
+@@ -112,6 +221,25 @@ panfrost_fence_from_fd(struct panfrost_context *ctx, int fd,
+    if (!f)
+       return NULL;
+ 
++#ifdef HAVE_PAN_KMOD_KBASE
++   if (panfrost_is_kbase(dev)) {
++      if (type != PIPE_FD_TYPE_NATIVE_SYNC || fd < 0) {
++         mesa_loge("panfrost: unsupported fence FD import on kbase (type=%d, fd=%d)\n",
++                   type, fd);
++         goto err_free_fence;
++      }
++
++      f->kbase_sync_fd = os_dupfd_cloexec(fd);
++      if (f->kbase_sync_fd < 0) {
++         mesa_loge("panfrost: dup imported sync FD failed (errno=%d)\n", errno);
++         goto err_free_fence;
++      }
++
++      pipe_reference_init(&f->reference, 1);
++      return f;
++   }
++#endif
++
+    if (type == PIPE_FD_TYPE_NATIVE_SYNC) {
+       ret = pan_kmod_sync_create(dev->kmod.dev, 0, &f->syncobj);
+       if (ret) {
+@@ -164,6 +292,7 @@ panfrost_fence_create(struct panfrost_context *ctx)
+       } else {
+          f->signaled = true;
+       }
++      f->kbase_sync_fd = -1;
+ 
+       return f;
+    }
+diff --git a/src/gallium/drivers/panfrost/pan_fence.h b/src/gallium/drivers/panfrost/pan_fence.h
+index b8719231..7361f56b 100644
+--- a/src/gallium/drivers/panfrost/pan_fence.h
++++ b/src/gallium/drivers/panfrost/pan_fence.h
+@@ -10,6 +10,8 @@
+ struct panfrost_context;
+ #ifdef HAVE_PAN_KMOD_KBASE
+ struct kbase_csf_queue;
++
++bool panfrost_kbase_sync_fd_enabled(void);
+ #endif
+ 
+ struct pipe_fence_handle {
+@@ -19,6 +21,7 @@ struct pipe_fence_handle {
+ #ifdef HAVE_PAN_KMOD_KBASE
+    struct kbase_csf_queue *kbase_queue;
+    uint64_t kbase_target;
++   int kbase_sync_fd;
+ #endif
+ };
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index e765c2b4..fc43f548 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -930,7 +930,9 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+    caps->supported_prim_modes =
+    caps->supported_prim_modes_with_restart = modes;
+ 
+-   caps->native_fence_fd = !panfrost_is_kbase(dev);
++   caps->native_fence_fd =
++      !panfrost_is_kbase(dev) ||
++      (dev->kmod.kbase_csf && panfrost_kbase_sync_fd_enabled());
+ #ifdef HAVE_PAN_KMOD_KBASE
+    if (panfrost_is_kbase(dev))
+       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;

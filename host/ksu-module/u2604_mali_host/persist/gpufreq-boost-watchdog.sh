@@ -36,7 +36,7 @@
 # Own atomic mkdir lock ($WDLOCK). Two guards would each own a supervisor and the
 # pair would fight over user_freq / dvfs_period.
 #
-# Exact-PID signalling only. No pkill, no killall, ever.
+# Exact-PID signalling only.
 
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 
