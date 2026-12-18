@@ -43,7 +43,8 @@
 #        active and is re-checked every tick.
 #
 # Style mirrors anland-sock-watch.sh / gpufreq-boost-supervisor.sh: pidfile guard
-# verified through /proc/<pid>/cmdline, bounded log, exact-PID signalling only.
+# verified through /proc/<pid>/cmdline, bounded log, exact-PID signalling only,
+# no pattern-kill command and no system-restart instruction anywhere.
 
 # shellcheck shell=sh
 
@@ -77,6 +78,15 @@ IDLE_THRESHOLD=${U2604_PS_IDLE_THRESHOLD:-60}
 SOFF_CONFIRM=${U2604_PS_SOFF_CONFIRM:-1}
 HB_EVERY=${U2604_PS_HB:-10}
 PID_RESCAN=${U2604_PS_PID_RESCAN:-10}
+
+# Optional 120 Hz lock while the screen is on AND Anland is foreground.
+# Locking is skipped when the opt-out sentinel exists; unlock is always called
+# immediately on screen-off/background/watcher-stop so standby LTPO stays free.
+FPS_LOCK_ENABLE=${U2604_PS_FPS_LOCK_ENABLE:-1}
+FPS_LOCK_SCRIPT=${U2604_PS_FPS_LOCK_SCRIPT:-$PERSIST/u2604-fps-lock.sh}
+FPS_LOCK_HZ=${U2604_PS_FPS_LOCK_HZ:-120}
+FPS_LOCK_NO_SENTINEL=${U2604_PS_FPS_LOCK_NO_SENTINEL:-$PERSIST/no-fps-lock}
+_fps_lock_state=unknown
 
 # --- numeric guards --------------------------------------------------------
 # A typo in an env override must not turn into a busy loop or a never-idle
@@ -121,6 +131,8 @@ if [ -z "$SLEEP_CMD" ]; then
         [ "$?" -ne 2 ] && PS_READ_T=1
     fi
 fi
+FAST_READ_T=0
+[ "$PS_READ_T" = "1" ] && [ -z "$SLEEP_CMD" ] && FAST_READ_T=1
 
 mkdir -p "$SOCK_DIR" 2>/dev/null
 chmod 0777 "$SOCK_DIR" 2>/dev/null
@@ -194,6 +206,29 @@ sleep_interval() {
     fi
 }
 
+# Only invoke the external fps-lock script on an actual state transition, so
+# the steady-state loop remains pure shell builtins (zero forks when unchanged).
+# unlock clears the 1035 override and restores the full display policy.
+fps_lock_set() {
+    _fl_want=$1
+    _fl_reason=$2
+    if [ "$FPS_LOCK_ENABLE" != "1" ] || [ ! -x "$FPS_LOCK_SCRIPT" ]; then
+        _fl_want=0
+        _fl_reason=disabled
+    fi
+    [ "$_fl_want" = "$_fps_lock_state" ] && return 0
+    if [ "$_fl_want" = "1" ]; then
+        if "$FPS_LOCK_SCRIPT" lock "$FPS_LOCK_HZ" >>"$LOG" 2>&1; then
+            _fps_lock_state=1
+            log "fps-lock on ($_fl_reason)"
+        fi
+    else
+        "$FPS_LOCK_SCRIPT" unlock >>"$LOG" 2>&1 || true
+        _fps_lock_state=0
+        log "fps-lock off ($_fl_reason)"
+    fi
+}
+
 # --- shared channel --------------------------------------------------------
 
 # ensure_fifo: (re)create the wake-up FIFO. A regular file left in its place by
@@ -249,6 +284,32 @@ write_state() {
         return 1
     }
     return 0
+}
+
+# write_state_fast <state> <reason> <screen> <fg> <idle_for> <now>
+# Steady-state heartbeat writer with ZERO forks: used only when the published
+# state is unchanged, so the loop stays pure shell builtins (no `mv` exec every
+# HB_EVERY seconds). Content is identical to write_state(); transitions and
+# the first publication still go through write_state()'s tmp+rename(2).
+write_state_fast() {
+    abs_now_set
+    _wf_hb=$_abs_now
+    case "$_wf_hb" in ''|*[!0-9]*) _wf_hb="$6" ;; esac
+    # `echo` is a shell builtin here (unlike printf, which is /system/bin/printf
+    # on Android mksh). One builtin echo writes the whole snapshot: zero forks.
+    _wf_content="version=1
+state=$1
+reason=$2
+since=$_since
+hb=$_wf_hb
+screen=$3
+anland_fg=$4
+idle_for=$5
+threshold=$IDLE_THRESHOLD
+soff_confirm=$SOFF_CONFIRM
+poll=$POLL
+pid=$$"
+    echo "$_wf_content" > "$STATE_FILE" 2>/dev/null
 }
 
 # --- inputs ----------------------------------------------------------------
@@ -341,6 +402,8 @@ finish() {
     if write_state active watcher_stop "$_screen_txt" 0 0 "$_now"; then
         poke
     fi
+    # Never leave a 120 Hz override behind when the watcher stops cleanly.
+    fps_lock_set 0 watcher_stop
     [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
     log "watcher stop (state handed back to active)"
     exit 0
@@ -365,6 +428,47 @@ while [ "$STOP" = "0" ]; do
     _tick=$((_tick + 1))
     [ -n "$TICKS_FILE" ] && echo "$_tick" > "$TICKS_FILE" 2>/dev/null
 
+    # Screen-off saver steady state: a minimal builtin-only loop. It reads only
+    # the backlight node, never calls pidof/date, never forks (builtin `echo`
+    # heartbeat, builtin `read -t 1` sleep), and keeps the 1 s cadence so a
+    # screen-on transition is still observed within a second.
+    if [ "$STATE" = "saver" ] && [ "$_fps_lock_state" = "0" ] \
+       && [ ! -e "$DISABLE_LOCAL" ] && [ ! -e "$DISABLE_SHARED" ]; then
+        while [ "$STOP" = "0" ]; do
+            _rs_b=""
+            read -r _rs_b < "$BACKLIGHT" 2>/dev/null
+            case "$_rs_b" in
+                0|00|000) ;;
+                *) _screen=1; _screen_txt=on; break ;;
+            esac
+            _screen=0
+            _screen_txt=off
+            _steady_hb=$((_steady_hb + 1))
+            if [ "$_steady_hb" -ge "$HB_EVERY" ]; then
+                now_set
+                _idle_for=$((_now - _idle_since))
+                [ "$_idle_for" -ge 0 ] || _idle_for=0
+                if write_state_fast saver screen_off off 0 "$_idle_for" "$_now"; then
+                    _last_write=$_now
+                    _steady_hb=0
+                else
+                    log "WARN cannot write $STATE_FILE"
+                fi
+            fi
+            if [ "$FAST_READ_T" = "1" ]; then
+                # shellcheck disable=SC3045  # mksh builtin timeout, feature-detected
+                read -t 1 _ps_tick <&9 2>/dev/null || true
+            else
+                sleep_interval 1
+            fi
+            [ -e "$DISABLE_LOCAL" ] && break
+            [ -e "$DISABLE_SHARED" ] && break
+            _tick=$((_tick + 1))
+            [ -n "$TICKS_FILE" ] && echo "$_tick" > "$TICKS_FILE" 2>/dev/null
+        done
+        _steady_hb=0
+    fi
+
     read_screen_set
     if [ "$_screen" = "1" ]; then
         _screen_txt=on
@@ -372,27 +476,12 @@ while [ "$STOP" = "0" ]; do
         _screen_txt=off
     fi
 
-    # Screen-off saver steady state: read only the backlight node with shell
-    # builtins, never call pidof/date, and only rewrite the state file for the
-    # periodic heartbeat.  The 1 s cadence keeps wakeups bounded while still
-    # detecting a screen-on transition within a second.
-    if [ "$STATE" = "saver" ] && [ "$_screen" = "0" ] \
-       && [ ! -e "$DISABLE_LOCAL" ] && [ ! -e "$DISABLE_SHARED" ]; then
-        _steady_hb=$((_steady_hb + 1))
-        if [ "$_steady_hb" -ge "$HB_EVERY" ]; then
-            now_set
-            _idle_for=$((_now - _idle_since))
-            [ "$_idle_for" -ge 0 ] || _idle_for=0
-            if write_state saver screen_off off 0 "$_idle_for" "$_now"; then
-                _last_write=$_now
-                _steady_hb=0
-            else
-                log "WARN cannot write $STATE_FILE"
-            fi
-        fi
-        sleep_interval 1
-        continue
+    # Screen-off fast path: unlock immediately even while already in saver
+    # steady state, then the low-overhead loop below costs zero forks.
+    if [ "$_screen" = "0" ]; then
+        [ "$_fps_lock_state" = "0" ] || fps_lock_set 0 screen_off
     fi
+
     _steady_hb=0
     now_set
 
@@ -448,19 +537,26 @@ while [ "$STOP" = "0" ]; do
         fi
     fi
 
+    # Lock 120 Hz only on screen-on + Anland foreground; immediately unlock on
+    # any other condition (screen off handled above, background/opt-out here).
+    _fps_want=0
+    _fps_reason=background
+    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] \
+       && [ ! -e "$FPS_LOCK_NO_SENTINEL" ] \
+       && [ ! -e "$DISABLE_LOCAL" ] && [ ! -e "$DISABLE_SHARED" ]; then
+        _fps_want=1
+        _fps_reason=screen_on_anland_fg
+    fi
+    fps_lock_set "$_fps_want" "$_fps_reason"
+
     # The very first publication documents that the watcher came up, unless the
     # tablet is already idle, in which case the computed reason is kept.
     if [ "$_tick" -eq 1 ] && [ "$_want" = "$STATE" ]; then
         _reason=watcher_start
     fi
 
-    if [ "$_tick" -eq 1 ] || [ "$_want" != "$STATE" ] \
-       || [ $((_now - _last_write)) -ge "$HB_EVERY" ]; then
-        if [ "$_want" != "$STATE" ]; then
-            _since=$_now
-        elif [ "$_tick" -eq 1 ]; then
-            _since=$_now
-        fi
+    if [ "$_want" != "$STATE" ] || [ "$_tick" -eq 1 ]; then
+        _since=$_now
         if write_state "$_want" "$_reason" \
              "$_screen_txt" \
              "$_fg" "$_idle_for" "$_now"; then
@@ -472,6 +568,15 @@ while [ "$STOP" = "0" ]; do
                 REASON=$_reason
                 rotate_log
             fi
+        else
+            log "WARN cannot write $STATE_FILE"
+        fi
+    elif [ $((_now - _last_write)) -ge "$HB_EVERY" ]; then
+        # Unchanged state: pure-builtin heartbeat, zero forks in steady state.
+        if write_state_fast "$_want" "$_reason" \
+             "$_screen_txt" \
+             "$_fg" "$_idle_for" "$_now"; then
+            _last_write=$_now
         else
             log "WARN cannot write $STATE_FILE"
         fi

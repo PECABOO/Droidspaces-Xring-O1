@@ -46,6 +46,15 @@ export VK_ICD_FILENAMES="$PANVK_ICD"
 export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
 export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
 
+# XRING O1 is not MediaTek: disable MediaTek-only sysfs probing and the
+# panvk-kbase-powerd arbiter (/proc/gpufreqv2, mtk-dvfsrc-devfreq, GED,
+# /sys/devices/platform/mgm SLC group 6) for the Vulkan (PanVK) side too.
+export PANVK_KBASE_MTK_PROFILE=off
+export PANVK_KBASE_MTK_BOOST=0
+export PANVK_KBASE_DDR_BOOST=0
+export PANVK_KBASE_MEM_GROUP=0
+unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
+
 if [ $# -eq 0 ]; then
     echo "[panfrost-run] GL/GLES=$PF_ROOT (Native Panfrost 7e6aeeb); Vulkan=$PANVK_ICD (PanVK d840285); 'exit' to leave"
     export PS1='[panfrost-run] \u@\h:\w\$ '

@@ -7,10 +7,13 @@
 # issues:
 #   * u2604-gpu-stack status
 #   * whitelisted active GPU / Electron / Wayland / Xwayland / Anland env
+#   * MTK-only PanVK powerd/profile flags (PANVK_KBASE_MTK_*, PANVK_KBASE_POWERD)
 #   * Vulkan ICD JSON, EGL/GL/Vulkan/Wayland client information
+#   * file capabilities on desktop/GPU binaries (getcap) and LD_LIBRARY_PATH risk
 #   * Xwayland processes, X11 sockets and Xwayland clients
 #   * GPU-related dmesg lines (if readable)
 #   * whitelisted desktop config and Anland sync flags
+#   * 95-debug-hints.txt cheat sheet (also available via --tips)
 #
 # Privacy: never archives arbitrary environment variables, command lines,
 # usernames, hostnames, home paths, emails, MAC/IP addresses, or serial-like
@@ -20,21 +23,91 @@
 #
 # Usage:
 #   u2604-gpu-diag [-o|--output FILE]
+#   u2604-gpu-diag --tips
 #
 # Default output: ./u2604-gpu-diag-<UTC timestamp>.tar.gz
 
 set -euo pipefail
 
+print_debug_hints() {
+    cat <<'EOF'
+u2604-gpu-diag — XRING O1 / Mali-G925 debug hints
+=================================================
+
+1) Confirm which Vulkan/GL driver is actually in use
+   DXVK_HUD=devinfo,fps,frametimes,memory     (DXVK overlay; must show Mali-G925)
+   MESA_LOG_LEVEL=debug                       (more Mesa/PanVK log detail)
+   vulkaninfo --summary ; glxinfo -B ; eglinfo -B
+
+2) PanVK / Mali-G925 visual corruption or GPU fault triage
+   PANVK_DEBUG=noafbc                         (disable AFBC compression to rule it out)
+   PANVK_BC_EXACT=1                           (exact BC texture decode path)
+   PANVK_DEBUG=trace PANVK_TRACE_ON_FAULT=1   (dump only faulted/hung submissions; slow)
+   PANDECODE_DUMP_FILE=/tmp/pandecode         (where the trace dump is written)
+   MESA_LOG_FILE=/tmp/mesa.log                (single fixed log file)
+
+3) Box64 / Wine / Proton diagnostics
+   BOX64_LOG=1                                (BOX64_LOG=2 is slow; startup crashes only)
+   BOX64_SHOWSEGV=1                           (report where a segfault occurred)
+   DXVK_LOG_LEVEL=info|debug ; DXVK_LOG_PATH=/tmp/dxvk-logs
+   WINEDEBUG=+seh,+loaddll                    (slow; exceptions and DLL loading only)
+
+4) MaliShim / geometry-shader CS fault note (idea only; no code license)
+   On Mali-G925 a single Primary Command Buffer carrying heavy geometry-shader
+   work can trigger CS fault 0x58 DATA_INVALID_FAULT / 0x108 while
+   vkQueueSubmit2 still returns VK_SUCCESS (blank/corrupt output). Bisect the
+   same workload across multiple Primary Command Buffers in one submit.
+
+5) XRING O1 is not MediaTek: avoid MTK-only PanVK powerd/sysfs probing
+   Keep in the environment for PanVK / Panfrost / desktop sessions:
+     PANVK_KBASE_MTK_PROFILE=off
+     PANVK_KBASE_MTK_BOOST=0
+     PANVK_KBASE_DDR_BOOST=0
+     PANVK_KBASE_MEM_GROUP=0
+     unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE
+   XRING O1 has no /proc/gpufreqv2, mtk-dvfsrc-devfreq, /proc/ged or
+   /sys/devices/platform/mgm SLC node. GPU/DDR DVFS is handled by the XRING O1
+   u2604-gpufreq-boostd daemon + kernel gpufreq/ddr_devfreq/l3_devfreq.
+
+6) Desktop container GPU pitfalls (Droidspaces-Mali / container lessons)
+   LIBGL_KOPPER_DISABLE_X11=1  hybris has no Vulkan X11 surface; X11 clients
+                               present via DRI3 instead of kopper (Zink path)
+   allow_rgb10_configs=false   Mesa prefers 10:10:10 configs while Android's
+                               swapchain is 8-bit RGBA; disable 10-bit configs
+   File capabilities: check with `getcap <binary>`. If cap_* is present,
+   glibc secure-execution ignores LD_LIBRARY_PATH/LD_PRELOAD for that
+   binary. Copy it to an uncapped libexec path (keep the binary name if its
+   QPA plugin requires it) and run that copy.
+
+7) Xwayland anti-deadlock trio (required in the launcher)
+   unset DISPLAY
+   export NODEVICE_SELECT=1
+   exec -a Xwayland "$REAL" "$@"        (must run under bash, not dash/sh)
+   Without all three, VK_LAYER_MESA_device_select probes xcb_connect(":0")
+   during glamor init and deadlocks on Xwayland's own listening socket.
+
+8) XRING O1 thermal/OPP contract reference (XringThermalLevelCore / PM v9.5)
+   GPU OPP: 208.9-1497 MHz (11/13 table), sustainable non-turbo ceiling 1200 MHz.
+   Thermal trips: SoC 90/95/108 C (2 C hysteresis); GPU 85/90/110 C (1 C);
+   battery 42/45/48 C, critical 52 C. Boost fail-closed gates used by
+   u2604-gpufreq-boostd: SoC >= 75 C (resume <= 72 C), battery >= 41 C
+   (resume <= 40 C).
+EOF
+}
+
 OUTPUT=
+TIPS_ONLY=0
 usage() {
     cat <<'EOF'
 u2604-gpu-diag — read-only GPU/Electron/Wayland/Xwayland diagnostic bundle
 
 Usage:
   u2604-gpu-diag [-o|--output FILE]
+  u2604-gpu-diag --tips
 
 Default output: ./u2604-gpu-diag-<YYYYMMDD-HHMMSS>.tar.gz
 The archive is created with mode 0600 and contains only redacted text files.
+--tips prints the debug-hint cheat sheet to stdout and exits without collecting.
 EOF
 }
 
@@ -58,11 +131,20 @@ while [ "$#" -gt 0 ]; do
             OUTPUT=${1#*=}
             shift
             ;;
+        --tips)
+            TIPS_ONLY=1
+            shift
+            ;;
         *)
             die "unknown argument: $1 (use --help)"
             ;;
     esac
 done
+
+if [ "$TIPS_ONLY" -eq 1 ]; then
+    print_debug_hints
+    exit 0
+fi
 
 if [ -z "$OUTPUT" ]; then
     OUTPUT="u2604-gpu-diag-$(date -u +%Y%m%d-%H%M%S).tar.gz"
@@ -130,7 +212,7 @@ filter_env_stream() {
             key = $0
             sub(/=.*/, "", key)
             if (key ~ /(SECRET|TOKEN|PASS|KEY|AUTH|COOKIE|CREDENTIAL|SERIAL|^HOME$|^USER$|^LOGNAME$|^HOSTNAME$|^SSH_)/) next
-            if (key ~ /^(DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|GDK_BACKEND|QT_QPA_PLATFORM|SDL_VIDEODRIVER|GPU_STACK|U2604_ACTIVE_GPU_STACK|ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MUTTER_|MESA_|GALLIUM_DRIVER|LIBGL_DRIVERS_PATH|GBM_BACKENDS_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|ELECTRON_|OZONE_|XWAYLAND_|WEBKIT_|MOZ_|ENABLE_|NODEVICE_SELECT|MUTTER_DEBUG_DUMMY_MODE_SPECS)/) {
+            if (key ~ /^(DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_SESSION_TYPE|GDK_BACKEND|QT_QPA_PLATFORM|SDL_VIDEODRIVER|GPU_STACK|U2604_ACTIVE_GPU_STACK|ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MUTTER_|MESA_|GALLIUM_DRIVER|LIBGL_|allow_rgb10_configs|LIBGL_DRIVERS_PATH|GBM_BACKENDS_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|ELECTRON_|OZONE_|XWAYLAND_|WEBKIT_|MOZ_|ENABLE_|NODEVICE_SELECT|MUTTER_DEBUG_DUMMY_MODE_SPECS|DXVK_|BOX64_|PANDECODE_|WINEDEBUG)/) {
                 print
             }
         }
@@ -217,18 +299,38 @@ write_active_env() {
 }
 
 write_anland_sync() {
-    echo "== Anland / PanVK / Xwayland sync-related flags =="
+    echo "== MTK/PowerD, Anland, PanVK/Panfrost and Xwayland flags =="
     local env_file=$1 key val found
     for key in \
+        PANVK_KBASE_MTK_PROFILE \
+        PANVK_KBASE_MTK_BOOST \
+        PANVK_KBASE_DDR_BOOST \
+        PANVK_KBASE_MEM_GROUP \
+        PANVK_KBASE_POWERD \
+        PANVK_KBASE_POWERD_SOCKET \
+        PANVK_KBASE_POWERD_VERBOSE \
+        PANVK_KBASE_DEVICE \
+        PAN_KMOD_RESTRICT_TO_BACKENDS \
+        PANVK_DEBUG \
+        PANVK_BC_EXACT \
+        PANVK_TRACE_ON_FAULT \
         ANLAND_SKIP_IMPLICIT_SYNC_WAIT \
         ANLAND_PRESENT_BACKEND \
         ANLAND \
         PANVK_KBASE_DRI3_IDLE_FENCE \
         PANVK_KBASE_WAIT_WFE \
+        XWL_KBASE_DEVICE \
         XWL_KBASE_NO_FLIP \
         XWL_KBASE_ALLOW_FLIP \
         XWL_DMABUF_PASSTHROUGH \
         XWL_DMABUF_DEBUG \
+        LIBGL_KOPPER_DISABLE_X11 \
+        allow_rgb10_configs \
+        NODEVICE_SELECT \
+        DXVK_HUD \
+        DXVK_LOG_LEVEL \
+        BOX64_LOG \
+        BOX64_SHOWSEGV \
         MESA_X11_NO_PRESENT_IDLE_FENCE \
         ELECTRON_OZONE_PLATFORM_HINT; do
         val=$(grep -m1 -E "^${key}=" "$env_file" 2>/dev/null || true)
@@ -239,13 +341,72 @@ write_anland_sync() {
         fi
     done
     echo
-    echo "== All collected ANLAND_/PANVK_/XWL_/MESA_ flags =="
-    found=$(grep -E '^(ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MESA_|GALLIUM_DRIVER|ELECTRON_OZONE_PLATFORM_HINT|GPU_STACK|U2604_ACTIVE_GPU_STACK)=' "$env_file" 2>/dev/null || true)
+    echo "== XRING O1 MTK powerd/profile audit =="
+    if grep -q '^PANVK_KBASE_POWERD=' "$env_file" 2>/dev/null; then
+        echo "PANVK_KBASE_POWERD is SET (unset it on XRING O1; MTK-only arbiter)"
+    else
+        echo "PANVK_KBASE_POWERD=<unset> (ok on XRING O1)"
+    fi
+    local mtk_profile mtk_boost
+    mtk_profile=$(grep -m1 -E '^PANVK_KBASE_MTK_PROFILE=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
+    mtk_boost=$(grep -m1 -E '^PANVK_KBASE_MTK_BOOST=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
+    if [ "${mtk_profile:-}" = "off" ] || [ "${mtk_boost:-}" = "0" ]; then
+        echo "MTK powerd/profile disabled (PANVK_KBASE_MTK_PROFILE=${mtk_profile:-<unset>}, PANVK_KBASE_MTK_BOOST=${mtk_boost:-<unset>})"
+    else
+        echo "WARNING: MTK powerd/profile is not explicitly disabled (PANVK_KBASE_MTK_PROFILE=${mtk_profile:-<unset>}, PANVK_KBASE_MTK_BOOST=${mtk_boost:-<unset>})"
+    fi
+    echo
+    echo "== All collected ANLAND_/PANVK_/XWL_/MESA_/diagnostic flags =="
+    found=$(grep -E '^(ANLAND_|PANVK_|PAN_KMOD_|PANFROST_|XWL_|MESA_|LIBGL_|allow_rgb10_configs=|DXVK_|BOX64_|PANDECODE_|WINEDEBUG=|NODEVICE_SELECT=|GALLIUM_DRIVER|ELECTRON_OZONE_PLATFORM_HINT|GPU_STACK|U2604_ACTIVE_GPU_STACK)=' "$env_file" 2>/dev/null || true)
     if [ -n "$found" ]; then
         printf '%s\n' "$found"
     else
         echo "(none)"
     fi
+}
+
+write_file_caps() {
+    echo "== File capabilities on desktop/GPU binaries (getcap) =="
+    if ! command -v getcap >/dev/null 2>&1; then
+        echo "getcap: not installed (install libcap2-bin to audit file capabilities)"
+        return 0
+    fi
+    local f out found=0
+    local candidates=(
+        /usr/bin/kwin_wayland
+        /usr/bin/gnome-shell
+        /usr/bin/mutter
+        /usr/bin/Xwayland
+        /usr/bin/Xwayland.real
+        /usr/bin/Xwayland.bin
+        /opt/u2604-xwayland-kbase/bin/Xwayland
+        /opt/u2604-xwayland-kbase/Xwayland.bin
+        /opt/u2604-xwayland-kbase-next-exp/bin/Xwayland
+        /opt/u2604-xwayland-kbase-next-exp/Xwayland.bin
+        /usr/bin/electron
+        /usr/bin/chromium
+        /usr/bin/chromium-browser
+        /usr/bin/google-chrome
+        /usr/bin/code
+    )
+    for f in "${candidates[@]}"; do
+        [ -e "$f" ] || continue
+        found=1
+        out=$(run_cmd_capture 5 getcap "$f" 2>&1 || true)
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out"
+            echo "  WARNING: file capabilities present -> glibc secure-execution may ignore LD_LIBRARY_PATH/LD_PRELOAD for this binary"
+        else
+            printf '%s: (no file capabilities)\n' "$f"
+        fi
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "(no candidate desktop binaries found)"
+    fi
+    echo
+    echo "If a desktop binary carries file capabilities (e.g. cap_sys_nice=ep),"
+    echo "copy it to an uncapped libexec path (keeping the binary name) before"
+    echo "relying on LD_LIBRARY_PATH/LD_PRELOAD wrappers."
 }
 
 write_icd_egl_gl() {
@@ -357,11 +518,14 @@ Redaction and collection policy
 ===============================
 Only the following data is collected:
   * u2604-gpu-stack status
-  * whitelisted GPU/Electron/Wayland/Xwayland/Anland environment variables
+  * whitelisted GPU/Electron/Wayland/Xwayland/Anland/PanVK diagnostic env vars
+    (including MTK powerd/profile flags and DXVK/Box64/PanVK debug knobs)
   * selected GPU device/ICD/EGL/GL/Vulkan/Wayland information
+  * file capabilities reported by getcap for a fixed list of desktop binaries
   * Xwayland process names, X11 sockets, Xwayland client list
   * GPU-filtered dmesg lines
   * whitelisted desktop/chromium config keys
+  * static 95-debug-hints.txt cheat sheet
 
 Before archiving, all text is scrubbed for:
   * home directory paths (/home/<user>, /Users/<user>)
@@ -382,11 +546,13 @@ write_gpu_stack > "$BUNDLE/10-gpu-stack-status.txt"
 write_active_env > "$BUNDLE/20-active-env.txt"
 # Derive Anland sync flags from the already whitelisted env capture.
 write_anland_sync "$BUNDLE/20-active-env.txt" > "$BUNDLE/21-anland-sync.txt"
+write_file_caps > "$BUNDLE/22-file-caps.txt"
 write_icd_egl_gl > "$BUNDLE/30-icd-egl-gl.txt"
 write_xwayland > "$BUNDLE/40-xwayland.txt"
 write_dmesg_gpu > "$BUNDLE/50-dmesg-gpu.txt"
 write_config > "$BUNDLE/60-config.txt"
 write_redaction_note > "$BUNDLE/90-redaction.txt"
+print_debug_hints > "$BUNDLE/95-debug-hints.txt"
 
 # Scrub every bundled file in place before archiving.
 while IFS= read -r -d '' f; do

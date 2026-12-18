@@ -77,6 +77,15 @@ if [ "$GPU_STACK" = "panvk" ]; then
     export PAN_KMOD_RESTRICT_TO_BACKENDS="kbase"
     export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
+    # XRING O1 is not MediaTek: never probe MediaTek-only kernel interfaces
+    # (/proc/gpufreqv2, mtk-dvfsrc-devfreq, /proc/ged, mgm SLC group 6) and
+    # never spawn panvk-kbase-powerd. GPU/DDR DVFS stays with the kernel and
+    # the XRING O1 u2604-gpufreq-boostd daemon.
+    export PANVK_KBASE_MTK_PROFILE="off"
+    export PANVK_KBASE_MTK_BOOST="0"
+    export PANVK_KBASE_DDR_BOOST="0"
+    export PANVK_KBASE_MEM_GROUP="0"
+    unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
 elif [ "$GPU_STACK" = "panfrost" ]; then
     export PANFROST_ROOT="/opt/u2604-panfrost-exp"
     export LD_LIBRARY_PATH="/opt/u2604-panfrost-exp/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -93,10 +102,19 @@ elif [ "$GPU_STACK" = "panfrost" ]; then
     export PANVK_KBASE_DEVICE="/dev/mali0"
     export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
+    # XRING O1 is not MediaTek: disable MTK-only powerd/sysfs probing (see
+    # panvk branch above); Vulkan still uses the PanVK kbase ICD.
+    export PANVK_KBASE_MTK_PROFILE="off"
+    export PANVK_KBASE_MTK_BOOST="0"
+    export PANVK_KBASE_DDR_BOOST="0"
+    export PANVK_KBASE_MEM_GROUP="0"
+    unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
 else
     unset PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
           GBM_BACKENDS_PATH PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
-          PANVK_KBASE_DRI3_IDLE_FENCE || true
+          PANVK_KBASE_DRI3_IDLE_FENCE PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST \
+          PANVK_KBASE_DDR_BOOST PANVK_KBASE_MEM_GROUP PANVK_KBASE_POWERD \
+          PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
     export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
     export GALLIUM_DRIVER="zink"
@@ -158,6 +176,8 @@ if [ "$GPU_STACK" = "panvk" ]; then
       PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
+      PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST
+      PANVK_KBASE_MEM_GROUP
     )
 elif [ "$GPU_STACK" = "panfrost" ]; then
     ENV_VARS+=(
@@ -165,6 +185,8 @@ elif [ "$GPU_STACK" = "panfrost" ]; then
       VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
+      PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST
+      PANVK_KBASE_MEM_GROUP
     )
     systemctl --user unset-environment PANVK_ROOT GALLIUM_DRIVER 2>/dev/null || true
 else
@@ -172,10 +194,17 @@ else
       PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES \
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH \
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE \
+      PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST \
+      PANVK_KBASE_MEM_GROUP PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET \
+      PANVK_KBASE_POWERD_VERBOSE \
       PANFROST_ROOT PANFROST_KBASE_DEVICE 2>/dev/null || true
 fi
 systemctl --user import-environment "${ENV_VARS[@]}" || true
 dbus-update-activation-environment --systemd "${ENV_VARS[@]}" || true
+if [ "$GPU_STACK" != "bridge" ]; then
+    systemctl --user unset-environment PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET \
+      PANVK_KBASE_POWERD_VERBOSE 2>/dev/null || true
+fi
 
 if [ ! -f "$HOME/.config/.u2604-gnome-defaults-applied" ]; then
     mkdir -p "$HOME/.config"

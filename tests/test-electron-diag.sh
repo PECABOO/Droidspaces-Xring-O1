@@ -243,6 +243,10 @@ printf 'Machine: %s\n' "$(hostname)"
 echo "Name: electron"
 echo "contact: __TEST_EMAIL__"
 EOS
+cat > "$FAKE_BIN/getcap" <<'EOS'
+#!/usr/bin/env bash
+printf '%s cap_sys_nice=ep\n' "$1"
+EOS
 chmod +x "$FAKE_BIN"/*
 sed -i "s|__TEST_EMAIL__|${TEST_EMAIL}|g; s|__FAKE_HOME__|${FAKE_HOME}|g; s|__FAKE_SERIAL__|${FAKE_SERIAL}|g" "$FAKE_BIN"/*
 
@@ -252,6 +256,17 @@ HOME="$FAKE_HOME" USER="$FAKE_USER" LOGNAME="$FAKE_USER" \
 ELECTRON_OZONE_PLATFORM_HINT=wayland \
 ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1 \
 PANVK_KBASE_DRI3_IDLE_FENCE=1 \
+PANVK_KBASE_MTK_PROFILE=off \
+PANVK_KBASE_MTK_BOOST=0 \
+PANVK_KBASE_DDR_BOOST=0 \
+PANVK_KBASE_MEM_GROUP=0 \
+PANVK_DEBUG=noafbc \
+PANVK_BC_EXACT=1 \
+PANVK_TRACE_ON_FAULT=1 \
+DXVK_HUD=devinfo,fps \
+BOX64_SHOWSEGV=1 \
+LIBGL_KOPPER_DISABLE_X11=1 \
+allow_rgb10_configs=false \
 XWL_KBASE_NO_FLIP=1 \
 MY_SECRET_TOKEN=supersecrettoken123 \
 PRIVATE_EMAIL="$TEST_EMAIL" \
@@ -269,8 +284,9 @@ tar -xzf "$OUT_BUNDLE" -C "$EXTRACT"
 BUNDLE="$EXTRACT/u2604-gpu-diag"
 assert_ok "bundle dir exists" test -d "$BUNDLE"
 for n in 00-summary.txt 10-gpu-stack-status.txt 20-active-env.txt \
-         21-anland-sync.txt 30-icd-egl-gl.txt 40-xwayland.txt \
-         50-dmesg-gpu.txt 60-config.txt 90-redaction.txt; do
+         21-anland-sync.txt 22-file-caps.txt 30-icd-egl-gl.txt \
+         40-xwayland.txt 50-dmesg-gpu.txt 60-config.txt \
+         90-redaction.txt 95-debug-hints.txt; do
     assert_ok "bundle contains $n" test -f "$BUNDLE/$n"
 done
 
@@ -279,8 +295,46 @@ assert_contains "active env Electron hint" "$BUNDLE/20-active-env.txt" "ELECTRON
 assert_contains "active env Anland sync" "$BUNDLE/20-active-env.txt" "ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1"
 assert_contains "active env PanVK sync" "$BUNDLE/20-active-env.txt" "PANVK_KBASE_DRI3_IDLE_FENCE=1"
 assert_contains "active env XWL no-flip" "$BUNDLE/20-active-env.txt" "XWL_KBASE_NO_FLIP=1"
+assert_contains "active env MTK profile off" "$BUNDLE/20-active-env.txt" "PANVK_KBASE_MTK_PROFILE=off"
+assert_contains "active env MTK boost 0" "$BUNDLE/20-active-env.txt" "PANVK_KBASE_MTK_BOOST=0"
+assert_contains "active env DDR boost 0" "$BUNDLE/20-active-env.txt" "PANVK_KBASE_DDR_BOOST=0"
+assert_contains "active env MEM_GROUP 0" "$BUNDLE/20-active-env.txt" "PANVK_KBASE_MEM_GROUP=0"
+assert_contains "active env PanVK debug noafbc" "$BUNDLE/20-active-env.txt" "PANVK_DEBUG=noafbc"
+assert_contains "active env PanVK BC_EXACT" "$BUNDLE/20-active-env.txt" "PANVK_BC_EXACT=1"
+assert_contains "active env PanVK TRACE_ON_FAULT" "$BUNDLE/20-active-env.txt" "PANVK_TRACE_ON_FAULT=1"
+assert_contains "active env DXVK_HUD" "$BUNDLE/20-active-env.txt" "DXVK_HUD=devinfo,fps"
+assert_contains "active env BOX64_SHOWSEGV" "$BUNDLE/20-active-env.txt" "BOX64_SHOWSEGV=1"
+assert_contains "active env LIBGL_KOPPER_DISABLE_X11" "$BUNDLE/20-active-env.txt" "LIBGL_KOPPER_DISABLE_X11=1"
+assert_contains "active env allow_rgb10_configs" "$BUNDLE/20-active-env.txt" "allow_rgb10_configs=false"
 assert_contains "anland summary sync flag" "$BUNDLE/21-anland-sync.txt" "ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1"
 assert_contains "anland summary unset flag" "$BUNDLE/21-anland-sync.txt" "ANLAND_PRESENT_BACKEND=<unset>"
+assert_contains "summary MTK profile off" "$BUNDLE/21-anland-sync.txt" "PANVK_KBASE_MTK_PROFILE=off"
+assert_contains "summary MTK boost 0" "$BUNDLE/21-anland-sync.txt" "PANVK_KBASE_MTK_BOOST=0"
+assert_contains "summary DDR boost 0" "$BUNDLE/21-anland-sync.txt" "PANVK_KBASE_DDR_BOOST=0"
+assert_contains "summary MEM_GROUP 0" "$BUNDLE/21-anland-sync.txt" "PANVK_KBASE_MEM_GROUP=0"
+assert_contains "summary powerd unset" "$BUNDLE/21-anland-sync.txt" "PANVK_KBASE_POWERD=<unset> (ok on XRING O1)"
+assert_contains "summary MTK disabled audit" "$BUNDLE/21-anland-sync.txt" "MTK powerd/profile disabled"
+assert_contains "summary debug hints env" "$BUNDLE/21-anland-sync.txt" "PANVK_DEBUG=noafbc"
+assert_contains "summary LIBGL_KOPPER flag" "$BUNDLE/21-anland-sync.txt" "LIBGL_KOPPER_DISABLE_X11=1"
+assert_contains "summary allow_rgb10 flag" "$BUNDLE/21-anland-sync.txt" "allow_rgb10_configs=false"
+assert_contains "file caps section header" "$BUNDLE/22-file-caps.txt" "== File capabilities on desktop/GPU binaries (getcap) =="
+if grep -qaE 'WARNING: file capabilities present|no candidate desktop binaries found' "$BUNDLE/22-file-caps.txt"; then
+    ok "file caps section reports warning or no candidates"
+else
+    bad "file caps section content unexpected"
+fi
+assert_contains "debug hints noafbc" "$BUNDLE/95-debug-hints.txt" "PANVK_DEBUG=noafbc"
+assert_contains "debug hints BC_EXACT" "$BUNDLE/95-debug-hints.txt" "PANVK_BC_EXACT=1"
+assert_contains "debug hints TRACE_ON_FAULT" "$BUNDLE/95-debug-hints.txt" "PANVK_TRACE_ON_FAULT=1"
+assert_contains "debug hints DXVK_HUD" "$BUNDLE/95-debug-hints.txt" "DXVK_HUD=devinfo,fps,frametimes,memory"
+assert_contains "debug hints BOX64_SHOWSEGV" "$BUNDLE/95-debug-hints.txt" "BOX64_SHOWSEGV=1"
+assert_contains "debug hints LIBGL_KOPPER" "$BUNDLE/95-debug-hints.txt" "LIBGL_KOPPER_DISABLE_X11=1"
+assert_contains "debug hints allow_rgb10" "$BUNDLE/95-debug-hints.txt" "allow_rgb10_configs=false"
+assert_contains "debug hints getcap" "$BUNDLE/95-debug-hints.txt" "getcap"
+assert_contains "debug hints LD_LIBRARY_PATH risk" "$BUNDLE/95-debug-hints.txt" "LD_LIBRARY_PATH/LD_PRELOAD"
+assert_contains "debug hints MaliShim CS fault" "$BUNDLE/95-debug-hints.txt" "DATA_INVALID_FAULT"
+assert_contains "debug hints MTK powerd disable" "$BUNDLE/95-debug-hints.txt" "PANVK_KBASE_POWERD"
+assert_contains "debug hints thermal contract" "$BUNDLE/95-debug-hints.txt" "resume <= 72 C"
 assert_contains "glxinfo captured" "$BUNDLE/30-icd-egl-gl.txt" "Mali-G925-Immortalis MC16"
 assert_contains "eglinfo captured" "$BUNDLE/30-icd-egl-gl.txt" "EGL vendor: Mesa Project"
 assert_contains "vulkaninfo captured" "$BUNDLE/30-icd-egl-gl.txt" "Vulkan Instance Version: 1.4.363"
@@ -320,6 +374,14 @@ else
 fi
 
 if "$DIAG" --help >/dev/null; then ok "diag --help exits 0"; else bad "diag --help exits 0"; fi
+TIPS_OUT="$TMP/tips.out"
+TIPS_BUNDLE="$TMP/tips-should-not-exist.tar.gz"
+if "$DIAG" --tips -o "$TIPS_BUNDLE" > "$TIPS_OUT"; then ok "diag --tips exits 0"; else bad "diag --tips exits 0"; fi
+assert_contains "diag --tips prints noafbc hint" "$TIPS_OUT" "PANVK_DEBUG=noafbc"
+assert_contains "diag --tips prints getcap hint" "$TIPS_OUT" "getcap"
+assert_contains "diag --tips prints DXVK_HUD hint" "$TIPS_OUT" "DXVK_HUD=devinfo,fps,frametimes,memory"
+assert_contains "diag --tips prints BOX64_SHOWSEGV hint" "$TIPS_OUT" "BOX64_SHOWSEGV=1"
+assert_ok "diag --tips does not create a bundle" test ! -e "$TIPS_BUNDLE"
 if "$DIAG" --bogus >/dev/null 2>&1; then bad "diag rejects unknown args"; else ok "diag rejects unknown args"; fi
 if grep -Eq '(^|[;&|[:space:]])(sudo|apt|apt-get)[[:space:]]' "$DIAG"; then
     bad "diag contains no privileged/modifying package commands"

@@ -13,6 +13,15 @@
  *     carries exactly one file descriptor (the open, EVIOCGRAB'd evdev fd)
  *     via SCM_RIGHTS.
  *
+ *     Stage 3-finger (B-PC) adds a best-effort raw MT frame stream on the
+ *     same SEQPACKET socket: `struct u2604_tp_frame` datagrams (type
+ *     U2604_GRAB_MSG_TP_FRAME) carrying the MT-slot centroid and its per-frame
+ *     raw delta. It is strictly additive: an old bridge ignores unknown
+ *     message types, and an old host simply sends no frames so the bridge
+ *     falls back to libinput gestures. The mutter-side wire format
+ *     (`struct u2604_tp_event`) is NOT changed, so zero mutter rebuild is
+ *     required.
+ *
  *  2. Container -> mutter event channel, AF_UNIX SOCK_STREAM on
  *     /run/u2604-touchpad-mutter.sock
  *     Fixed-size `struct u2604_tp_event` records, no framing header.
@@ -46,6 +55,7 @@
 
 #define U2604_GRAB_MSG_GRAB   1u  /* + 1 fd via SCM_RIGHTS */
 #define U2604_GRAB_MSG_UNGRAB 2u  /* no fd */
+#define U2604_GRAB_MSG_TP_FRAME 3u /* raw MT centroid frame, no fd */
 
 struct u2604_grab_msg {
 	uint32_t type;              /* U2604_GRAB_MSG_* */
@@ -53,6 +63,43 @@ struct u2604_grab_msg {
 	uint32_t minor;             /* st_rdev minor of the evdev node */
 	char     dev_path[64];      /* e.g. "/dev/input/event10" (host view) */
 	char     dev_name[64];      /* e.g. "Xiaomi Touch" */
+};
+
+/*
+ * Raw MT gesture frame (host -> container, SOCK_SEQPACKET datagram).
+ *
+ * The host daemon drains the EVIOCGRAB'd evdev fd on every poll wakeup and
+ * emits one frame per SYN_REPORT whenever a touch sequence is active. All
+ * coordinates are in the kernel's raw ABS_MT_POSITION_X/Y units. The host
+ * parser tracks ABS_MT_SLOT / ABS_MT_TRACKING_ID, computes the centroid of
+ * all active slots (never slot 0 alone), and resets the baseline (dx=dy=0,
+ * flags U2604_TP_FRAME_COUNT_CHANGED) whenever the active finger count or
+ * slot assignment changes. That makes staggered 2->3 finger landing and
+ * staggered lift-off jump-free at the source.
+ */
+#define U2604_TP_FRAME_COUNT_CHANGED 0x1u
+#define U2604_TP_FRAME_SYN_DROPPED   0x2u
+#define U2604_TP_FRAME_LIFT_TAIL     0x4u /* fingers dropped below 3 after a 3+ sequence */
+
+/* Xiaomi Touch kernel ABS_MT_POSITION_X/Y range (33x37 units/mm). */
+#define U2604_TP_RAW_DEFAULT_MAX_X 3683
+#define U2604_TP_RAW_DEFAULT_MAX_Y 2175
+
+struct u2604_tp_frame {
+	uint32_t type;        /* U2604_GRAB_MSG_TP_FRAME */
+	uint32_t fingers;     /* number of active MT slots */
+	uint32_t seq;         /* monotonic frame sequence (debug/ordering) */
+	uint32_t flags;       /* U2604_TP_FRAME_* */
+	uint64_t time_us;     /* evdev event timestamp (CLOCK_MONOTONIC, us) */
+	double   centroid_x;  /* raw centroid X, valid when fingers > 0 */
+	double   centroid_y;  /* raw centroid Y, valid when fingers > 0 */
+	double   dx;          /* raw centroid delta since previous same-count frame */
+	double   dy;
+};
+
+union u2604_host_packet {
+	struct u2604_grab_msg grab;
+	struct u2604_tp_frame frame;
 };
 
 /* ------------------------------------------------------------------ */

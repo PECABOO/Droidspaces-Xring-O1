@@ -4,7 +4,7 @@
 并维护 Anland 显示 socket 别名、presenter（`com.anland.consumer`）挂载状态、
 T19/T19-FS 前台焦点与全屏门控、T15 磁吸键盘独占与按键分流、T22 息屏/后台功耗联动，
 以及 g284 原生 USB 转串口驱动加载。
-**纯用户态 + 原生 DLKM**：不改 `boot` / `init_boot`，不改系统 SELinux 策略（仅附带 2 条最小 `allow`），
+**纯用户态 + 原生 DLKM**：不改 `boot` / `init_boot`，不改系统 SELinux 策略（仅附带 3 条最小 `allow`），
 仓库内不提交任何 `.ko` 或 ELF 二进制。
 
 ```
@@ -12,7 +12,8 @@ u2604_mali_host/
 ├── module.prop                 # KernelSU 模块元数据（v1.2.1 / versionCode=1210）
 ├── customize.sh                # 安装钩子：把 persist/ 载荷复制到 /data/adb/u2604-mali-host
 ├── service.sh                  # late_start：默认只拉起容器生命周期门控 u2604-host-gate.sh（+ 幂等加载 g284 原生 usbserial/ftdi_sio）；存在 always-on 哨兵时回退旧版全量常驻
-├── sepolicy.rule               # 2 条最小 allow（Anland consumer 收 GPU sync_file fd）
+├── sepolicy.rule               # 3 条最小 allow（Anland consumer 收 GPU sync_file fd + system_server 读 vendor_default_prop）
+├── system.prop                 # vendor.display.support_builtin_high_fps_when_pluggable_connected=1（外接屏时内置屏仍可 120Hz）
 ├── persist/                    # 运行时载荷（模块升级不丢）
 │   ├── anland-sock-watch.sh        # Anland broker socket 别名自愈（零 fork builtin 探测）
 │   ├── u2604-host-gate.sh          # 容器生命周期门控：ubuntu2604 停止时停掉全部宿主守护，启动时按序拉起（零 fork builtin 探测）
@@ -20,16 +21,18 @@ u2604_mali_host/
 │   ├── brightness-supervisor.sh    # u2604-brightnessd 守护
 │   ├── touchpad-grab-supervisor.sh # u2604-touchpad-grabd 守护（T19-FS 全屏独占）
 │   ├── kbd-grab-supervisor.sh      # u2604-kbd-grabd 守护（T15+T19 磁吸键盘独占）
-│   ├── u2604-powersave-watch.sh    # T22 息屏/后台空闲状态发布（powersave.state + poke FIFO）
+│   ├── u2604-powersave-watch.sh    # T22 息屏/后台空闲状态发布（powersave.state + poke FIFO）+ 亮屏 Anland 前台 120Hz 自动锁定
+│   ├── u2604-fps-lock.sh           # 可逆 SurfaceFlinger 1035 内置屏刷新率锁定/解锁（lock/unlock/status）
 │   ├── gpufreq-boost-supervisor.sh # u2604-gpufreq-boostd 守护（第 2 层）
 │   ├── gpufreq-boost-watchdog.sh   # gpufreq-boost-supervisor.sh 的守护（第 3 层）
 │   ├── load-usb-serial.sh          # 可选 USB 转串口模块手动加载/卸载脚本（ch341/cp210x/pl2303）
 │   ├── u2604-v760-host-preflight.sh # 只读宿主预检（Droidspaces v7.4.0 / v7.6.0 兼容）
 │   ├── u2604-brightnessd.c         # 亮度 + 音量桥守护源码（poll(-1) 零空转）
-│   ├── u2604-touchpad-grabd.c      # 触控板 T19-FS 全屏独占抓取守护源码（无 client 短路）
+│   ├── u2604-touchpad-grabd.c      # 触控板 T19-FS 全屏独占抓取 + 3-finger 原始 MT 帧采集守护源码
 │   ├── u2604-kbd-grabd.c           # 磁吸键盘双 Collection 独占 + /dev/uinput HyperOS 回注守护源码（无 client 短路）
 │   ├── u2604_focus.h               # T19/T19-FS 焦点与窗口模式策略头（oom_score_adj + dumpsys 限流探测）
 │   ├── u2604_tp_proto.h            # 触控板桥协议头（与 mutter 补丁及 container/input-bridges/ 逐字节同源）
+│   ├── u2604_tp_{raw,mt,3fg}.h     # 3-finger 原始 MT 解析 / EVIOCGMTSLOTS 采样 / 手势状态机头（共享同源）
 │   ├── u2604_kbd_proto.h           # 键盘桥协议头（与 container/input-bridges/ 同步）
 │   ├── u2604_kbd_map.h             # T15 裸功能键 / Fn+F1..F12 路由与 HyperOS uinput 白名单表
 │   ├── u2604-focus-test.c          # u2604_focus.h 单元测试套件（338 checks）
@@ -71,7 +74,7 @@ u2604_mali_host/
 # 2) 打包成 KernelSU 模块 zip（根目录须有 module.prop / service.sh）
 cd host/ksu-module/u2604_mali_host
 zip -r -X /tmp/u2604-host-oneclick-1.2.1.zip \
-    module.prop service.sh customize.sh sepolicy.rule persist/
+    module.prop service.sh customize.sh sepolicy.rule system.prop persist/
 # 3) 安装同上
 ```
 
@@ -89,7 +92,8 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.1.zip \
 | `brightness-supervisor.sh` | Android 全局亮度与 `STREAM_MUSIC` 音量桥（容器经 `/opt/mb-sock/brightness.sock` 读写） | `brightness.sock` |
 | `touchpad-grab-supervisor.sh` | 磁吸键盘触控板 `EVIOCGRAB` 独占（**T19-FS**：仅在容器 bridge 已连接 ∧ 屏幕亮 ∧ `com.anland.consumer` 真正**全屏**获焦时抓取；小窗/自由窗口下绝不抓取，防止指针被锁死；否则立即 `EVIOCREVOKE` 还给 HyperOS） | `touchpad.sock`、`touchpad-ctl.sock` |
 | `kbd-grab-supervisor.sh` | 磁吸键盘双 HID collection（`Xiaomi Keyboard` + `Xiaomi Consumer`）独占与 `/dev/uinput` 回注（**T15+T19**：全屏或小窗获焦时均可抓取；容器 bridge 将 5 个系统快捷键 F1/F2/F3/F5/F6 经 `HOST_KEY` 交由本守护注入 uinput 还给 HyperOS，其余键与 `Fn+F1..F12` 送入容器） | `kbd.sock`、`kbd-ctl.sock` |
-| `u2604-powersave-watch.sh` | **T22** 息屏/后台空闲 watcher：每秒读取背光节点与 `oom_score_adj`，原子发布 `powersave.state` 并经 `powersave.poke` FIFO 通知容器内 `u2604-powersave-agent` | `powersave.state`、`powersave.poke` |
+| `u2604-powersave-watch.sh` | **T22** 息屏/后台空闲 watcher：每秒读取背光节点与 `oom_score_adj`，原子发布 `powersave.state` 并经 `powersave.poke` FIFO 通知容器内 `u2604-powersave-agent`；亮屏且 Anland 前台时调用 `u2604-fps-lock.sh lock 120`，切后台/熄屏/停止立即解锁（可用 `no-fps-lock` 哨兵关闭） | `powersave.state`、`powersave.poke` |
+| `u2604-fps-lock.sh` | 可逆锁定内置屏刷新率（默认 120Hz）/解锁/状态查询；只使用 SurfaceFlinger 事务 1035 与临时非持久化 `cmd display` 请求 | — |
 | `gpufreq-boost-supervisor.sh` | XRING O1 GPU 频率按需升频（第 2 层：持有 `gpufreq-boost.lock` 原子锁目录、指数退避重启 `u2604-gpufreq-boostd`） | `gpufreq-boost.status` |
 | `gpufreq-boost-watchdog.sh` | 第 3 层守护：supervisor 自身被 SIGKILL / lmkd 回收时将其拉起（零空闲开销） | `gpufreq-boost-wd.pid`、`gpufreq-boost.stopping` |
 | `load-usb-serial.sh` | 手动加载/卸载 `/data/adb/u2604-mali-host/ko/{ch341,cp210x,pl2303}.ko`（仅限匹配的 g284 内核）；`service.sh` 启动时仅幂等加载 `/system_dlkm/flatten/lib/modules/{usbserial,ftdi_sio}.ko` | — |

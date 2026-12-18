@@ -15,6 +15,16 @@ export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
 # Real Xwayland 24.x DRI3/Present requires idle fences (unlike Termux:X11/Winlator).
 export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
 
+# XRING O1 is not MediaTek: disable MediaTek-only sysfs probing and the
+# panvk-kbase-powerd arbiter (/proc/gpufreqv2, mtk-dvfsrc-devfreq, GED,
+# /sys/devices/platform/mgm SLC group 6). GPU/DDR DVFS stays with the kernel
+# and the XRING O1 u2604-gpufreq-boostd daemon.
+export PANVK_KBASE_MTK_PROFILE=off
+export PANVK_KBASE_MTK_BOOST=0
+export PANVK_KBASE_DDR_BOOST=0
+export PANVK_KBASE_MEM_GROUP=0
+unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
+
 _CLEAN_LD=""
 if [ -n "${LD_LIBRARY_PATH:-}" ]; then
    IFS=':' read -ra _PARTS <<< "$LD_LIBRARY_PATH"

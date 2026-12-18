@@ -41,6 +41,8 @@
 #include <unistd.h>
 
 #include "u2604_tp_proto.h"
+#include "u2604_tp_mt.h"
+#include "u2604_tp_3fg.h"
 
 #define MAX_CONSUMERS 4
 #define CONFIG_PATH   "/etc/ubuntu2604-touchpad.conf"
@@ -51,8 +53,30 @@ static int   cfg_tap_drag        = 1;
 static int   cfg_natural_scroll  = 1;
 static int   cfg_dwt             = 0;
 static double cfg_accel_speed    = 0.2;
-static double cfg_swipe_scale_x  = 1.8;
-static double cfg_swipe_scale_y  = 2.2;
+/*
+ * Geometry-derived swipe scaling (3-finger audit):
+ *
+ * The Xiaomi Touch panel reports raw ABS_MT_POSITION_X/Y over 0..3683 x
+ * 0..2175 (true hardware resolution 33x37 units/mm -> 111.6x58.8mm). The
+ * desktop is 3200x2136 @ 2x HiDPI = 1600x1068 logical px; workspace
+ * baseDistance is 1600 + 100*2 = 1800 logical px, overview distance is
+ * screen_height = 1068 logical px. GNOME Shell's TouchpadSwipeGesture
+ * divides deltas by its fixed 400 (horizontal) / 300 (vertical) base, so the
+ * bridge converts raw centroid deltas to those units:
+ *
+ *     units_x = raw_dx * (400 * GAIN * sensitivity_x) / raw_max_x
+ *     units_y = raw_dy * (300 * GAIN * sensitivity_y) / raw_max_y
+ *
+ * GAIN=2.5 shrinks GNOME's hard-coded 16-unit activation deadzone from
+ * 4.5mm to 1.78mm; the extension multiplies by touchpad-speed=0.4 so the
+ * net drag is 1:1 (full touchpad travel == 1 full workspace/overview).
+ * Legacy SWIPE_SCALE_X/Y values were calibrated for libinput's 1000dpi
+ * normalized units after the resolution override (and 5.24 was 35x too
+ * sensitive); they are accepted but ignored with a warning.
+ */
+static double cfg_sensitivity_x = 1.0;
+static double cfg_sensitivity_y = 1.0;
+static double cfg_legacy_scale  = -1.0;
 /*
  * Per-event tracing is off by default: every logmsg() does a fprintf() plus an
  * fflush() on stderr, i.e. a synchronous write() per touchpad frame (~125 Hz).
@@ -109,6 +133,25 @@ static int g_ev_fd_handed_over;
 static char g_dev_path[128];
 static unsigned g_major, g_minor;
 
+/*
+ * Raw 3-finger path (Stage B-PC). g_mt_fd is a dup of the received evdev fd
+ * (same open file description, ioctl only - never read!) used for
+ * EVIOCGMTSLOTS sampling. See shared/u2604_tp_mt.h.
+ */
+static int g_mt_fd = -1;
+static int g_mt_slots = 0;
+static int g_raw_ok = 0;
+static double g_raw_max_x = U2604_TP_RAW_DEFAULT_MAX_X;
+static double g_raw_max_y = U2604_TP_RAW_DEFAULT_MAX_Y;
+static double g_hw_res_x = 33.0;
+static double g_hw_res_y = 37.0;
+static double g_eff_res_x = 54.0;
+static double g_eff_res_y = 60.0;
+static struct u2604_tp_mt_state g_mt_state;
+static struct u2604_tp_3fg_state g_3fg_state;
+static struct u2604_tp_3fg_config g_3fg_cfg;
+static uint64_t g_lib_last_motion_us;
+
 /* ------------------------------------------------------------------ */
 /* Logging                                                             */
 /* ------------------------------------------------------------------ */
@@ -123,6 +166,77 @@ static void logmsg(const char *fmt, ...)
 	va_end(ap);
 	fprintf(stderr, "u2604-touchpad-bridge: %s\n", buf);
 	fflush(stderr);
+}
+
+/* ------------------------------------------------------------------ */
+/* Geometry-derived scaling (3-finger audit)                            */
+/* ------------------------------------------------------------------ */
+
+static uint64_t mono_now_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000ull +
+	       (uint64_t)(ts.tv_nsec / 1000L);
+}
+
+static double geometry_raw_to_units_x(double raw_dx)
+{
+	double gain = g_3fg_cfg.gain > 0.0 ? g_3fg_cfg.gain
+					   : U2604_TP_DEFAULT_GAIN;
+	double max_x = g_raw_max_x > 1.0
+			       ? g_raw_max_x
+			       : (double)U2604_TP_RAW_DEFAULT_MAX_X;
+	double sens = cfg_sensitivity_x > 0.0 ? cfg_sensitivity_x : 1.0;
+
+	return raw_dx * (U2604_TP_GNOME_BASE_W * gain * sens / max_x);
+}
+
+static double geometry_raw_to_units_y(double raw_dy)
+{
+	double gain = g_3fg_cfg.gain > 0.0 ? g_3fg_cfg.gain
+					   : U2604_TP_DEFAULT_GAIN;
+	double max_y = g_raw_max_y > 1.0
+			       ? g_raw_max_y
+			       : (double)U2604_TP_RAW_DEFAULT_MAX_Y;
+	double sens = cfg_sensitivity_y > 0.0 ? cfg_sensitivity_y : 1.0;
+
+	return raw_dy * (U2604_TP_GNOME_BASE_H * gain * sens / max_y);
+}
+
+/*
+ * libinput gesture deltas are normalized to 1000 dpi (39.37 units/mm on the
+ * *reported* resolution). Convert back to raw MT units using the effective
+ * (post-override) resolution and then apply the same geometry mapping as the
+ * raw MT path. This keeps the libinput fallback numerically identical to the
+ * raw path even if SIZE_OVERRIDE=0/1 changes the reported resolution.
+ */
+static double geometry_libinput_to_units_x(double norm_dx)
+{
+	double res = g_eff_res_x > 0.0 ? g_eff_res_x
+				       : (g_hw_res_x > 0.0 ? g_hw_res_x : 33.0);
+	double raw_eq = norm_dx * (25.4 * res / 1000.0);
+
+	return geometry_raw_to_units_x(raw_eq);
+}
+
+static double geometry_libinput_to_units_y(double norm_dy)
+{
+	double res = g_eff_res_y > 0.0 ? g_eff_res_y
+				       : (g_hw_res_y > 0.0 ? g_hw_res_y : 37.0);
+	double raw_eq = norm_dy * (25.4 * res / 1000.0);
+
+	return geometry_raw_to_units_y(raw_eq);
+}
+
+static void init_3fg_config(void)
+{
+	u2604_tp_3fg_default_config(&g_3fg_cfg);
+	g_3fg_cfg.raw_max_x = g_raw_max_x;
+	g_3fg_cfg.raw_max_y = g_raw_max_y;
+	g_3fg_cfg.sensitivity_x = cfg_sensitivity_x;
+	g_3fg_cfg.sensitivity_y = cfg_sensitivity_y;
 }
 
 /* ------------------------------------------------------------------ */
@@ -180,18 +294,30 @@ static void load_config(void)
 			cfg_accel_speed = atof(v);
 		else if (strcmp(p, "SWIPE_SCALE") == 0) {
 			double s = atof(v);
-			if (s >= 0.2 && s <= 8.0) {
-				cfg_swipe_scale_x = s;
-				cfg_swipe_scale_y = s;
-			}
+			if (s >= 0.2 && s <= 8.0)
+				cfg_legacy_scale = s;
 		} else if (strcmp(p, "SWIPE_SCALE_X") == 0) {
 			double s = atof(v);
-			if (s >= 0.2 && s <= 8.0)
-				cfg_swipe_scale_x = s;
+			if (s >= 0.2 && s <= 8.0 && cfg_legacy_scale < 0.0)
+				cfg_legacy_scale = s;
 		} else if (strcmp(p, "SWIPE_SCALE_Y") == 0) {
 			double s = atof(v);
+			if (s >= 0.2 && s <= 8.0 && cfg_legacy_scale < 0.0)
+				cfg_legacy_scale = s;
+		} else if (strcmp(p, "SENSITIVITY") == 0) {
+			double s = atof(v);
+			if (s >= 0.2 && s <= 8.0) {
+				cfg_sensitivity_x = s;
+				cfg_sensitivity_y = s;
+			}
+		} else if (strcmp(p, "SENSITIVITY_X") == 0) {
+			double s = atof(v);
 			if (s >= 0.2 && s <= 8.0)
-				cfg_swipe_scale_y = s;
+				cfg_sensitivity_x = s;
+		} else if (strcmp(p, "SENSITIVITY_Y") == 0) {
+			double s = atof(v);
+			if (s >= 0.2 && s <= 8.0)
+				cfg_sensitivity_y = s;
 		} else if (strcmp(p, "DEBUG") == 0) {
 			cfg_debug = atoi(v) ? 1 : 0;
 		} else if (strcmp(p, "SIZE_OVERRIDE") == 0) {
@@ -200,10 +326,15 @@ static void load_config(void)
 	}
 	fclose(f);
 	logmsg("config: tap=%d tapdrag=%d naturalscroll=%d dwt=%d accel=%.3f "
-	       "swipe_scale=%.2fx%.2f debug=%d size_override=%d",
+	       "raw_sensitivity=%.2fx%.2f debug=%d size_override=%d",
 	       cfg_tap_enabled, cfg_tap_drag, cfg_natural_scroll, cfg_dwt,
-	       cfg_accel_speed, cfg_swipe_scale_x, cfg_swipe_scale_y, cfg_debug,
+	       cfg_accel_speed, cfg_sensitivity_x, cfg_sensitivity_y, cfg_debug,
 	       cfg_size_override);
+	if (cfg_legacy_scale >= 0.0)
+		logmsg("config: legacy SWIPE_SCALE=%.2f ignored; raw geometry "
+		       "scaling active (tune extension touchpad-speed or "
+		       "SENSITIVITY_X/Y)",
+		       cfg_legacy_scale);
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,6 +383,74 @@ static void emit_simple(uint32_t type)
 	       type == TP_EV_RELEASE_ALL ? "TP_EV_RELEASE_ALL" : "event",
 	       g_n_consumers);
 	emit_event(&ev);
+}
+
+/* ------------------------------------------------------------------ */
+/* Raw MT 3-finger gesture path                                         */
+/* ------------------------------------------------------------------ */
+
+static void emit_raw_swipe(uint32_t phase, uint32_t fingers, uint64_t time_us,
+			   double dx, double dy)
+{
+	struct u2604_tp_event ev;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.magic = U2604_TP_MAGIC;
+	ev.type = TP_EV_SWIPE;
+	ev.time_us = time_us;
+	ev.code = phase;
+	ev.value = fingers;
+	if (phase == TP_PHASE_UPDATE) {
+		ev.dx = dx;
+		ev.dy = dy;
+		ev.dx_unaccel = dx;
+		ev.dy_unaccel = dy;
+	}
+	emit_event(&ev);
+}
+
+static void raw_disable(const char *why)
+{
+	if (!g_raw_ok)
+		return;
+	logmsg("raw MT sampler disabled (%s); falling back to libinput", why);
+	if (g_3fg_state.active)
+		emit_raw_swipe(TP_PHASE_CANCEL, g_3fg_state.gesture_fingers,
+			       mono_now_us(), 0.0, 0.0);
+	u2604_tp_3fg_init(&g_3fg_state);
+	g_raw_ok = 0;
+}
+
+static void reset_raw_gesture_state(void)
+{
+	u2604_tp_3fg_init(&g_3fg_state);
+	u2604_tp_mt_init(&g_mt_state, g_mt_slots > 0 ? g_mt_slots : 1);
+	g_lib_last_motion_us = 0;
+}
+
+/*
+ * Sample the kernel MT slot table on every libinput wakeup (which coincides
+ * with a raw evdev frame). No extra timer, no evdev read.
+ */
+static void sample_raw_mt(void)
+{
+	struct u2604_tp_mt_snapshot snap;
+	struct u2604_tp_frame frame;
+	struct u2604_tp_3fg_batch batch;
+	uint64_t now;
+	uint32_t i;
+
+	if (!g_raw_ok || g_mt_fd < 0 || g_mt_slots < 1)
+		return;
+	if (u2604_tp_mt_read_ioctl(g_mt_fd, &snap, g_mt_slots) < 0) {
+		raw_disable("EVIOCGMTSLOTS failed");
+		return;
+	}
+	now = mono_now_us();
+	u2604_tp_mt_sample(&g_mt_state, &snap, now, &frame);
+	u2604_tp_3fg_feed(&g_3fg_state, &g_3fg_cfg, &frame, &batch);
+	for (i = 0; i < batch.count; i++)
+		emit_event(&batch.ev[i]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -575,6 +774,116 @@ static void restore_abs_resolution(int fd, const int saved[4])
 }
 
 /* ------------------------------------------------------------------ */
+/* Raw MT sampler setup                                                 */
+/* ------------------------------------------------------------------ */
+
+static void close_raw_sampler(void)
+{
+	if (g_mt_fd >= 0) {
+		close(g_mt_fd);
+		g_mt_fd = -1;
+	}
+	g_raw_ok = 0;
+	g_mt_slots = 0;
+	reset_raw_gesture_state();
+}
+
+/*
+ * Called before override_abs_resolution() so the original kernel resolution
+ * (33x37 units/mm -> true 111.6x58.8mm panel) and raw MT range are captured.
+ * Duplicates the received evdev fd: dup() shares the open file description,
+ * so we must only use ioctls on it, never read().
+ */
+static void setup_raw_sampler_pre(int fd)
+{
+	struct input_absinfo ai;
+
+	if (g_mt_fd >= 0) {
+		close(g_mt_fd);
+		g_mt_fd = -1;
+	}
+	g_mt_slots = 0;
+	g_raw_ok = 0;
+	g_raw_max_x = (double)U2604_TP_RAW_DEFAULT_MAX_X;
+	g_raw_max_y = (double)U2604_TP_RAW_DEFAULT_MAX_Y;
+	g_hw_res_x = 33.0;
+	g_hw_res_y = 37.0;
+	g_eff_res_x = 54.0;
+	g_eff_res_y = 60.0;
+
+	if (read_absinfo(fd, ABS_MT_POSITION_X, &ai) == 0 && ai.maximum > 0) {
+		g_raw_max_x = (double)ai.maximum;
+		if (ai.resolution > 0)
+			g_hw_res_x = (double)ai.resolution;
+	}
+	if (read_absinfo(fd, ABS_MT_POSITION_Y, &ai) == 0 && ai.maximum > 0) {
+		g_raw_max_y = (double)ai.maximum;
+		if (ai.resolution > 0)
+			g_hw_res_y = (double)ai.resolution;
+	}
+	if (read_absinfo(fd, ABS_MT_SLOT, &ai) == 0 && ai.maximum >= 0) {
+		int slots = ai.maximum + 1;
+
+		if (slots > U2604_TP_MT_MAX_SLOTS)
+			slots = U2604_TP_MT_MAX_SLOTS;
+		g_mt_slots = slots;
+	}
+
+	g_mt_fd = dup(fd);
+	if (g_mt_fd >= 0) {
+		int fl = fcntl(g_mt_fd, F_GETFD, 0);
+
+		if (fl >= 0)
+			(void)fcntl(g_mt_fd, F_SETFD, fl | FD_CLOEXEC);
+	}
+	init_3fg_config();
+}
+
+static void setup_raw_sampler_post(int fd)
+{
+	struct input_absinfo ai;
+
+	if (read_absinfo(fd, ABS_MT_POSITION_X, &ai) == 0 &&
+	    ai.resolution > 0)
+		g_eff_res_x = (double)ai.resolution;
+	if (read_absinfo(fd, ABS_MT_POSITION_Y, &ai) == 0 &&
+	    ai.resolution > 0)
+		g_eff_res_y = (double)ai.resolution;
+	init_3fg_config();
+	u2604_tp_3fg_init(&g_3fg_state);
+	u2604_tp_mt_init(&g_mt_state, g_mt_slots > 0 ? g_mt_slots : 1);
+	g_lib_last_motion_us = 0;
+
+	if (g_mt_fd < 0 || g_mt_slots < 1) {
+		logmsg("raw MT sampler unavailable (mt_fd=%d slots=%d); "
+		       "using libinput gesture fallback",
+		       g_mt_fd, g_mt_slots);
+		g_raw_ok = 0;
+		return;
+	}
+	{
+		struct u2604_tp_mt_snapshot snap;
+
+		if (u2604_tp_mt_read_ioctl(g_mt_fd, &snap, g_mt_slots) < 0) {
+			logmsg("raw MT sampler EVIOCGMTSLOTS probe failed; "
+			       "using libinput gesture fallback");
+			g_raw_ok = 0;
+			return;
+		}
+	}
+	g_raw_ok = 1;
+	logmsg("raw MT sampler ready: slots=%d range=%.0fx%.0f "
+	       "true=%.1fx%.1fmm eff_res=%.1fx%.1f units/raw=(%.5f,%.5f) "
+	       "logical_px_per_raw=(%.5f,%.5f)",
+	       g_mt_slots, g_raw_max_x, g_raw_max_y,
+	       g_raw_max_x / (g_hw_res_x > 0 ? g_hw_res_x : 33.0),
+	       g_raw_max_y / (g_hw_res_y > 0 ? g_hw_res_y : 37.0),
+	       g_eff_res_x, g_eff_res_y,
+	       geometry_raw_to_units_x(1.0), geometry_raw_to_units_y(1.0),
+	       1800.0 / g_raw_max_x, 1068.0 / g_raw_max_y);
+}
+
+/* ------------------------------------------------------------------ */
 /* Device node + udev database preparation                             */
 /* ------------------------------------------------------------------ */
 
@@ -689,6 +998,7 @@ static void teardown_libinput(const char *why)
 		emit_simple(TP_EV_RELEASE_ALL);
 		g_released = 1;
 	}
+	close_raw_sampler();
 
 	if (g_li_dev && !g_dev_removed) {
 		libinput_path_remove_device(g_li_dev);
@@ -788,6 +1098,12 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 	prepare_device_node(m);
 
 	/*
+	 * Capture raw MT geometry / duplicate the fd before libinput and the
+	 * size override touch it. The duplicate is ioctl-only.
+	 */
+	setup_raw_sampler_pre(g_ev_fd);
+
+	/*
 	 * Must happen before libinput sees the device: libinput reads the
 	 * absinfo once, at add_device time, and derives the mm size (and with
 	 * it thumb detection and the jump threshold) from it.
@@ -800,6 +1116,7 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 	g_li = libinput_path_create_context(&g_li_iface, NULL);
 	if (!g_li) {
 		logmsg("libinput_path_create_context failed");
+		close_raw_sampler();
 		close(fd);
 		g_ev_fd = -1;
 		return;
@@ -810,6 +1127,7 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 		logmsg("libinput_path_add_device(%s) FAILED", g_dev_path);
 		libinput_unref(g_li);
 		g_li = NULL;
+		close_raw_sampler();
 		if (g_ev_fd >= 0) {
 			close(g_ev_fd);
 			g_ev_fd = -1;
@@ -836,6 +1154,7 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 		logmsg("WARNING: device has no CAP_GESTURE - gestures will not arrive");
 
 	configure_device(g_li_dev);
+	setup_raw_sampler_post(g_ev_fd);
 	logmsg("device configured");
 }
 
@@ -859,6 +1178,14 @@ static void attach_local_device(void)
 	snprintf(g_dev_path, sizeof(g_dev_path), "%s", g_local_dev);
 	g_ev_fd_handed_over = 1; /* libinput opens the node itself here */
 	memset(g_saved_res, 0, sizeof(g_saved_res));
+	{
+		int rfd = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+		if (rfd >= 0) {
+			setup_raw_sampler_pre(rfd);
+			close(rfd);
+		}
+	}
 
 	/*
 	 * Validation path gets the same size treatment as production, so a
@@ -880,6 +1207,7 @@ static void attach_local_device(void)
 	g_li = libinput_path_create_context(&g_li_iface, NULL);
 	if (!g_li) {
 		logmsg("libinput_path_create_context failed");
+		close_raw_sampler();
 		return;
 	}
 	dev = libinput_path_add_device(g_li, g_dev_path);
@@ -887,6 +1215,7 @@ static void attach_local_device(void)
 		logmsg("libinput_path_add_device(%s) FAILED", g_dev_path);
 		libinput_unref(g_li);
 		g_li = NULL;
+		close_raw_sampler();
 		return;
 	}
 	g_li_dev = dev;
@@ -899,6 +1228,8 @@ static void attach_local_device(void)
 	       libinput_device_has_capability(dev, LIBINPUT_DEVICE_CAP_POINTER),
 	       libinput_device_has_capability(dev, LIBINPUT_DEVICE_CAP_GESTURE));
 	configure_device(dev);
+	if (g_mt_fd >= 0)
+		setup_raw_sampler_post(g_mt_fd);
 	logmsg("local device configured");
 }
 
@@ -1060,6 +1391,15 @@ static void handle_pointer_scroll_finger(struct libinput_event *ev)
 	double h = 0.0, v = 0.0;
 	int has_h, has_v;
 
+	/*
+	 * While the raw sampler sees 3+ fingers (or our 3-finger gesture is
+	 * active), libinput is still mid-transition out of 2-finger scroll
+	 * (its 100ms finger-switch debounce). Drop those stale scroll events
+	 * instead of letting them fight the workspace swipe.
+	 */
+	if (g_raw_ok && (g_mt_state.prev_fingers >= 3 || g_3fg_state.active))
+		return;
+
 	base_event(ev, &out, TP_EV_SCROLL_FINGER);
 
 	has_h = libinput_event_pointer_has_axis(
@@ -1095,22 +1435,58 @@ static uint32_t gesture_phase(struct libinput_event *ev, uint32_t phase)
 	return phase;
 }
 
+/*
+ * Anchor a late END/CANCEL to the last nonzero motion frame. libinput's
+ * 100ms finger-switch debounce can delay END past SwipeTracker's 150ms
+ * velocity window; clamping keeps the flick momentum intact.
+ */
+static uint64_t clamp_swipe_end_time(uint64_t t)
+{
+	uint64_t tail = g_3fg_cfg.end_tail_clamp_us;
+
+	if (tail == 0)
+		tail = U2604_TP_DEFAULT_END_TAIL_US;
+	if (g_lib_last_motion_us != 0) {
+		if (t > g_lib_last_motion_us + tail)
+			t = g_lib_last_motion_us + tail;
+		if (t < g_lib_last_motion_us)
+			t = g_lib_last_motion_us;
+	}
+	return t;
+}
+
 static void handle_gesture_swipe(struct libinput_event *ev, uint32_t phase)
 {
 	struct libinput_event_gesture *ge =
 		libinput_event_get_gesture_event(ev);
 	struct u2604_tp_event out;
+	uint64_t t = ev_time_us(ev);
+
+	/* Raw MT 3-finger path owns all 3+ finger swipes when available. */
+	if (g_raw_ok)
+		return;
 
 	base_event(ev, &out, TP_EV_SWIPE);
 	out.code = gesture_phase(ev, phase);
 	out.value = (uint32_t)libinput_event_gesture_get_finger_count(ge);
 	if (phase == TP_PHASE_UPDATE) {
-		out.dx = libinput_event_gesture_get_dx(ge) * cfg_swipe_scale_x;
-		out.dy = libinput_event_gesture_get_dy(ge) * cfg_swipe_scale_y;
-		out.dx_unaccel = libinput_event_gesture_get_dx_unaccelerated(ge) *
-				 cfg_swipe_scale_x;
-		out.dy_unaccel = libinput_event_gesture_get_dy_unaccelerated(ge) *
-				 cfg_swipe_scale_y;
+		out.dx = geometry_libinput_to_units_x(
+			libinput_event_gesture_get_dx(ge));
+		out.dy = geometry_libinput_to_units_y(
+			libinput_event_gesture_get_dy(ge));
+		out.dx_unaccel = geometry_libinput_to_units_x(
+			libinput_event_gesture_get_dx_unaccelerated(ge));
+		out.dy_unaccel = geometry_libinput_to_units_y(
+			libinput_event_gesture_get_dy_unaccelerated(ge));
+		if (out.dx == 0.0 && out.dy == 0.0 &&
+		    out.dx_unaccel == 0.0 && out.dy_unaccel == 0.0)
+			return;
+		g_lib_last_motion_us = t;
+	} else if (phase == TP_PHASE_BEGIN) {
+		g_lib_last_motion_us = 0;
+	} else {
+		out.time_us = clamp_swipe_end_time(t);
+		g_lib_last_motion_us = 0;
 	}
 	if (cfg_debug)
 		logmsg("swipe phase=%u fingers=%u dx=%.2f dy=%.2f", out.code,
@@ -1131,6 +1507,11 @@ static void handle_gesture_pinch(struct libinput_event *ev, uint32_t phase)
 	struct u2604_tp_event out;
 	uint32_t fingers = (uint32_t)libinput_event_gesture_get_finger_count(ge);
 	int as_swipe = fingers >= 3;
+	uint64_t t = ev_time_us(ev);
+
+	/* Raw MT path already emitted the 3-finger swipe/cancel. */
+	if (as_swipe && g_raw_ok)
+		return;
 
 	base_event(ev, &out, as_swipe ? TP_EV_SWIPE : TP_EV_PINCH);
 	out.code = gesture_phase(ev, phase);
@@ -1141,15 +1522,30 @@ static void handle_gesture_pinch(struct libinput_event *ev, uint32_t phase)
 		out.dx_unaccel = libinput_event_gesture_get_dx_unaccelerated(ge);
 		out.dy_unaccel = libinput_event_gesture_get_dy_unaccelerated(ge);
 		if (as_swipe) {
-			out.dx *= cfg_swipe_scale_x;
-			out.dy *= cfg_swipe_scale_y;
-			out.dx_unaccel *= cfg_swipe_scale_x;
-			out.dy_unaccel *= cfg_swipe_scale_y;
+			out.dx = geometry_libinput_to_units_x(out.dx);
+			out.dy = geometry_libinput_to_units_y(out.dy);
+			out.dx_unaccel =
+				geometry_libinput_to_units_x(out.dx_unaccel);
+			out.dy_unaccel =
+				geometry_libinput_to_units_y(out.dy_unaccel);
+			if (out.dx == 0.0 && out.dy == 0.0 &&
+			    out.dx_unaccel == 0.0 &&
+			    out.dy_unaccel == 0.0)
+				return;
+			g_lib_last_motion_us = t;
 		}
 		out.scale = libinput_event_gesture_get_scale(ge);
 		out.angle_delta = libinput_event_gesture_get_angle_delta(ge);
 	} else {
 		out.scale = libinput_event_gesture_get_scale(ge);
+		if (as_swipe) {
+			if (phase == TP_PHASE_BEGIN) {
+				g_lib_last_motion_us = 0;
+			} else {
+				out.time_us = clamp_swipe_end_time(t);
+				g_lib_last_motion_us = 0;
+			}
+		}
 	}
 	if (cfg_debug)
 		logmsg("%s phase=%u fingers=%u scale=%.3f angle=%.2f dx=%.2f",
@@ -1167,6 +1563,8 @@ static void handle_gesture_hold(struct libinput_event *ev, uint32_t phase)
 	base_event(ev, &out, TP_EV_HOLD);
 	out.code = gesture_phase(ev, phase);
 	out.value = (uint32_t)libinput_event_gesture_get_finger_count(ge);
+	if (g_raw_ok && out.value >= 3)
+		return;
 	if (cfg_debug)
 		logmsg("hold phase=%u fingers=%u", out.code, out.value);
 	emit_event(&out);
@@ -1332,6 +1730,9 @@ int main(int argc, char **argv)
 		       g_local_dev);
 
 	load_config();
+	init_3fg_config();
+	u2604_tp_3fg_init(&g_3fg_state);
+	u2604_tp_mt_init(&g_mt_state, 1);
 
 	g_listen_fd = make_listener();
 	if (g_listen_fd < 0)
@@ -1428,6 +1829,14 @@ int main(int argc, char **argv)
 
 		/* ---- libinput ---- */
 		if (g_li && (pfds[idx_li].revents & (POLLIN | POLLERR))) {
+			/*
+			 * Sample the kernel MT table first: libinput's wakeup
+			 * coincides with a raw evdev frame, and sampling before
+			 * dispatch means our 3-finger SWIPE BEGIN/UPDATE and
+			 * finger-count suppression are in effect for the high
+			 * level libinput events of the same frame.
+			 */
+			sample_raw_mt();
 			dispatch_libinput();
 		}
 

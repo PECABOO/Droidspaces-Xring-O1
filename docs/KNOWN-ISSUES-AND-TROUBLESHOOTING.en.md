@@ -1,0 +1,172 @@
+<a id="top"></a>
+
+# Known Issues and Troubleshooting (v1.2.x)
+
+**[简体中文 (KNOWN-ISSUES-AND-TROUBLESHOOTING.md)](KNOWN-ISSUES-AND-TROUBLESHOOTING.md)** · [Back to README](../README.md) · [Maintainer Guide](MAINTAINER-GUIDE.md) · [Import Guide](README-IMPORT.md)
+
+> Applies to `Droidspaces-Xring-O1` v1.2.0 + the v1.2.1 host module / incremental hotfix pack on Xiaomi Pad 7 Ultra (`jinghu`, XRING O1, Mali-G925-Immortalis MC16).
+
+> [!CAUTION]
+> **⛔ KernelSU `android17-6.18`: never mix `kg5` and `kg6` (anti-brick)**
+>
+> XRING O1 `6.18.21-android17-5-...` belongs to KMI generation 5 (**`kg5`**). After `v3.3.2` (PR #4079), upstream `tiann/KernelSU` split the `android17-6.18` LKM into `kg5` and `kg6`: `kg6` targets `6.18.65` with a changed `task_struct` / `selinux_state` layout, and unknown generations fall back to `kg6`. **Never flash or load a `kg6` LKM on `6.18.21`, and never mix artifacts from both generations** — a mismatch panics the kernel at boot, prevents booting, or hard-bricks the device. Also, when using the `v1.2.6-antibrick` LKM route, do not flash `boot-xring-o1-...img`; use exactly one kernel route.
+>
+> ```bash
+> uname -r   # XRING O1 stock: 6.18.21-android17-5-g284297031c53-abogki553682993-4k -> kg5
+> ```
+>
+> **Safe baseline**: KernelSU official `v3.3.2` is unaffected; when building `main` yourself, confirm the output is `KMI_GENERATION 5` / `kg5` and never flash an unknown-generation artifact.
+
+## 1. Electron / Codex Desktop corruption and scroll ghosting
+
+### Symptom
+
+Electron apps such as Codex Desktop show a regular micro-block grid (about 16 or 32 device px squares) and ghosting from the previous scroll position in a scrolling chat layer; system Chromium, the GNOME desktop, cursor, and window decorations on the same device are clean.
+
+### Root cause
+
+| App | GPU path | Notes |
+|---|---|---|
+| System Chromium | `/etc/chromium.d/u2604-wayland` → **pure ANGLE → Vulkan → PanVK** | `--ozone-platform=wayland --use-gl=angle --use-angle=vulkan --ignore-gpu-blocklist --use-webgpu-adapter=opengles` |
+| Electron | Does not read `/etc/chromium.d/*`; inherits only session env (`ELECTRON_OZONE_PLATFORM_HINT=wayland`) → **ANGLE → GL → Zink → PanVK** | Not stress-tested for heavy partial-swap scrolling in v1.2.0; swap/AFBC timing mismatches produce grid noise and ghosting |
+
+Related: experimental `GPU_STACK=panfrost` requires landscape `3200×2136` for 64 B stride alignment; portrait modes can corrupt silently. Confirm the default `panvk` stack before investigating.
+
+### Workarounds and fixes
+
+| Option | Flags / command |
+|---|---|
+| Match system Chromium (try first) | `--use-angle=vulkan --use-webgpu-adapter=opengles --ignore-gpu-blocklist` (optionally keep `--ozone-platform=wayland`) |
+| Conservative escape hatches | `--disable-gpu-rasterization --disable-partial-raster`; if still broken try `--disable-gpu-compositing`, then `--disable-gpu` as a control |
+| v1.2.1 wrapper | `u2604-electron-run /path/to/app`; `U2604_ELECTRON_SAFE=1` adds the conservative flags |
+| v1.2.1 desktop entry wrap/rollback | `sudo u2604-electron-run --wrap-desktop /usr/share/applications/<app>.desktop` / `--rollback-desktop ...` (creates `.u2604-bak`) |
+| Redacted diagnostic bundle | `u2604-gpu-diag -o /tmp/u2604-gpu-diag.tar.gz` (archive mode `0600`, strips home paths, hostname, email, MAC/IP and serial-like values) |
+
+```bash
+u2604-gpu-stack status
+u2604-electron-run --print-command /path/to/app --user-arg   # preview injected flags without launching
+U2604_ELECTRON_SAFE=1 u2604-electron-run /path/to/app        # conservative flags if corruption persists
+ps -eo pid,comm,args | grep -i electron | grep -v grep
+tr '\0' '\n' < /proc/<electron-gpu-pid>/environ \
+  | grep -E 'ELECTRON_OZONE|GALLIUM|MESA_LOADER|VK_DRIVER|PANVK_KBASE_WAIT_WFE'
+```
+
+**Xwayland check**: if `DISPLAY` is set or `xlsclients` prints output, the app fell back to Xwayland and you should inspect the `xwayland-kbase` path; force Wayland with `ELECTRON_OZONE_PLATFORM_HINT=wayland`. The v1.2.1 hardened `xwayland-kbase` defaults to the copy path (`XWL_KBASE_NO_FLIP=1`); set `XWL_KBASE_ALLOW_FLIP=1` explicitly to test flip.
+
+### Bug report template
+
+Copy this template when opening an issue. A **native screenshot** (GNOME Print-Screen or `gnome-screenshot`) is mandatory; phone-camera photos cannot measure the 16/32 px period.
+
+```text
+### Environment
+- Device / ROM / HyperOS:
+- Kernel (uname -r):
+- Droidspaces App version:
+- Host module u2604_mali_host version/versionCode:
+- Hotfix pack: yes/no, apply mode:
+- Anland APK: anland-consumer-compat-5.19
+- Display: landscape 3200x2136 / portrait / scaling-factor
+- GPU stack (`u2604-gpu-stack status` output):
+
+### App
+- App name + version + Electron version:
+- GPU process argv / environ (filtered lines):
+- chrome://gpu: GL_RENDERER / Compositing / Rasterization / Partial Swap / Ozone platform:
+- Wayland or Xwayland (`xlsclients`, DISPLAY, WAYLAND_DISPLAY):
+
+### Reproduction and flag matrix
+- Steps / expected vs actual:
+- Native screenshot (PNG): yes/no; measured grid period (device px): 16 / 32 / unknown
+- default / --use-angle=vulkan --use-webgpu-adapter=opengles --ignore-gpu-blocklist /
+  --disable-gpu-rasterization / --disable-partial-raster / --disable-gpu-compositing / --disable-gpu:
+- Extra env: ANLAND_SKIP_IMPLICIT_SYNC_WAIT / PANVK_KBASE_WAIT_WFE:
+```
+
+## 2. Droidspaces v7.6.0 compatibility
+
+| Topic | Handling |
+|---|---|
+| Keep privileged mode | The v1.2.0 rootfs **must stay `unprivileged=0`**: `xring-card0.service` needs `mknod` for `/dev/dri/card0` (226:0), host input bridges need `/dev/input` `EVIOCGRAB`, and unprivileged mode drops `enable_hw_access` / `enable_android_storage` fallbacks. Do **not** run the App's Convert to unprivileged (`idshift` image migration). |
+| Upstream Issue #438: Import rootfs fails | v7.6.0 `rootfs_jail.sh` (`unshare -m -p -f` + bind remount) cannot see the loop mount on some ROMs/kernels and logs `mount: can't find .../rootfs in /proc/mounts`. Existing v1.2.0 containers need no re-import; use the CLI workaround below for new/restored containers. |
+| Image still loop-mounted before start | v7.6.0 `refuse_mounted_image()` refuses to start. Stop the container first, then confirm `losetup -j .../rootfs.img` and `grep -F .../rootfs.img /proc/mounts` **both print nothing**; if anything remains, unmount and `losetup -d /dev/block/loopN`. |
+| `idmapped_binds` shows 0 | It is the 36th **optional** probe added in v7.6.0. Showing 0 on the `v1.2.6-antibrick` route is expected and does not affect the privileged desktop, PanVK, Anland, USB, or Android storage; report it as "35 required/recommended + 1 optional" and the host preflight marks it `INFO`, not `FAIL`. |
+| `bind_mounts=` and audio | `bind_mounts=` accepts only option-free `SRC:DEST` (or known `:ro`/`:rw`/`:owner`); unknown options are rejected. Keep `enable_pulseaudio=0`: v7.6.0 starts host PulseAudio with `--disallow-module-loading`, and container audio uses PipeWire. |
+| `xring-card0.sh` | In v1.2.1 it fails soft (exit 0 with a reason if `mknod` is refused) and recreates `/dev/mali0` (10:295) plus `/dev/dri/card0` (226:0) when `devtmpfs=0`; the desktop session retries once before degrading the GPU stack. |
+
+**Config migration commands** (hotfix pack installs into `/data/adb/u2604-mali-host/tools/`):
+
+```sh
+su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-compat-migrate.sh --dry-run'
+su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-compat-migrate.sh --apply'
+```
+
+**Recommended order after upgrade** (host preflight → migrate → in-container preflight):
+
+```sh
+su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-host-preflight.sh'
+su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-compat-migrate.sh --dry-run'
+su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-compat-migrate.sh --apply'
+droidspaces --name=ubuntu2604 run -- sh /usr/local/bin/u2604-v760-preflight.sh
+```
+
+**Issue #438 CLI workaround** (bypasses the App's `rootfs_jail.sh`):
+
+```sh
+tar -xzf u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz -C /data/local/tmp
+su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/host/create-ubuntu2604.sh \
+  --stage /data/local/tmp/ds-u2604-stage --name ubuntu2604 --no-start'
+# --stage needs rootfs.tar.xz and post_extract_fixes.sh from the APK (v7.4.0/v7.6.0 both accepted)
+# Or import manually via docs/README-IMPORT.md §3.3 (losetup + tar); v7.6.0-style needs machine-id:
+MACHINE_ID=$(tr -d '-\n' < /proc/sys/kernel/random/uuid)
+BUSYBOX_PATH=/data/local/Droidspaces/bin/busybox \
+  sh /path/to/post_extract_fixes.sh /data/local/tmp/<mountpoint> "$MACHINE_ID"
+```
+
+**Pre-start loop-mount check**:
+
+```sh
+droidspaces --name=ubuntu2604 stop
+losetup -j /data/local/Droidspaces/Containers/ubuntu2604/rootfs.img
+grep -F '/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img' /proc/mounts
+```
+
+## 3. `u2604_mali_host` v1.2.1: lifecycle gate and `always-on` fallback
+
+Default behavior (`version=v1.2.1`, `versionCode=1210`):
+
+- **Container stopped**: only the gate `u2604-host-gate.sh` stays resident; input, brightness, powersave, GPU boost, and Anland socket daemons are all stopped with zero uinput remnants. The gate polls `/data/local/Droidspaces/Pids/ubuntu2604.pid` and `/proc/<pid>` every 3 s with pure shell builtins — near-zero CPU and read traffic at steady state.
+- **Container starts**: within ~3 s the gate starts `anland-sock-watch.sh`, `brightness-supervisor.sh`, `touchpad-grab-supervisor.sh`, `kbd-grab-supervisor.sh`, `u2604-powersave-watch.sh`, and the three-layer gpufreq chain (watchdog → supervisor → boostd) in order.
+- **Container stops**: after two confirmed down polls (~6–10 s debounce), it stops all host daemons gracefully using exact pidfile + `/proc/<pid>/cmdline` checks; no broad process-name kills are used.
+- The four aarch64 static daemons (`u2604-brightnessd`, `u2604-gpufreq-boostd`, `u2604-kbd-grabd`, `u2604-touchpad-grabd`) plus `u2604-powersave-watch.sh` and `anland-sock-watch.sh` include the idle fixes; the module also ships the read-only helper `u2604-v760-host-preflight.sh`.
+
+**`always-on` fallback / switch back to gate** (idempotent, no system restart):
+
+```sh
+touch /data/adb/u2604-mali-host/always-on && sh /data/adb/modules/u2604_mali_host/service.sh
+rm -f /data/adb/u2604-mali-host/always-on && sh /data/adb/modules/u2604_mali_host/service.sh
+```
+
+**Troubleshooting commands**:
+
+```sh
+ls -l /data/adb/u2604-mali-host/u2604-host-gate.pid
+tail -n 30 /data/local/tmp/mb-sock-ubuntu2604/host-gate.log
+ls -l /data/adb/u2604-mali-host/*.pid
+su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
+```
+
+| Symptom | Check | Action |
+|---|---|---|
+| Input/brightness daemons survive container stop | `cat /data/local/tmp/mb-sock-ubuntu2604/host-gate.log` | Confirm no old manually started daemons; rerun the v1.2.1 installer or `service.sh` |
+| Daemons not started after container start | Exact `ubuntu2604.pid` file and `/proc/<pid>` | Confirm Droidspaces writes the exact pidfile; wait ≤3 s and recheck pidfiles |
+| Want legacy always-on mode | Whether the `always-on` sentinel exists | Create/remove the sentinel as above and rerun `service.sh` |
+| Old daemons linger after boot | Kernel log or `host-gate.log` | Gate cold start cleans once; `customize.sh` retires old daemons by exact PID on upgrade |
+
+> License note: the v1.2.1 host module bundles **no** undeclared-license third-party GPU bridge binary; payloads are the four self-built static daemons and GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`.
+
+## 4. Related documents
+
+- [Repository README](../README.md) · [Maintainer Guide](MAINTAINER-GUIDE.md) · [Import Guide](README-IMPORT.md)
+- [Perf-trim kit](../container/perf-trim/README.md) · [Mesa `main@1d45bee2` patches](../container/panvk/README.md) · [Xwayland hardening](../container/xwayland/README.md)
+- Upstream issue #438: <https://github.com/ravindu644/Droidspaces-OSS/issues/438>
+- Droidspaces v7.6.0 advisory GHSA-824j-738g-pfpx: <https://github.com/ravindu644/Droidspaces-OSS/security/advisories/GHSA-824j-738g-pfpx>

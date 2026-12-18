@@ -32,6 +32,14 @@
  * handed straight back to HyperOS. The host never reads from the grabbed fd -
  * the container owns reading through the SCM_RIGHTS-transferred descriptor.
  *
+ * 3-FINGER NOTE: the transferred fd is the same open file description
+ * libinput reads in the container, so reading it here would steal events from
+ * libinput. Instead the host asks the kernel for the current key bitmap with
+ * EVIOCGKEY (non-destructive) on each environment tick and skips /proc scans
+ * and the expensive `dumpsys window displays` focus probe while a touch is in
+ * progress. That keeps the host loop out of the way during a gesture without
+ * ever touching the evdev event queue.
+ *
  * Sockets (both inside /data/local/tmp/mb-sock-ubuntu2604, bind-mounted into
  * the ubuntu2604 container as /opt/mb-sock):
  *   touchpad.sock      AF_UNIX SOCK_SEQPACKET, struct u2604_grab_msg datagrams
@@ -98,6 +106,11 @@
 /* ------------------------------------------------------------------ */
 
 static volatile sig_atomic_t g_stop;
+
+/* True while a finger is on the touchpad (sampled via EVIOCGKEY). */
+static int g_tp_busy;
+/* Monotonic timestamp of the last periodic environment refresh. */
+static int64_t g_last_env_ms;
 
 static const char *g_data_sock = U2604_TP_HOST_SOCK_HOST;
 static const char *g_ctl_sock  = U2604_TP_CTL_SOCK_HOST;
@@ -229,6 +242,34 @@ static int64_t mono_ms(void)
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/*
+ * Non-destructive touch activity query. EVIOCGKEY only reads the kernel key
+ * state of the evdev client; it never consumes events from the shared
+ * evdev_client queue that libinput owns in the container.
+ */
+static int tp_touch_active_ioctl(int fd)
+{
+	unsigned long keys[(KEY_MAX / (8 * sizeof(unsigned long))) + 2];
+	int any;
+
+	if (fd < 0)
+		return 0;
+	memset(keys, 0, sizeof(keys));
+	if (ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) < 0)
+		return 0;
+
+#define KEY_BIT_SET(code) \
+	(((keys[(code) / (8 * sizeof(unsigned long))] >> \
+	   ((code) % (8 * sizeof(unsigned long)))) & 1UL) != 0)
+	any = KEY_BIT_SET(BTN_TOUCH) || KEY_BIT_SET(BTN_TOOL_FINGER) ||
+	      KEY_BIT_SET(BTN_TOOL_DOUBLETAP) ||
+	      KEY_BIT_SET(BTN_TOOL_TRIPLETAP) ||
+	      KEY_BIT_SET(BTN_TOOL_QUADTAP) ||
+	      KEY_BIT_SET(BTN_TOOL_QUINTTAP);
+#undef KEY_BIT_SET
+	return any;
+}
+
 static int should_scan_anland(int64_t now_ms, int64_t last_ms, int force)
 {
 	if (force || last_ms == 0)
@@ -296,6 +337,8 @@ static void reset_for_no_client(void)
 	g_focus_status = U2604_FOCUS_PROBE_NONE;
 	g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
 	g_focus_logged_mode = -1;
+	g_tp_busy = 0;
+	g_last_env_ms = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1064,7 +1107,12 @@ int main(int argc, char **argv)
 
 		idx_ev = nfds;
 		pfds[nfds].fd = g_ev_fd;
-		pfds[nfds].events = 0; /* POLLERR/POLLHUP are always reported */
+		/*
+		 * Do NOT request POLLIN here: this fd shares its evdev_client
+		 * with libinput in the container, so reading it would steal
+		 * events. POLLERR/POLLHUP are reported regardless of events.
+		 */
+		pfds[nfds].events = 0;
 		nfds++;
 
 		ctl_start = nfds;
@@ -1117,6 +1165,7 @@ int main(int argc, char **argv)
 				update_anland(1);
 				discover_device();
 				g_last_disc_ms = mono_ms();
+				g_last_env_ms = mono_ms();
 			}
 		}
 
@@ -1188,6 +1237,8 @@ int main(int argc, char **argv)
 				g_client_fd = -1;
 				g_last_scan_ms = 0;
 				g_last_disc_ms = 0;
+				g_last_env_ms = 0;
+				g_tp_busy = 0;
 				reset_for_no_client();
 			} else if (rev & POLLIN) {
 				/* Container is not expected to send anything. Drain it. */
@@ -1200,6 +1251,8 @@ int main(int argc, char **argv)
 					g_client_fd = -1;
 					g_last_scan_ms = 0;
 					g_last_disc_ms = 0;
+					g_last_env_ms = 0;
+					g_tp_busy = 0;
 					reset_for_no_client();
 				}
 			}
@@ -1223,70 +1276,96 @@ int main(int argc, char **argv)
 
 		/* ---- periodic environment refresh ---- */
 		if (g_client_fd >= 0) {
-			/* Screen first: "screen off" overrides everything. */
-			update_screen();
-			if (!g_screen_on) {
-				/* Screen off: no anland scan, no device scan,
-				 * no dumpsys probe - only the 1 Hz backlight
-				 * read above. */
-				u2604_focus_cancel(&g_focus);
-				u2604_focus_forget(&g_focus);
-				g_anland_fg = 0;
-				g_anland_oom = -1;
-				g_focus_mode = U2604_FOCUS_MODE_OFF;
-				g_focus_status = U2604_FOCUS_PROBE_NONE;
-				g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
-				if (g_focus_logged_mode !=
-				    U2604_FOCUS_MODE_OFF) {
-					logmsg("focus: mode=off window=unknown oom=-1 fg=0 (screen off)");
-					g_focus_logged_mode =
-						U2604_FOCUS_MODE_OFF;
-				}
-			} else {
-				int force_disc = 0;
+			int64_t env_now = mono_ms();
+			int env_due = g_last_env_ms == 0 ||
+				      env_now - g_last_env_ms >= ACTIVE_TICK_MS;
 
-				update_anland(0);
-
-				if (g_ev_fd >= 0) {
-					struct stat st;
-					if (stat(g_dev_path, &st) < 0) {
-						logmsg("device node %s vanished",
-						       g_dev_path);
-						do_ungrab("device vanished");
-						g_dev_found = 0;
-						g_dev_path[0] = '\0';
-						g_dev_name[0] = '\0';
-						force_disc = 1;
+			if (env_due) {
+				g_last_env_ms = env_now;
+				/* Screen first: "screen off" overrides everything. */
+				update_screen();
+				if (!g_screen_on) {
+					/* Screen off: no anland scan, no device scan,
+					 * no dumpsys probe - only the 1 Hz backlight
+					 * read above. */
+					u2604_focus_cancel(&g_focus);
+					u2604_focus_forget(&g_focus);
+					g_anland_fg = 0;
+					g_anland_oom = -1;
+					g_focus_mode = U2604_FOCUS_MODE_OFF;
+					g_focus_status = U2604_FOCUS_PROBE_NONE;
+					g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
+					g_tp_busy = 0;
+					if (g_focus_logged_mode !=
+					    U2604_FOCUS_MODE_OFF) {
+						logmsg("focus: mode=off window=unknown oom=-1 fg=0 (screen off)");
+						g_focus_logged_mode =
+							U2604_FOCUS_MODE_OFF;
 					}
-				}
+				} else {
+					int force_disc = 0;
 
-				if (force_disc) {
-					discover_device();
-					g_last_disc_ms = mono_ms();
-				} else if (!g_dev_found || g_ev_fd < 0) {
-					int64_t now = mono_ms();
-					if (should_discover(now,
-							    g_last_disc_ms, 1,
-							    0)) {
+					/*
+					 * Mid-gesture stall avoidance: EVIOCGKEY
+					 * reports whether a finger is down
+					 * without reading the shared evdev
+					 * queue. While touching, keep the grab
+					 * decision on the cached fullscreen
+					 * verdict and skip /proc scans and the
+					 * `dumpsys window displays` focus
+					 * probe that would otherwise spawn
+					 * every U2604_FOCUS_INTERVAL_MS during
+					 * a 3-finger swipe.
+					 */
+					if (g_ev_fd >= 0)
+						g_tp_busy =
+							tp_touch_active_ioctl(g_ev_fd);
+					else
+						g_tp_busy = 0;
+					if (!g_tp_busy)
+						update_anland(0);
+
+					if (g_ev_fd >= 0) {
+						struct stat st;
+						if (stat(g_dev_path, &st) < 0) {
+							logmsg("device node %s vanished",
+							       g_dev_path);
+							do_ungrab("device vanished");
+							g_dev_found = 0;
+							g_dev_path[0] = '\0';
+							g_dev_name[0] = '\0';
+							force_disc = 1;
+						}
+					}
+
+					if (force_disc) {
 						discover_device();
-						g_last_disc_ms = now;
+						g_last_disc_ms = mono_ms();
+					} else if (!g_dev_found || g_ev_fd < 0) {
+						int64_t now = mono_ms();
+						if (should_discover(now,
+								    g_last_disc_ms, 1,
+								    0)) {
+							discover_device();
+							g_last_disc_ms = now;
+						}
 					}
 				}
-			}
 
-			{
-				int want = g_enabled && g_client_fd >= 0 &&
-					   g_anland_fg && g_screen_on;
+				{
+					int want = g_enabled && g_client_fd >= 0 &&
+						   g_anland_fg && g_screen_on;
 
-				if (want && g_ev_fd < 0)
-					try_grab();
-				else if (!want && g_ev_fd >= 0) {
-					const char *why =
-						!g_enabled ? "disabled" :
-						g_client_fd < 0 ? "no client" :
-						!g_anland_fg ? "anland not foreground" :
-							       "screen off";
-					do_ungrab(why);
+					if (want && g_ev_fd < 0)
+						try_grab();
+					else if (!want && g_ev_fd >= 0) {
+						const char *why =
+							!g_enabled ? "disabled" :
+							g_client_fd < 0 ? "no client" :
+							!g_anland_fg ? "anland not foreground" :
+								       "screen off";
+						do_ungrab(why);
+					}
 				}
 			}
 		} else {

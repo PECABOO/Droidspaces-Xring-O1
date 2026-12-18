@@ -7,36 +7,186 @@
  * (js/ui/swipeTracker.js + js/ui/workspaceAnimation.js, both inside
  * /usr/lib/gnome-shell/libshell-18.so as a GResource).
  *
- * The "cooldown" between consecutive switches comes from three things there:
+ * 3-finger audit / Stage B-PC changes (zero mutter rebuild):
  *
- *  1. SwipeTracker._endGesture() derives the settle duration from the gesture
- *     velocity and clamps it to [MIN_ANIMATION_DURATION=100ms,
- *     MAX_ANIMATION_DURATION*log2(1+nPoints)] i.e. 100..400ms.
+ *  1. GNOME's TouchpadSwipeGesture divides gesture deltas by its fixed
+ *     TOUCHPAD_BASE_WIDTH=400 / HEIGHT=300 and its SwipeTracker's EventHistory
+ *     appends raw deltas while _getEndProgress() treats the resulting velocity
+ *     as progress/ms. That unit mismatch plus a 150ms history window that can
+ *     be emptied by a late END (libinput's 100ms finger-switch debounce /
+ *     trailing zero-delta release ticks) makes a flick lose momentum and snap
+ *     back. This extension shadows the tracker instance's _updateGesture,
+ *     _getEndProgress, _endGesture and _history with a physics-consistent
+ *     progress-space implementation:
+ *       - progress += delta * touchpadSpeed / distance  (bridge emits
+ *         geometry-derived units with 2.5x deadzone compression; default
+ *         touchpadSpeed=0.4 restores exact 1:1 full-travel progress)
+ *       - velocity is computed in progress/ms from nonzero motion samples
+ *         only; trailing zero-delta updates and late END timestamps are
+ *         clamped/ignored so a flick keeps its momentum on lift-off
+ *       - flick threshold + velocity multiplier + cancel threshold are
+ *         explicit settings (defaults 0.0012 progress/ms, 1.15, 0.12)
+ *       - projection uses the physical decay time tau=-1/ln(0.997)=333ms
  *
- *  2. WorkspaceAnimationController._switchWorkspaceEnd() and animateSwitch()
- *     set this._swipeTracker.enabled = false before animating and only
- *     re-enable it from the animation's onComplete. The tracker is therefore
- *     deaf for the whole settle. windowManager._shouldAnimate() additionally
- *     returns false while _switchData.gestureActive, suppressing the normal
- *     window animations on top of the workspace one.
+ *  2. T35 verification: org.gnome.desktop.interface enable-animations=false
+ *     does NOT degrade 1:1 drag tracking. WorkspaceAnimationController
+ *     _switchWorkspaceUpdate sets MonitorGroup.progress directly (JS property
+ *     setter, no easing), and Gesture updates never call adjustAnimationTime.
+ *     enable-animations=false only makes the post-lift settle duration 0 via
+ *     environment.js _easeAnimatableProperty(); the workspace activates
+ *     synchronously and the first frame is still 1:1. This extension therefore
+ *     keeps animations off and publishes its state with a 30s timer (T35
+ *     cannot match the old 1s string, so it skips cleanly and leaves the 30s
+ *     idle cadence untouched).
  *
- *  3. A new gesture is only accepted again once that animation has finished.
- *
- * This extension (a) caps the settle at `settle-ms`, (b) lets a new swipe
- * interrupt a settle that is still running instead of being dropped, and
- * (c) re-arms the tracker as soon as the fingers lift. Every change goes
- * by replacing the two handler properties on the controller instance (they are
- * bound in its constructor, so prototype overrides would be inert) and are
- * restored exactly in disable().
+ *  3. Existing settle cap / interruptible switch logic is preserved.
  */
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const SCHEMA_ID = 'org.gnome.shell.extensions.snappy-swipe-u2604';
+
+// >>> TP-PURE-MATH-BEGIN
+const TP_BASE_WIDTH = 400;
+const TP_BASE_HEIGHT = 300;
+const TP_DECEL = 0.997;
+const TP_TAU_MS = -1.0 / Math.log(TP_DECEL);
+const TP_ANIMATION_BASE_VELOCITY = 0.002; // progress/ms
+const TP_MIN_ANIMATION_MS = 100;
+const TP_MAX_ANIMATION_MS = 400;
+const TP_MAX_TAIL_MS = 24;
+const TP_HISTORY_WINDOW_MS = 150;
+const TP_NOMINAL_FRAME_MS = 8;
+const TP_STATE_SCROLLING = 1;
+
+function tpClamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+}
+
+function tpProgressDelta(rawDelta, distance, touchpadSpeed) {
+    if (!Number.isFinite(rawDelta) || !Number.isFinite(distance) ||
+        distance <= 0)
+        return 0;
+    return rawDelta * touchpadSpeed / distance;
+}
+
+function tpProjectEndProgress(progress, velocity, bounds, threshold,
+    cancelThreshold, cancelProgress, velocityMultiplier, nearestProgress) {
+    if (!Number.isFinite(velocity) || Math.abs(velocity) < threshold) {
+        if (Math.abs(progress - cancelProgress) < cancelThreshold)
+            return cancelProgress;
+        return nearestProgress;
+    }
+    const vEff = velocity * velocityMultiplier;
+    const absV = Math.abs(vEff);
+    const pos = progress + Math.sign(vEff) * absV * TP_TAU_MS;
+    return tpClamp(pos, bounds[0], bounds[1]);
+}
+
+class TouchpadProgressHistory {
+    constructor(getTouchpadSpeed, getBaseDistance) {
+        this._getTouchpadSpeed = getTouchpadSpeed;
+        this._getBaseDistance = getBaseDistance;
+        this._baseDistance = TP_BASE_WIDTH;
+        this._data = [];
+    }
+
+    reset() {
+        this._data = [];
+    }
+
+    setBaseDistance(distance) {
+        if (Number.isFinite(distance) && distance > 0)
+            this._baseDistance = distance;
+    }
+
+    append(time, delta) {
+        const d = Number.isFinite(delta) ? delta : 0;
+        const t = Number.isFinite(time) ? time : 0;
+        this._data.push({time: t, delta: d});
+        if (this._data.length > 256)
+            this._data.splice(0, this._data.length - 256);
+    }
+
+    _progressDelta(entry) {
+        return entry.delta * this._getTouchpadSpeed() / this._baseDistance;
+    }
+
+    trim(endTime) {
+        if (!this._data.length)
+            return;
+        let lastMotionTime = -1;
+        for (let i = this._data.length - 1; i >= 0; i--) {
+            if (this._progressDelta(this._data[i]) !== 0) {
+                lastMotionTime = this._data[i].time;
+                break;
+            }
+        }
+        let effectiveEnd = Number.isFinite(endTime) ? endTime : 0;
+        if (lastMotionTime >= 0) {
+            const gap = effectiveEnd - lastMotionTime;
+            // libinput only ends a swipe immediately when all fingers lift;
+            // a delayed END (finger-switch debounce) sits <150ms after the
+            // last motion and is clamped to a nominal tail so the 150ms
+            // velocity window keeps the real motion. A genuinely stationary
+            // hold (>150ms) is left alone and decays to zero velocity.
+            if (gap > TP_MAX_TAIL_MS && gap <= TP_HISTORY_WINDOW_MS)
+                effectiveEnd = lastMotionTime + TP_MAX_TAIL_MS;
+        }
+        const cutoff = effectiveEnd - TP_HISTORY_WINDOW_MS;
+        let start = 0;
+        while (start < this._data.length && this._data[start].time < cutoff)
+            start++;
+        if (start >= this._data.length)
+            start = Math.max(0, this._data.length - 1);
+        this._data.splice(0, start);
+    }
+
+    calculateVelocity() {
+        if (!this._data.length)
+            return 0;
+        let first = -1;
+        let last = -1;
+        let sum = 0;
+        let lastNonZero = -1;
+        for (let i = 0; i < this._data.length; i++) {
+            const p = this._progressDelta(this._data[i]);
+            if (p !== 0)
+                lastNonZero = i;
+        }
+        if (lastNonZero < 0)
+            return 0;
+        for (let i = 0; i <= lastNonZero; i++) {
+            const p = this._progressDelta(this._data[i]);
+            if (first < 0 && p === 0)
+                continue;
+            if (first < 0)
+                first = i;
+            last = i;
+            sum += p;
+        }
+        if (first < 0)
+            return 0;
+        const period = this._data[last].time - this._data[first].time;
+        if (period <= 0) {
+            // Single motion sample (or begin+update same millisecond): treat
+            // it as one nominal 125Hz frame so a short flick still has speed.
+            const nonzeroCount = this._data
+                .slice(first, lastNonZero + 1)
+                .filter(e => this._progressDelta(e) !== 0).length;
+            if (nonzeroCount <= 1)
+                return sum / TP_NOMINAL_FRAME_MS;
+            return sum / (nonzeroCount * TP_NOMINAL_FRAME_MS);
+        }
+        return sum / period;
+    }
+}
+// <<< TP-PURE-MATH-END
 
 export default class SnappySwipeExtension extends Extension {
     enable() {
@@ -57,13 +207,8 @@ export default class SnappySwipeExtension extends Extension {
         this._stateTimerId = 0;
         this._hooked = false;
         this._begins = 0;
-        const tk = this._ctrl ? this._ctrl._swipeTracker : null;
-        if (tk && this._trackerIds) {
-            this._trackerIds.forEach(id => tk.disconnect(id));
-            this._trackerIds = [];
         this._settleSeen = 0;
         this._capped = 0;
-        }
         this._phaseCounts = {};
         this._sampleUpdates = 0;
         this._trackerIds = [];
@@ -71,12 +216,18 @@ export default class SnappySwipeExtension extends Extension {
         this._tkUpdate = 0;
         this._tkEnd = 0;
         this._tkProgress = 0;
+        this._patchedTrackers = [];
+        this._touchpadGestureTracked = 0;
 
         this._settingsIds = [
             this._settings.connect('changed::enabled', () => this._writeState()),
             this._settings.connect('changed::settle-ms', () => this._writeState()),
             this._settings.connect('changed::interruptible', () => this._writeState()),
             this._settings.connect('changed::rearm-on-lift', () => this._writeState()),
+            this._settings.connect('changed::touchpad-speed', () => this._writeState()),
+            this._settings.connect('changed::velocity-multiplier', () => this._writeState()),
+            this._settings.connect('changed::cancel-threshold', () => this._writeState()),
+            this._settings.connect('changed::flick-threshold', () => this._writeState()),
         ];
 
         this._hooked = this._install();
@@ -119,11 +270,12 @@ export default class SnappySwipeExtension extends Extension {
 
         this._writeState();
         /*
-         * Refresh the snapshot periodically: the shell's workspace count and
-         * action mode change without any signal we can rely on, and the
-         * verification harness needs a value it can trust.
+         * Refresh the snapshot periodically. T35 perf-trim throttles this
+         * 1s timer to 30s by string match; we ship 30s directly so T35 leaves
+         * it untouched and the idle cadence stays zero-added-wakeups beyond
+         * one 30s snapshot.
          */
-        this._stateTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+        this._stateTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
             this._writeState();
             return GLib.SOURCE_CONTINUE;
         });
@@ -133,6 +285,17 @@ export default class SnappySwipeExtension extends Extension {
 
     disable() {
         this._remove();
+        for (const entry of this._patchedTrackers) {
+            try {
+                entry.tracker._updateGesture = entry.origUpdateGesture;
+                entry.tracker._getEndProgress = entry.origGetEndProgress;
+                entry.tracker._endGesture = entry.origEndGesture;
+                entry.tracker._history = entry.origHistory;
+            } catch (e) {
+                /* tracker already destroyed; nothing to undo */
+            }
+        }
+        this._patchedTrackers = [];
         if (this._stateTimerId) {
             GLib.source_remove(this._stateTimerId);
             this._stateTimerId = 0;
@@ -169,6 +332,124 @@ export default class SnappySwipeExtension extends Extension {
         return wm._workspaceAnimation ?? null;
     }
 
+    _touchpadSpeed() {
+        if (!this._settings)
+            return 0.4;
+        return this._settings.get_double('touchpad-speed');
+    }
+
+    _velocityMultiplier() {
+        if (!this._settings)
+            return 1.15;
+        return this._settings.get_double('velocity-multiplier');
+    }
+
+    _cancelThreshold() {
+        if (!this._settings)
+            return 0.12;
+        return this._settings.get_double('cancel-threshold');
+    }
+
+    _flickThreshold() {
+        if (!this._settings)
+            return 0.0012;
+        return this._settings.get_double('flick-threshold');
+    }
+
+    _patchTracker(tracker) {
+        if (!tracker || typeof tracker._updateGesture !== 'function' ||
+            typeof tracker._getEndProgress !== 'function' ||
+            typeof tracker._endGesture !== 'function')
+            return;
+        if (this._patchedTrackers.some(e => e.tracker === tracker))
+            return;
+
+        const self = this;
+        const origUpdateGesture = tracker._updateGesture;
+        const origGetEndProgress = tracker._getEndProgress;
+        const origEndGesture = tracker._endGesture;
+        const origHistory = tracker._history;
+
+        const isVertical = () => tracker.orientation === Clutter.Orientation.VERTICAL;
+        const baseDistance = () => isVertical() ? TP_BASE_HEIGHT : TP_BASE_WIDTH;
+        const history = new TouchpadProgressHistory(
+            () => self._touchpadSpeed(), baseDistance);
+        history.setBaseDistance(baseDistance());
+
+        tracker._history = history;
+        tracker._updateGesture = function (delta, distance) {
+            if (this._state !== TP_STATE_SCROLLING)
+                return;
+            const dist = Number.isFinite(distance) && distance > 0
+                ? distance : baseDistance();
+            if (this._history && this._history.setBaseDistance)
+                this._history.setBaseDistance(dist);
+            const pDelta = tpProgressDelta(delta, dist, self._touchpadSpeed());
+            this._progress += pDelta;
+            this._progress = tpClamp(this._progress,
+                ...this._getBounds(this._initialProgress));
+            this.emit('update', this._progress);
+        };
+        tracker._getEndProgress = function (velocity, distance, isTouchpad) {
+            if (!isTouchpad)
+                return origGetEndProgress.call(this, velocity, distance, false);
+            if (this._cancelled)
+                return this._cancelProgress;
+            const nearest = this._snapPoints[
+                this._findClosestPoint(this._progress)];
+            const v = Number.isFinite(velocity) ? velocity : 0;
+            const vEff = v * self._velocityMultiplier();
+            const projected = tpProjectEndProgress(
+                this._progress, v,
+                this._getBounds(this._initialProgress),
+                self._flickThreshold(),
+                self._cancelThreshold(),
+                this._cancelProgress,
+                self._velocityMultiplier(),
+                nearest);
+            if (Math.abs(v) < self._flickThreshold())
+                return projected;
+            const index = this._findPointForProjection(projected, vEff);
+            return this._snapPoints[index];
+        };
+        tracker._endGesture = function (velocity, distance, isTouchpad) {
+            if (this._state !== TP_STATE_SCROLLING)
+                return;
+            if ((this._allowedModes & Main.actionMode) === 0 || !this.enabled) {
+                this._interrupt();
+                return;
+            }
+            if (!isTouchpad) {
+                origEndGesture.call(this, velocity, distance, false);
+                return;
+            }
+            const v = Number.isFinite(velocity) ? velocity : 0;
+            const endProgress = this._getEndProgress(v, distance, true);
+            const vEff = v * self._velocityMultiplier();
+            const delta = endProgress - this._progress;
+            let duration = 0;
+            if (Math.abs(delta) > 1e-6) {
+                const speed = Math.max(Math.abs(vEff),
+                    TP_ANIMATION_BASE_VELOCITY);
+                const nPoints = Math.max(1, Math.ceil(Math.abs(delta)));
+                const maxDuration = TP_MAX_ANIMATION_MS *
+                    Math.log2(1 + nPoints);
+                duration = tpClamp(Math.abs(delta) / speed * 3,
+                    TP_MIN_ANIMATION_MS, maxDuration);
+            }
+            this._reset();
+            this.emit('end', duration, endProgress);
+        };
+
+        this._patchedTrackers.push({
+            tracker,
+            origUpdateGesture,
+            origGetEndProgress,
+            origEndGesture,
+            origHistory,
+        });
+    }
+
     /*
      * Where the cooldown actually lives
      * ---------------------------------
@@ -178,21 +459,8 @@ export default class SnappySwipeExtension extends Extension {
      *     swipeTracker.connect('end',   this._switchWorkspaceEnd.bind(this));
      *
      * so replacing either method - on the prototype or on the instance - has no
-     * effect on the already-bound copy the signal holds. Measured proof: with
-     * both replaced, gnome-shell still switched workspaces and the overrides
-     * were never entered.
-     *
-     * What does work is attaching our own handlers to the same signals. They run
-     * after GNOME's (which were connected first, when the controller was built
-     * during WindowManager init), so we can act on the state GNOME just left
-     * behind:
-     *
-     *   'begin' -> cap the settle animation of the groups GNOME just created
-     *   'end'   -> re-enable the swipe tracker, which GNOME disabled before
-     *              animating and would only re-enable in the animation's
-     *              onComplete 100-400ms later
-     *
-     * Both changes are removed in disable().
+     * effect on the already-bound copy the signal holds. We attach our own
+     * handlers to the same signals. They run after GNOME's.
      */
     _install() {
         const controller = this._controller();
@@ -206,6 +474,14 @@ export default class SnappySwipeExtension extends Extension {
         const self = this;
         this._ctrl = controller;
 
+        this._patchTracker(tracker);
+        try {
+            if (Main.overview?._swipeTracker)
+                this._patchTracker(Main.overview._swipeTracker);
+        } catch (e) {
+            /* overview tracker optional */
+        }
+
         this._trackerIds = [
             tracker.connect('begin', () => {
                 self._begins++;
@@ -213,12 +489,8 @@ export default class SnappySwipeExtension extends Extension {
                  * Finish any switch that is still settling *properly* before the
                  * new gesture starts. Removing the transitions instead would be
                  * wrong: the animation's onComplete is what calls
-                 * newWs.activate(), so cancelling it leaves the workspace
-                 * manager pointing at a switch that never completes and every
-                 * later swipe is dropped. _finishWorkspaceSwitch() does the
-                 * bookkeeping (unredirect, pop modal, destroy groups) and
-                 * clears this._switchData, which is what lets
-                 * _switchWorkspaceBegin build a fresh one.
+                 * ws.activate(), so cancelling it leaves the workspace manager
+                 * pointing at a switch that never completes.
                  */
                 if (self._settings.get_boolean('interruptible') &&
                     controller._switchData &&
@@ -254,13 +526,16 @@ export default class SnappySwipeExtension extends Extension {
                             + `gap=${gap < 0 ? 'first' : `${Math.round(gap)}ms`} `
                             + `endProgress=${endProgress}`);
                 /*
-                 * Deliberately no tracker.enabled = true here. GNOME disables
-                 * the tracker before animating and re-enables it from the
-                 * animation's onComplete; forcing it back on early would let a
-                 * new gesture start while _switchData is still marked
-                 * gestureActivated. Capping the duration already shortens that
-                 * window to settle-ms.
+                 * No tracker.enabled = true here: GNOME 50's
+                 * _switchWorkspaceEnd does not disable the tracker, and
+                 * _switchData.gestureActivated must stay coherent until the
+                 * settle finishes (or is interrupted by the next 'begin').
+                 * Under T35 enable-animations=false the settle completes
+                 * synchronously, so _switchData is already cleared anyway.
                  */
+                if (self._settings.get_boolean('rearm-on-lift') &&
+                    !t.enabled && !controller._switchData)
+                    t.enabled = true;
             }),
         ];
 
@@ -271,9 +546,10 @@ export default class SnappySwipeExtension extends Extension {
     /*
      * Cap the settle animation. MonitorGroup is a plain St.Widget subclass and
      * its ease_property() is what _switchWorkspaceEnd() uses for each monitor,
-     * including the onComplete that activates the new workspace - so shortening
-     * the duration keeps that bookkeeping intact, unlike removing the
-     * transition. The override is installed once and restored in _remove().
+     * including the onComplete that activates the new workspace. Under T35
+     * enable-animations=false, environment.js maps this duration to 0 and
+     * completes synchronously; the cap is harmless and still helps with
+     * animations enabled.
      */
     _capSettle(controller) {
         if (this._mgProto || !this._settings.get_boolean('enabled'))
@@ -313,9 +589,7 @@ export default class SnappySwipeExtension extends Extension {
     }
 
     /*
-     * Undo everything _install()/_capSettle() did. The tracker signals and the
-     * MonitorGroup override are the only things this extension changes; the
-     * controller instance itself is left exactly as GNOME built it.
+     * Undo everything _install()/_capSettle() did.
      */
     _remove() {
         if (this._mgProto && this._mgOriginal) {
@@ -338,6 +612,15 @@ export default class SnappySwipeExtension extends Extension {
         this._hooked = false;
     }
 
+    _animationsEnabled() {
+        try {
+            const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            return iface.get_boolean('enable-animations');
+        } catch (e) {
+            return null;
+        }
+    }
+
     /*
      * State file for automated verification: the journal is awkward to read
      * from outside the session, and org.gnome.Shell.Eval is disabled on
@@ -349,11 +632,18 @@ export default class SnappySwipeExtension extends Extension {
         try {
             const path = GLib.build_filenamev(
                 [GLib.get_user_runtime_dir(), 'snappy-swipe-state.json']);
+            const anims = this._animationsEnabled();
             const data = {
                 enabled: this._settings.get_boolean('enabled'),
                 settle_ms: this._settings.get_int('settle-ms'),
                 interruptible: this._settings.get_boolean('interruptible'),
                 rearm_on_lift: this._settings.get_boolean('rearm-on-lift'),
+                touchpad_speed: this._touchpadSpeed(),
+                velocity_multiplier: this._velocityMultiplier(),
+                cancel_threshold: this._cancelThreshold(),
+                flick_threshold: this._flickThreshold(),
+                animations_enabled: anims,
+                trackers_patched: this._patchedTrackers.length,
                 switches: this._switches,
                 interrupts: this._interrupts,
                 last_gnome_duration_ms: Math.round(this._lastGnomeDuration),

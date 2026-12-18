@@ -11,7 +11,7 @@
       <range min="0" max="400"/>
       <default>150</default>
       <summary>Settle animation duration in milliseconds</summary>
-      <description>How long the workspace settle animation runs after the fingers lift. GNOME's own value is velocity dependent and clamped to 100-400ms.</description>
+      <description>How long the workspace settle animation runs after the fingers lift. GNOME's own value is velocity dependent and clamped to 100-400ms. Under T35 enable-animations=false the settle is instant regardless of this value.</description>
     </key>
     <key name="interruptible" type="b">
       <default>true</default>
@@ -20,8 +20,32 @@
     </key>
     <key name="rearm-on-lift" type="b">
       <default>true</default>
-      <summary>Re-arm the swipe tracker as soon as the fingers lift</summary>
-      <description>GNOME re-enables the workspace swipe tracker only after the settle animation completes, which is what makes back-to-back swipes feel blocked.</description>
+      <summary>Re-arm the swipe tracker after the settle if no switch is active</summary>
+      <description>GNOME 50 does not disable the workspace tracker during a gesture settle, but other animation paths do; this safely re-enables it once no switch data is pending.</description>
+    </key>
+    <key name="touchpad-speed" type="d">
+      <range min="0.05" max="2.0"/>
+      <default>0.4</default>
+      <summary>Touchpad gesture speed multiplier</summary>
+      <description>Multiplier applied to bridge gesture deltas. The bridge emits geometry-derived units with a 2.5x deadzone-compression gain, so 0.4 restores exact 1:1 full-touchpad-travel progress: 400 raw units at the touchpad geometry map to one full workspace/overview.</description>
+    </key>
+    <key name="velocity-multiplier" type="d">
+      <range min="0.5" max="3.0"/>
+      <default>1.15</default>
+      <summary>Flick velocity multiplier</summary>
+      <description>Scales the lift-off velocity before the physical deceleration projection (tau = -1/ln(0.997) = 333ms). Keeps a fast flick advancing to the next workspace instead of snapping back.</description>
+    </key>
+    <key name="cancel-threshold" type="d">
+      <range min="0.0" max="0.5"/>
+      <default>0.12</default>
+      <summary>Cancel distance threshold (progress fraction)</summary>
+      <description>A low-velocity release within this fraction of the initial snap point cancels back, avoiding accidental micro-switches from jitter.</description>
+    </key>
+    <key name="flick-threshold" type="d">
+      <range min="0.0002" max="0.01"/>
+      <default>0.0012</default>
+      <summary>Minimum flick velocity in progress/ms</summary>
+      <description>Below this velocity the release snaps to the nearest point (or cancels); above it the flick projects by velocity * velocity-multiplier * 333ms. 0.0012 progress/ms corresponds to a 20% workspace drag in ~165ms.</description>
     </key>
     <key name="verbose" type="b">
       <default>false</default>

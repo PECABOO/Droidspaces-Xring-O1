@@ -1,27 +1,47 @@
 /*
- * u2604-gpufreq-boostd.c (v3.0) — Frequency-weighted Lazy on-demand GPU + DDR + L3
+ * u2604-gpufreq-boostd.c (v3.2) — Frequency-weighted Lazy on-demand GPU + DDR + L3
  * boost daemon for XRING O1 (Xiaomi Pad 7 Ultra / Mali-G925-Immortalis MC16).
  *
- * Key v3.0 upgrades over v2.1:
- *  - On-demand 1200 MHz GPU unlock in BOOST_HIGH:
- *      Temporarily lowers /sys/devices/virtual/thermal/thermal_message/devfreq_gpu_limit
- *      from stock (2 -> 960 MHz cap) to 0 and raises gpufreq/max_freq to 1200 MHz
- *      ONLY while in BOOST_HIGH and within strict dual-sensor thermal limits.
- *      Immediately restores stock limit & max_freq on step-down, idle, screen-off,
- *      thermal throttle, disable, or signal exit.
+ * v3.2 upgrade (hardware-calibrated thermal safety, PC unit-testable):
+ *  - XRING O1 fail-closed SoC + battery thermal guards aligned with the
+ *    XringThermalLevelCore / PlanCDvfsPolicyV95 hardware contract:
+ *      * SoC  >= 75.0 C disables boost, resume <= 72.0 C (3 C hysteresis)
+ *      * batt >= 41.0 C disables boost, resume <= 40.0 C (1 C hysteresis)
+ *    Battery temperature is read from the battery thermal zone when present,
+ *    otherwise from /sys/class/power_supply/battery/temp (0.1 C units, with a
+ *    millidegree fallback).
+ *  - Explicit thermal hysteresis latches for the GPU/shell boost gates so the
+ *    daemon cannot flap between BOOST_MED/BOOST_HIGH at a threshold crossing:
+ *      * gpu-ss-max 72 C drop / 71 C resume, 76 C medium drop / 75 C resume
+ *      * shell-thermal 42 C drop / 41 C resume, 44 C medium drop / 43 C resume
+ *      * existing hard cutoff 78 C server / 45 C shell with 68 C / 40 C recovery
+ *  - ST_BOOST_MED now demotes when its thermal gate is exceeded instead of
+ *    staying boosted until the hard cutoff.
+ *  - `--root DIR` prefixes all sysfs/flag/container-mount paths so the exact
+ *    production binary can be exercised against a fake sysfs tree on the PC.
+ *  - Status file reports soc/batt temperatures, container_up, guard latch and
+ *    thermal_guard_reason for live auditing.
+ *
+ * Retains v3.0/v2.1 behavior:
+ *  - On-demand 1200 MHz GPU unlock in BOOST_HIGH (sustainable non-turbo ceiling
+ *    from the XRING O1 OPP table, 208.9-1497 MHz, stock cap 960 MHz):
+ *    temporarily lowers devfreq_gpu_limit (2 -> 0) and raises gpufreq max_freq
+ *    to 1200 MHz only while in BOOST_HIGH and within strict thermal limits;
+ *    restores stock limit/max_freq immediately on step-down, idle, screen-off,
+ *    thermal guard, disable, or signal exit.
  *  - Coordinated DDR & L3 bus boost:
  *      BOOST_MED:  GPU 806.4 MHz | DDR min 6400 MHz | L3 min 1132.8 MHz
  *      BOOST_HIGH: GPU 1200 MHz  | DDR min 9600 MHz | L3 min 1593.6 MHz
  *      IDLE / ACTIVE_DVFS / COOLDOWN / DISABLED / screen-off:
  *                  strictly restores captured stock DDR min & L3 min.
- *  - Retains v2.1 frequency-weighted demand (zero idle ping-pong), wide hysteresis,
- *    screen-off awareness, dual thermal guardrails (gpu-ss-max & shell-thermal),
- *    and optional .no-1200 cap flag for 960 MHz ceiling fallback.
+ *  - Frequency-weighted demand (zero idle ping-pong), wide hysteresis,
+ *    screen-off awareness, container-stopped idle, optional .no-1200 cap flag.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,6 +68,17 @@
 #define PATH_BACKLIGHT    "/sys/class/backlight/panel0-backlight/brightness"
 #define PATH_CONTAINER_PIDFILE "/data/local/Droidspaces/Pids/ubuntu2604.pid"
 #define PATH_CONTAINER_MOUNT   "/mnt/Droidspaces/ubuntu2604/proc/1"
+#define PATH_BATTERY_TEMP "/sys/class/power_supply/battery/temp"
+
+#define DEFAULT_STATUS_PATH        "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.status"
+#define DEFAULT_PIDFILE            "/data/adb/u2604-mali-host/gpufreq-boost.pid"
+#define DEFAULT_DISABLE_FLAG1      "/data/adb/u2604-mali-host/gpufreq-boost.disabled"
+#define DEFAULT_DISABLE_FLAG2      "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.disabled"
+#define DEFAULT_NO1200_FLAG1       "/data/adb/u2604-mali-host/gpufreq-boost.no-1200"
+#define DEFAULT_NO1200_FLAG2       "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.no-1200"
+
+#define PATH_BUF          1024
+#define ZONE_PATH_BUF     2048
 
 #define FREQ_BOOST_MED        806400000LL
 #define FREQ_BOOST_HIGH_CAP   960000000LL
@@ -76,16 +107,31 @@
 #define HOLD_HIGH_EXIT_MS         1000ULL
 #define BOOST_REENTRY_COOLDOWN_MS 1000ULL
 
-/* Thermal thresholds (millidegrees C) */
-#define GPU_TEMP_HIGH_MAX_MC     72000
-#define GPU_TEMP_MED_MAX_MC      76000
-#define GPU_TEMP_CUTOFF_MC       78000
-#define GPU_TEMP_RECOVER_MC      68000
+/* Conservative GPU/shell boost gates (millidegrees C) */
+#define GPU_TEMP_HIGH_MAX_MC      72000
+#define GPU_TEMP_HIGH_RESUME_MC   71000 /* 1 C hysteresis */
+#define GPU_TEMP_MED_MAX_MC       76000
+#define GPU_TEMP_MED_RESUME_MC    75000 /* 1 C hysteresis */
+#define GPU_TEMP_CUTOFF_MC        78000
+#define GPU_TEMP_RECOVER_MC       68000
 
-#define SHELL_TEMP_HIGH_MAX_MC   42000
-#define SHELL_TEMP_MED_MAX_MC    44000
-#define SHELL_TEMP_CUTOFF_MC     45000
-#define SHELL_TEMP_RECOVER_MC    40000
+#define SHELL_TEMP_HIGH_MAX_MC    42000
+#define SHELL_TEMP_HIGH_RESUME_MC 41000 /* 1 C hysteresis */
+#define SHELL_TEMP_MED_MAX_MC     44000
+#define SHELL_TEMP_MED_RESUME_MC  43000 /* 1 C hysteresis */
+#define SHELL_TEMP_CUTOFF_MC      45000
+#define SHELL_TEMP_RECOVER_MC     40000
+
+/* XRING O1 hardware-contract fail-closed guards (millidegrees C):
+ * XringThermalLevelCore / PlanCDvfsPolicyV95Core:
+ *   SoC  >= 75 C fail-closed, resume <= 72 C
+ *   batt >= 41 C fail-closed, resume <= 40 C
+ * The upstream warning/critical trips (SoC 90/95/108, GPU 85/90/110,
+ * batt 42/45/48 critical 52 C) are well above these user-space gates. */
+#define SOC_TEMP_FAIL_MC          75000
+#define SOC_TEMP_RESUME_MC        72000
+#define BATT_TEMP_FAIL_MC         41000
+#define BATT_TEMP_RESUME_MC       40000
 
 enum boost_state {
     ST_IDLE = 0,
@@ -96,7 +142,39 @@ enum boost_state {
     ST_DISABLED,
 };
 
+struct thermal_latches {
+    bool high;
+    bool med;
+};
+
+struct status_info {
+    enum boost_state st;
+    long long util_raw;
+    long long util;
+    long long demand_mhz;
+    long long cur_freq;
+    long long max_freq;
+    long long gpu_limit;
+    long long ddr_cur;
+    long long l3_cur;
+    long long gpu_temp;
+    long long shell_temp;
+    long long soc_temp;
+    long long batt_temp;
+    bool screen_off;
+    bool cap_960;
+    bool container_up;
+    bool thermal_guard;
+    bool high_latched;
+    bool med_latched;
+    const char *guard_reason;
+    uint64_t boost_entries;
+    uint64_t high_entries;
+    uint64_t thermal_throttles;
+};
+
 static volatile sig_atomic_t g_stop = 0;
+static char g_root[PATH_MAX];
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -116,7 +194,22 @@ static void sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
-static bool read_ll(const char *path, long long *out) {
+static bool make_path(char *out, size_t out_sz, const char *suffix) {
+    size_t rlen, slen;
+    if (!out || out_sz == 0 || !suffix) return false;
+    rlen = strlen(g_root);
+    slen = strlen(suffix);
+    if (rlen + slen + 1 > out_sz) {
+        out[0] = '\0';
+        return false;
+    }
+    memcpy(out, g_root, rlen);
+    memcpy(out + rlen, suffix, slen);
+    out[rlen + slen] = '\0';
+    return true;
+}
+
+static bool read_ll_raw(const char *path, long long *out) {
     if (!path || !path[0]) return false;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -132,8 +225,18 @@ static bool read_ll(const char *path, long long *out) {
     return true;
 }
 
-static bool write_ll(const char *path, long long val) {
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
+static bool read_sysfs(const char *suffix, long long *out) {
+    char path[PATH_BUF];
+    if (!make_path(path, sizeof(path), suffix)) return false;
+    return read_ll_raw(path, out);
+}
+
+static bool write_ll_raw(const char *path, long long val) {
+    /* Real sysfs attributes replace their whole value on write. When running
+     * against a fake regular-file tree (--root) truncate first so shorter
+     * values do not leave stale digits behind. */
+    int flags = O_WRONLY | O_CLOEXEC | (g_root[0] ? O_TRUNC : 0);
+    int fd = open(path, flags);
     if (fd < 0) return false;
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%lld\n", val);
@@ -142,30 +245,130 @@ static bool write_ll(const char *path, long long val) {
     return n > 0;
 }
 
-static void find_thermal_zone(const char *want_type, char *out_path, size_t out_sz) {
-    out_path[0] = '\0';
-    DIR *d = opendir("/sys/class/thermal");
-    if (!d) return;
+static bool write_sysfs(const char *suffix, long long val) {
+    char path[PATH_BUF];
+    if (!make_path(path, sizeof(path), suffix)) return false;
+    return write_ll_raw(path, val);
+}
+
+static bool find_thermal_zone(const char *want_type, char *out_path, size_t out_sz) {
+    if (out_sz > 0) out_path[0] = '\0';
+    char dir[PATH_BUF];
+    if (!make_path(dir, sizeof(dir), "/sys/class/thermal")) return false;
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (strncmp(de->d_name, "thermal_zone", 12) != 0) continue;
-        char tpath[320];
-        snprintf(tpath, sizeof(tpath), "/sys/class/thermal/%s/type", de->d_name);
+        char tpath[ZONE_PATH_BUF];
+        int n = snprintf(tpath, sizeof(tpath), "%s/%.200s/type", dir, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(tpath)) continue;
         int fd = open(tpath, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
         char tbuf[64];
-        ssize_t n = read(fd, tbuf, sizeof(tbuf) - 1);
+        ssize_t rn = read(fd, tbuf, sizeof(tbuf) - 1);
         close(fd);
-        if (n <= 0) continue;
-        tbuf[n] = '\0';
-        while (n > 0 && (tbuf[n - 1] == '\n' || tbuf[n - 1] == '\r'))
-            tbuf[--n] = '\0';
+        if (rn <= 0) continue;
+        tbuf[rn] = '\0';
+        while (rn > 0 && (tbuf[rn - 1] == '\n' || tbuf[rn - 1] == '\r'))
+            tbuf[--rn] = '\0';
         if (strcmp(tbuf, want_type) == 0) {
-            snprintf(out_path, out_sz, "/sys/class/thermal/%s/temp", de->d_name);
+            n = snprintf(out_path, out_sz, "%s/%.200s/temp", dir, de->d_name);
+            if (n > 0 && (size_t)n < out_sz) found = true;
             break;
         }
     }
     closedir(d);
+    return found;
+}
+
+static void find_first_thermal_zone(const char *const *types, char *out_path, size_t out_sz) {
+    if (out_sz > 0) out_path[0] = '\0';
+    for (size_t i = 0; types && types[i]; i++) {
+        if (find_thermal_zone(types[i], out_path, out_sz)) return;
+    }
+}
+
+static bool read_temp_mc(const char *path, long long *out_mc) {
+    long long v = 0;
+    if (!path || !path[0] || !read_ll_raw(path, &v)) return false;
+    if (v < -50000 || v > 200000) return false;
+    *out_mc = v;
+    return true;
+}
+
+static bool normalize_battery_temp(long long raw, long long *out_mc) {
+    long long mc;
+    /* Linux power_supply battery temp is 0.1 C on Android kernels; accept a
+     * millidegree reading too in case a bring-up kernel exposes that unit. */
+    if (raw >= -500 && raw <= 1000) mc = raw * 100;
+    else if (raw >= -50000 && raw <= 100000) mc = raw;
+    else return false;
+    if (mc < -40000 || mc > 90000) return false;
+    *out_mc = mc;
+    return true;
+}
+
+static bool read_battery_temp(const char *zone_path, long long *out_mc) {
+    if (read_temp_mc(zone_path, out_mc)) return true;
+    char ps_path[PATH_BUF];
+    long long raw = 0;
+    if (!make_path(ps_path, sizeof(ps_path), PATH_BATTERY_TEMP)) return false;
+    if (!read_ll_raw(ps_path, &raw)) return false;
+    return normalize_battery_temp(raw, out_mc);
+}
+
+/* Returns true when GPU/shell temperatures permit BOOST_HIGH. Once the gate
+ * trips it stays latched until both sensors fall below the resume threshold,
+ * preventing rapid BOOST_HIGH<->BOOST_MED flapping right at the trip point. */
+static bool thermal_high_allowed(long long gpu_mc, long long shell_mc, bool *latched) {
+    if (*latched) {
+        if (gpu_mc >= 0 && gpu_mc < GPU_TEMP_HIGH_RESUME_MC &&
+            shell_mc >= 0 && shell_mc < SHELL_TEMP_HIGH_RESUME_MC) {
+            *latched = false;
+        } else {
+            return false;
+        }
+    }
+    if ((gpu_mc >= GPU_TEMP_HIGH_MAX_MC) || (shell_mc >= SHELL_TEMP_HIGH_MAX_MC)) {
+        *latched = true;
+        return false;
+    }
+    return true;
+}
+
+static bool thermal_med_allowed(long long gpu_mc, long long shell_mc, bool *latched) {
+    if (*latched) {
+        if (gpu_mc >= 0 && gpu_mc < GPU_TEMP_MED_RESUME_MC &&
+            shell_mc >= 0 && shell_mc < SHELL_TEMP_MED_RESUME_MC) {
+            *latched = false;
+        } else {
+            return false;
+        }
+    }
+    if ((gpu_mc >= GPU_TEMP_MED_MAX_MC) || (shell_mc >= SHELL_TEMP_MED_MAX_MC)) {
+        *latched = true;
+        return false;
+    }
+    return true;
+}
+
+static const char *update_hard_guard(bool soc_valid, long long soc_mc,
+                                     bool batt_valid, long long batt_mc,
+                                     bool *latched) {
+    bool trip = (soc_valid && soc_mc >= SOC_TEMP_FAIL_MC) ||
+                (batt_valid && batt_mc >= BATT_TEMP_FAIL_MC);
+    bool safe = (!soc_valid || soc_mc <= SOC_TEMP_RESUME_MC) &&
+                (!batt_valid || batt_mc <= BATT_TEMP_RESUME_MC);
+    if (trip) *latched = true;
+    else if (safe) *latched = false;
+    if (*latched) {
+        if (soc_valid && soc_mc > SOC_TEMP_RESUME_MC) return "soc";
+        if (batt_valid && batt_mc > BATT_TEMP_RESUME_MC) return "batt";
+        return "hard_guard";
+    }
+    return "none";
 }
 
 static const char *state_name(enum boost_state st) {
@@ -202,25 +405,25 @@ static long long g_cur_l3_min   = -1;
 
 static void capture_stock_baselines(void) {
     long long v = 0;
-    if (read_ll(PATH_GPU_LIMIT, &v)) {
+    if (read_sysfs(PATH_GPU_LIMIT, &v)) {
         g_has_gpu_limit = true;
         if (v > 0) g_stock_gpu_limit = v;
     }
-    if (read_ll(PATH_MAX_FREQ, &v) && v > 0 && v < FREQ_BOOST_HIGH_1200) {
+    if (read_sysfs(PATH_MAX_FREQ, &v) && v > 0 && v < FREQ_BOOST_HIGH_1200) {
         g_stock_gpu_max = v;
     }
-    if (read_ll(PATH_DDR_MIN, &v) && v > 0) {
+    if (read_sysfs(PATH_DDR_MIN, &v) && v > 0) {
         g_has_ddr = true;
         if (v < DDR_BOOST_MED) g_stock_ddr_min = v;
     }
-    if (read_ll(PATH_DDR_MAX, &v) && v > 0) {
+    if (read_sysfs(PATH_DDR_MAX, &v) && v > 0) {
         g_ddr_max_avail = v;
     }
-    if (read_ll(PATH_L3_MIN, &v) && v > 0) {
+    if (read_sysfs(PATH_L3_MIN, &v) && v > 0) {
         g_has_l3 = true;
         if (v < L3_BOOST_MED) g_stock_l3_min = v;
     }
-    if (read_ll(PATH_L3_MAX, &v) && v > 0) {
+    if (read_sysfs(PATH_L3_MAX, &v) && v > 0) {
         g_l3_max_avail = v;
     }
 }
@@ -239,31 +442,31 @@ static void apply_hw(long long dvfs_period, long long user_valid, long long user
     /* When unlocking 1200 MHz, raise limit & max_freq BEFORE setting user_freq. */
     if (unlock_1200) {
         if (g_has_gpu_limit && g_cur_glimit != want_glimit) {
-            write_ll(PATH_GPU_LIMIT, want_glimit);
+            write_sysfs(PATH_GPU_LIMIT, want_glimit);
             g_cur_glimit = want_glimit;
         }
         if (g_cur_gmax != want_gmax) {
-            write_ll(PATH_MAX_FREQ, want_gmax);
+            write_sysfs(PATH_MAX_FREQ, want_gmax);
             g_cur_gmax = want_gmax;
         }
     }
 
     if (user_valid == 0) {
         if (g_cur_uvalid != 0) {
-            write_ll(PATH_USER_VALID, 0);
+            write_sysfs(PATH_USER_VALID, 0);
             g_cur_uvalid = 0;
         }
         if (g_cur_ufreq != 0) {
-            write_ll(PATH_USER_FREQ, 0);
+            write_sysfs(PATH_USER_FREQ, 0);
             g_cur_ufreq = 0;
         }
     } else {
         if (g_cur_ufreq != user_freq) {
-            write_ll(PATH_USER_FREQ, user_freq);
+            write_sysfs(PATH_USER_FREQ, user_freq);
             g_cur_ufreq = user_freq;
         }
         if (g_cur_uvalid != 1) {
-            write_ll(PATH_USER_VALID, 1);
+            write_sysfs(PATH_USER_VALID, 1);
             g_cur_uvalid = 1;
         }
     }
@@ -271,24 +474,24 @@ static void apply_hw(long long dvfs_period, long long user_valid, long long user
     /* When locking back to stock 960 MHz ceiling, restore limit & max_freq AFTER lowering user_freq. */
     if (!unlock_1200) {
         if (g_has_gpu_limit && g_cur_glimit != want_glimit) {
-            write_ll(PATH_GPU_LIMIT, want_glimit);
+            write_sysfs(PATH_GPU_LIMIT, want_glimit);
             g_cur_glimit = want_glimit;
         }
         if (g_cur_gmax != want_gmax) {
-            write_ll(PATH_MAX_FREQ, want_gmax);
+            write_sysfs(PATH_MAX_FREQ, want_gmax);
             g_cur_gmax = want_gmax;
         }
     }
 
     if (g_cur_dvfs != dvfs_period) {
-        write_ll(PATH_DVFS_PERIOD, dvfs_period);
+        write_sysfs(PATH_DVFS_PERIOD, dvfs_period);
         g_cur_dvfs = dvfs_period;
     }
 
     if (g_has_ddr) {
         long long want_ddr = clamp_ll(ddr_min, g_stock_ddr_min, g_ddr_max_avail);
         if (g_cur_ddr_min != want_ddr) {
-            write_ll(PATH_DDR_MIN, want_ddr);
+            write_sysfs(PATH_DDR_MIN, want_ddr);
             g_cur_ddr_min = want_ddr;
         }
     }
@@ -296,7 +499,7 @@ static void apply_hw(long long dvfs_period, long long user_valid, long long user
     if (g_has_l3) {
         long long want_l3 = clamp_ll(l3_min, g_stock_l3_min, g_l3_max_avail);
         if (g_cur_l3_min != want_l3) {
-            write_ll(PATH_L3_MIN, want_l3);
+            write_sysfs(PATH_L3_MIN, want_l3);
             g_cur_l3_min = want_l3;
         }
     }
@@ -313,24 +516,18 @@ static void restore_stock(void) {
     apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
 }
 
-static void write_status(const char *status_path, enum boost_state st,
-                         long long util_raw, long long util_clamped,
-                         long long demand_mhz, long long cur_freq,
-                         long long max_freq, long long gpu_limit,
-                         long long ddr_cur, long long l3_cur,
-                         long long gpu_temp, long long shell_temp,
-                         bool screen_off, bool cap_960,
-                         uint64_t boost_entries, uint64_t high_entries,
-                         uint64_t thermal_throttles) {
-    if (!status_path || !status_path[0]) return;
-    char tmp[320];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", status_path);
+static void write_status(const char *status_path, const struct status_info *si) {
+    if (!status_path || !status_path[0] || !si) return;
+    char tmp[PATH_BUF];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", status_path);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
     FILE *fp = fopen(tmp, "w");
     if (!fp) return;
     fprintf(fp,
-            "version=3.1\n"
+            "version=3.2\n"
             "state=%s\n"
             "screen_off=%d\n"
+            "container_up=%d\n"
             "cap_960=%d\n"
             "util_raw=%lld\n"
             "util=%lld\n"
@@ -347,22 +544,32 @@ static void write_status(const char *status_path, enum boost_state st,
             "l3_min_freq=%lld\n"
             "gpu_temp_mc=%lld\n"
             "shell_temp_mc=%lld\n"
+            "soc_temp_mc=%lld\n"
+            "batt_temp_mc=%lld\n"
+            "thermal_guard=%d\n"
+            "thermal_guard_reason=%s\n"
+            "thermal_high_latched=%d\n"
+            "thermal_med_latched=%d\n"
             "boost_entries=%llu\n"
             "high_entries=%llu\n"
             "thermal_throttles=%llu\n"
             "pid=%d\n",
-            state_name(st), screen_off ? 1 : 0, cap_960 ? 1 : 0,
-            util_raw, util_clamped, demand_mhz,
-            cur_freq, max_freq, gpu_limit,
+            state_name(si->st), si->screen_off ? 1 : 0,
+            si->container_up ? 1 : 0, si->cap_960 ? 1 : 0,
+            si->util_raw, si->util, si->demand_mhz,
+            si->cur_freq, si->max_freq, si->gpu_limit,
             g_cur_uvalid < 0 ? 0 : g_cur_uvalid,
             g_cur_ufreq < 0 ? 0 : g_cur_ufreq,
             g_cur_dvfs < 0 ? DVFS_STOCK : g_cur_dvfs,
-            ddr_cur, g_cur_ddr_min < 0 ? g_stock_ddr_min : g_cur_ddr_min,
-            l3_cur, g_cur_l3_min < 0 ? g_stock_l3_min : g_cur_l3_min,
-            gpu_temp, shell_temp,
-            (unsigned long long)boost_entries,
-            (unsigned long long)high_entries,
-            (unsigned long long)thermal_throttles,
+            si->ddr_cur, g_cur_ddr_min < 0 ? g_stock_ddr_min : g_cur_ddr_min,
+            si->l3_cur, g_cur_l3_min < 0 ? g_stock_l3_min : g_cur_l3_min,
+            si->gpu_temp, si->shell_temp, si->soc_temp, si->batt_temp,
+            si->thermal_guard ? 1 : 0,
+            si->guard_reason ? si->guard_reason : "none",
+            si->high_latched ? 1 : 0, si->med_latched ? 1 : 0,
+            (unsigned long long)si->boost_entries,
+            (unsigned long long)si->high_entries,
+            (unsigned long long)si->thermal_throttles,
             (int)getpid());
     fclose(fp);
     chmod(tmp, 0644);
@@ -399,7 +606,7 @@ static bool pidfile_alive(const char *path) {
 
 /*
  * The gate normally owns the daemon lifecycle, but this daemon can also be
- * started standalone.  Keep it honest in both cases: when ubuntu2604 is not
+ * started standalone. Keep it honest in both cases: when ubuntu2604 is not
  * running there is nothing to boost, so drop to stock and sleep 5 s instead
  * of hammering the GPU sysfs nodes.
  */
@@ -409,35 +616,69 @@ static bool container_running(const char *pidfile) {
     if (!pidfile || !pidfile[0] || strcmp(pidfile, "none") == 0)
         return true;
     if (pidfile_alive(pidfile)) return true;
-    return stat(PATH_CONTAINER_MOUNT, &st) == 0 && S_ISDIR(st.st_mode);
+    char mount_path[PATH_BUF];
+    if (!make_path(mount_path, sizeof(mount_path), PATH_CONTAINER_MOUNT))
+        return false;
+    return stat(mount_path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 int main(int argc, char **argv) {
-    const char *status_path   = "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.status";
-    const char *pidfile       = "/data/adb/u2604-mali-host/gpufreq-boost.pid";
+    const char *status_path   = DEFAULT_STATUS_PATH;
+    const char *pidfile       = DEFAULT_PIDFILE;
     const char *container_pidfile = PATH_CONTAINER_PIDFILE;
-    const char *disable_flag1 = "/data/adb/u2604-mali-host/gpufreq-boost.disabled";
-    const char *disable_flag2 = "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.disabled";
-    const char *no1200_flag1  = "/data/adb/u2604-mali-host/gpufreq-boost.no-1200";
-    const char *no1200_flag2  = "/data/local/tmp/mb-sock-ubuntu2604/gpufreq-boost.no-1200";
+    bool status_set = false;
+    bool pidfile_set = false;
+    bool container_set = false;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--status") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--status") == 0 && i + 1 < argc) {
             status_path = argv[++i];
-        else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc)
+            status_set = true;
+        } else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc) {
             pidfile = argv[++i];
-        else if (strcmp(argv[i], "--container-pidfile") == 0 &&
-                 i + 1 < argc)
+            pidfile_set = true;
+        } else if (strcmp(argv[i], "--container-pidfile") == 0 &&
+                   i + 1 < argc) {
             container_pidfile = argv[++i];
+            container_set = true;
+        } else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) {
+            const char *r = argv[++i];
+            size_t rl = strlen(r);
+            if (rl >= sizeof(g_root)) {
+                fprintf(stderr, "u2604-gpufreq-boostd: --root too long\n");
+                return 2;
+            }
+            memcpy(g_root, r, rl + 1);
+            while (rl > 1 && g_root[rl - 1] == '/') g_root[--rl] = '\0';
+        }
     }
+
+    char status_buf[PATH_BUF];
+    char pidfile_buf[PATH_BUF];
+    char container_buf[PATH_BUF];
+    char disable_flag1_buf[PATH_BUF];
+    char disable_flag2_buf[PATH_BUF];
+    char no1200_flag1_buf[PATH_BUF];
+    char no1200_flag2_buf[PATH_BUF];
+    if (!status_set && make_path(status_buf, sizeof(status_buf), status_path))
+        status_path = status_buf;
+    if (!pidfile_set && make_path(pidfile_buf, sizeof(pidfile_buf), pidfile))
+        pidfile = pidfile_buf;
+    if (!container_set &&
+        make_path(container_buf, sizeof(container_buf), container_pidfile))
+        container_pidfile = container_buf;
+    make_path(disable_flag1_buf, sizeof(disable_flag1_buf), DEFAULT_DISABLE_FLAG1);
+    make_path(disable_flag2_buf, sizeof(disable_flag2_buf), DEFAULT_DISABLE_FLAG2);
+    make_path(no1200_flag1_buf, sizeof(no1200_flag1_buf), DEFAULT_NO1200_FLAG1);
+    make_path(no1200_flag2_buf, sizeof(no1200_flag2_buf), DEFAULT_NO1200_FLAG2);
+    const char *disable_flag1 = disable_flag1_buf;
+    const char *disable_flag2 = disable_flag2_buf;
+    const char *no1200_flag1  = no1200_flag1_buf;
+    const char *no1200_flag2  = no1200_flag2_buf;
 
     signal(SIGTERM, handle_sig);
     signal(SIGINT, handle_sig);
-    /* SIGHUP must NOT stop the daemon. This process is launched detached by the
-     * supervisor, but a session/cgroup hangup still delivers HUP to the whole
-     * foreground process group; treating it as a stop signal is what made the
-     * daemon disappear whenever its launching shell went away, leaving the
-     * status file frozen at its last write. Only TERM/INT mean "stop". */
+    /* SIGHUP must NOT stop the daemon (see v3.0 supervisor notes). */
     signal(SIGHUP, SIG_IGN);
 
     if (pidfile && pidfile[0]) {
@@ -448,14 +689,25 @@ int main(int argc, char **argv) {
         }
     }
 
-    char gpu_temp_path[320], shell_temp_path[320];
-    find_thermal_zone("gpu-ss-max", gpu_temp_path, sizeof(gpu_temp_path));
-    find_thermal_zone("shell-thermal", shell_temp_path, sizeof(shell_temp_path));
+    char gpu_temp_path[ZONE_PATH_BUF], shell_temp_path[ZONE_PATH_BUF];
+    char soc_temp_path[ZONE_PATH_BUF], batt_zone_path[ZONE_PATH_BUF];
+    static const char *const gpu_zone_types[] = {"gpu-ss-max", NULL};
+    static const char *const shell_zone_types[] = {"shell-thermal", NULL};
+    static const char *const soc_zone_types[] = {"soc-thermal", "soc_max", "soc-max", NULL};
+    static const char *const batt_zone_types[] = {
+        "battery", "battery-thermal", "batt-thermal", "batt", NULL
+    };
+    find_first_thermal_zone(gpu_zone_types, gpu_temp_path, sizeof(gpu_temp_path));
+    find_first_thermal_zone(shell_zone_types, shell_temp_path, sizeof(shell_temp_path));
+    find_first_thermal_zone(soc_zone_types, soc_temp_path, sizeof(soc_temp_path));
+    find_first_thermal_zone(batt_zone_types, batt_zone_path, sizeof(batt_zone_path));
 
     capture_stock_baselines();
     restore_stock();
 
     enum boost_state st = ST_IDLE;
+    struct thermal_latches tl = {false, false};
+    bool hard_guard_latched = false;
     int act_streak = 0;
     int med_streak = 0;
     int high_streak = 0;
@@ -473,17 +725,25 @@ int main(int argc, char **argv) {
         long long util_raw = 0, cur_freq = 0, max_freq = g_stock_gpu_max;
         long long gpu_limit = g_stock_gpu_limit;
         long long ddr_cur = 0, l3_cur = 0;
-        long long gpu_temp = 0, shell_temp = 0, bl = 1;
+        long long gpu_temp = -1, shell_temp = -1, soc_temp = -1, batt_temp = -1;
+        long long bl = 1;
 
-        bool bl_ok = read_ll(PATH_BACKLIGHT, &bl);
+        bool bl_ok = read_sysfs(PATH_BACKLIGHT, &bl);
         bool screen_off = bl_ok && (bl == 0);
         bool container_up = container_running(container_pidfile);
         bool cap_960 = flag_exists(no1200_flag1, no1200_flag2);
         bool disabled = flag_exists(disable_flag1, disable_flag2);
 
+        bool gpu_temp_ok = read_temp_mc(gpu_temp_path, &gpu_temp);
+        bool shell_temp_ok = read_temp_mc(shell_temp_path, &shell_temp);
+        bool soc_temp_ok = read_temp_mc(soc_temp_path, &soc_temp);
+        bool batt_temp_ok = read_battery_temp(batt_zone_path, &batt_temp);
+        const char *hard_reason = update_hard_guard(
+            soc_temp_ok, soc_temp, batt_temp_ok, batt_temp, &hard_guard_latched);
+
         /*
          * Screen off or container stopped: release every boost override and
-         * sleep 5 s.  No GPU/thermal sysfs sampling at 20-50 ms while there
+         * sleep 5 s. No GPU/thermal sysfs sampling at 20-50 ms while there
          * is no consumer for the boost.
          */
         if (screen_off || !container_up) {
@@ -496,24 +756,39 @@ int main(int argc, char **argv) {
             act_streak = med_streak = high_streak = 0;
             low_since_ms = 0;
 
-            read_ll(PATH_CUR_FREQ, &cur_freq);
-            read_ll(PATH_MAX_FREQ, &max_freq);
-            if (g_has_gpu_limit) read_ll(PATH_GPU_LIMIT, &gpu_limit);
-            if (g_has_ddr) read_ll(PATH_DDR_CUR, &ddr_cur);
-            if (g_has_l3) read_ll(PATH_L3_CUR, &l3_cur);
-            read_ll(gpu_temp_path, &gpu_temp);
-            read_ll(shell_temp_path, &shell_temp);
+            read_sysfs(PATH_CUR_FREQ, &cur_freq);
+            read_sysfs(PATH_MAX_FREQ, &max_freq);
+            if (g_has_gpu_limit) read_sysfs(PATH_GPU_LIMIT, &gpu_limit);
+            if (g_has_ddr) read_sysfs(PATH_DDR_CUR, &ddr_cur);
+            if (g_has_l3) read_sysfs(PATH_L3_CUR, &l3_cur);
 
             if (st != prev || screen_off != prev_screen_off ||
                 container_up != prev_container_up ||
                 last_status_ms == 0 ||
                 t - last_status_ms >= status_interval) {
-                write_status(status_path, st, 0, 0, 0,
-                             cur_freq, max_freq, gpu_limit,
-                             ddr_cur, l3_cur, gpu_temp, shell_temp,
-                             screen_off, cap_960,
-                             boost_entries, high_entries,
-                             thermal_throttles);
+                struct status_info si = {
+                    .st = st,
+                    .cur_freq = cur_freq,
+                    .max_freq = max_freq,
+                    .gpu_limit = gpu_limit,
+                    .ddr_cur = ddr_cur,
+                    .l3_cur = l3_cur,
+                    .gpu_temp = gpu_temp_ok ? gpu_temp : -1,
+                    .shell_temp = shell_temp_ok ? shell_temp : -1,
+                    .soc_temp = soc_temp_ok ? soc_temp : -1,
+                    .batt_temp = batt_temp_ok ? batt_temp : -1,
+                    .screen_off = screen_off,
+                    .cap_960 = cap_960,
+                    .container_up = container_up,
+                    .thermal_guard = hard_guard_latched,
+                    .high_latched = tl.high,
+                    .med_latched = tl.med,
+                    .guard_reason = hard_reason,
+                    .boost_entries = boost_entries,
+                    .high_entries = high_entries,
+                    .thermal_throttles = thermal_throttles,
+                };
+                write_status(status_path, &si);
                 last_status_ms = t;
                 prev_screen_off = screen_off;
                 prev_container_up = container_up;
@@ -523,18 +798,16 @@ int main(int argc, char **argv) {
         }
         prev_container_up = container_up;
 
-        read_ll(PATH_UTIL, &util_raw);
-        read_ll(PATH_CUR_FREQ, &cur_freq);
-        read_ll(PATH_MAX_FREQ, &max_freq);
-        if (g_has_gpu_limit) read_ll(PATH_GPU_LIMIT, &gpu_limit);
+        read_sysfs(PATH_UTIL, &util_raw);
+        read_sysfs(PATH_CUR_FREQ, &cur_freq);
+        read_sysfs(PATH_MAX_FREQ, &max_freq);
+        if (g_has_gpu_limit) read_sysfs(PATH_GPU_LIMIT, &gpu_limit);
         if (st == ST_BOOST_HIGH) {
             if (g_has_gpu_limit) g_cur_glimit = gpu_limit;
             g_cur_gmax = max_freq;
         }
-        if (g_has_ddr) read_ll(PATH_DDR_CUR, &ddr_cur);
-        if (g_has_l3) read_ll(PATH_L3_CUR, &l3_cur);
-        read_ll(gpu_temp_path, &gpu_temp);
-        read_ll(shell_temp_path, &shell_temp);
+        if (g_has_ddr) read_sysfs(PATH_DDR_CUR, &ddr_cur);
+        if (g_has_l3) read_sysfs(PATH_L3_CUR, &l3_cur);
 
         long long util = util_raw;
         if (util < 0) util = 0;
@@ -544,48 +817,59 @@ int main(int argc, char **argv) {
         long long demand_mhz = (freq_mhz * util) / 100LL;
 
         enum boost_state prev = st;
+        const char *guard_reason = hard_reason;
+
+        bool thermal_cutoff = (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC) ||
+                              (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC);
+        bool thermal_recovered = (!gpu_temp_ok || gpu_temp < GPU_TEMP_RECOVER_MC) &&
+                                 (!shell_temp_ok || shell_temp < SHELL_TEMP_RECOVER_MC);
+        bool high_ok = thermal_high_allowed(gpu_temp, shell_temp, &tl.high);
+        bool med_ok = thermal_med_allowed(gpu_temp, shell_temp, &tl.med);
+        bool guard_block = hard_guard_latched || thermal_cutoff;
 
         if (disabled) {
             st = ST_DISABLED;
             apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
             act_streak = med_streak = high_streak = 0;
             low_since_ms = 0;
-        } else if (screen_off) {
-            if (st != ST_THERMAL_COOLDOWN)
-                st = ST_IDLE;
+        } else if (guard_block) {
+            if (st != ST_THERMAL_COOLDOWN) {
+                st = ST_THERMAL_COOLDOWN;
+                thermal_throttles++;
+                last_boost_exit_ms = t;
+            }
             apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
             act_streak = med_streak = high_streak = 0;
             low_since_ms = 0;
+            if (!hard_guard_latched) {
+                if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
+                    guard_reason = "gpu";
+                else if (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC)
+                    guard_reason = "shell";
+            }
         } else {
             if (st == ST_DISABLED) st = ST_IDLE;
 
-            bool thermal_cutoff = (gpu_temp >= GPU_TEMP_CUTOFF_MC) ||
-                                  (shell_temp >= SHELL_TEMP_CUTOFF_MC);
-            bool thermal_ok_med = (gpu_temp < GPU_TEMP_MED_MAX_MC) &&
-                                  (shell_temp < SHELL_TEMP_MED_MAX_MC);
-            bool thermal_ok_high = (gpu_temp < GPU_TEMP_HIGH_MAX_MC) &&
-                                   (shell_temp < SHELL_TEMP_HIGH_MAX_MC);
-            bool thermal_recovered = (gpu_temp < GPU_TEMP_RECOVER_MC) &&
-                                     (shell_temp < SHELL_TEMP_RECOVER_MC);
-
-            if (thermal_cutoff && (st == ST_BOOST_MED || st == ST_BOOST_HIGH)) {
-                st = ST_THERMAL_COOLDOWN;
-                thermal_throttles++;
+            if (st == ST_THERMAL_COOLDOWN) {
                 apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
-                act_streak = med_streak = high_streak = 0;
-                low_since_ms = 0;
-                last_boost_exit_ms = t;
+                if (thermal_recovered) {
+                    st = ST_IDLE;
+                    tl.high = false;
+                    tl.med = false;
+                } else {
+                    if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
+                        guard_reason = "gpu";
+                    else if (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC)
+                        guard_reason = "shell";
+                    else
+                        guard_reason = "recover";
+                }
             } else {
                 long long freq_med  = FREQ_BOOST_MED <= g_stock_gpu_max ? FREQ_BOOST_MED : g_stock_gpu_max;
                 bool unlock_1200    = !cap_960 && g_has_gpu_limit;
                 long long freq_high = unlock_1200 ? FREQ_BOOST_HIGH_1200 : g_stock_gpu_max;
 
                 switch (st) {
-                case ST_THERMAL_COOLDOWN:
-                    apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
-                    if (thermal_recovered) st = ST_IDLE;
-                    break;
-
                 case ST_IDLE:
                     apply_hw(DVFS_STOCK, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
                     if (demand_mhz >= DEMAND_ACTIVE_ENTER_MHZ) {
@@ -597,13 +881,13 @@ int main(int argc, char **argv) {
                         st = ST_ACTIVE_DVFS;
                         apply_hw(DVFS_FAST, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
                         low_since_ms = 0;
-                        med_streak = (demand_mhz >= DEMAND_MED_ENTER_MHZ) ? 1 : 0;
+                        med_streak = (demand_mhz >= DEMAND_MED_ENTER_MHZ && med_ok) ? 1 : 0;
                     }
                     break;
 
                 case ST_ACTIVE_DVFS:
                     apply_hw(DVFS_FAST, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
-                    if (demand_mhz >= DEMAND_MED_ENTER_MHZ && thermal_ok_med &&
+                    if (demand_mhz >= DEMAND_MED_ENTER_MHZ && med_ok &&
                         (last_boost_exit_ms == 0 ||
                          t - last_boost_exit_ms >= BOOST_REENTRY_COOLDOWN_MS)) {
                         med_streak++;
@@ -612,7 +896,7 @@ int main(int argc, char **argv) {
                             st = ST_BOOST_MED;
                             boost_entries++;
                             apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
-                            high_streak = (demand_mhz >= DEMAND_HIGH_ENTER_MHZ) ? 1 : 0;
+                            high_streak = (demand_mhz >= DEMAND_HIGH_ENTER_MHZ && high_ok) ? 1 : 0;
                         }
                     } else {
                         med_streak = 0;
@@ -631,8 +915,16 @@ int main(int argc, char **argv) {
                     break;
 
                 case ST_BOOST_MED:
+                    if (!med_ok) {
+                        st = ST_ACTIVE_DVFS;
+                        apply_hw(DVFS_FAST, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
+                        med_streak = high_streak = 0;
+                        low_since_ms = 0;
+                        last_boost_exit_ms = t;
+                        break;
+                    }
                     apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
-                    if (demand_mhz >= DEMAND_HIGH_ENTER_MHZ && thermal_ok_high) {
+                    if (demand_mhz >= DEMAND_HIGH_ENTER_MHZ && high_ok) {
                         high_streak++;
                         low_since_ms = 0;
                         if (high_streak >= 3) {
@@ -658,9 +950,16 @@ int main(int argc, char **argv) {
                     break;
 
                 case ST_BOOST_HIGH:
-                    if (!thermal_ok_high) {
-                        st = ST_BOOST_MED;
-                        apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
+                    if (!high_ok) {
+                        if (med_ok) {
+                            st = ST_BOOST_MED;
+                            apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
+                        } else {
+                            st = ST_ACTIVE_DVFS;
+                            apply_hw(DVFS_FAST, 0, 0, false, g_stock_ddr_min, g_stock_l3_min);
+                            med_streak = high_streak = 0;
+                            last_boost_exit_ms = t;
+                        }
                         low_since_ms = 0;
                     } else {
                         apply_hw(DVFS_FAST, 1, freq_high, unlock_1200, DDR_BOOST_HIGH, L3_BOOST_HIGH);
@@ -687,20 +986,44 @@ int main(int argc, char **argv) {
                     }
                     break;
 
+                case ST_THERMAL_COOLDOWN:
                 case ST_DISABLED:
                     break;
                 }
             }
         }
 
-        uint64_t status_interval = (st == ST_IDLE || st == ST_DISABLED || screen_off)
+        uint64_t status_interval = (st == ST_IDLE || st == ST_DISABLED ||
+                                    st == ST_THERMAL_COOLDOWN)
                                  ? 5000ULL : 1000ULL;
         if (st != prev || screen_off != prev_screen_off ||
             last_status_ms == 0 || t - last_status_ms >= status_interval) {
-            write_status(status_path, st, util_raw, util, demand_mhz,
-                         cur_freq, max_freq, gpu_limit, ddr_cur, l3_cur,
-                         gpu_temp, shell_temp, screen_off, cap_960,
-                         boost_entries, high_entries, thermal_throttles);
+            struct status_info si = {
+                .st = st,
+                .util_raw = util_raw,
+                .util = util,
+                .demand_mhz = demand_mhz,
+                .cur_freq = cur_freq,
+                .max_freq = max_freq,
+                .gpu_limit = gpu_limit,
+                .ddr_cur = ddr_cur,
+                .l3_cur = l3_cur,
+                .gpu_temp = gpu_temp_ok ? gpu_temp : -1,
+                .shell_temp = shell_temp_ok ? shell_temp : -1,
+                .soc_temp = soc_temp_ok ? soc_temp : -1,
+                .batt_temp = batt_temp_ok ? batt_temp : -1,
+                .screen_off = screen_off,
+                .cap_960 = cap_960,
+                .container_up = container_up,
+                .thermal_guard = hard_guard_latched || st == ST_THERMAL_COOLDOWN,
+                .high_latched = tl.high,
+                .med_latched = tl.med,
+                .guard_reason = guard_reason,
+                .boost_entries = boost_entries,
+                .high_entries = high_entries,
+                .thermal_throttles = thermal_throttles,
+            };
+            write_status(status_path, &si);
             last_status_ms = t;
             prev_screen_off = screen_off;
         }
@@ -713,8 +1036,19 @@ int main(int argc, char **argv) {
     }
 
     restore_stock();
-    write_status(status_path, ST_IDLE, 0, 0, 0, 0, 0, g_stock_gpu_limit,
-                 0, 0, 0, 0, false, false,
-                 boost_entries, high_entries, thermal_throttles);
+    struct status_info si = {
+        .st = ST_IDLE,
+        .max_freq = g_stock_gpu_max,
+        .gpu_limit = g_stock_gpu_limit,
+        .gpu_temp = -1,
+        .shell_temp = -1,
+        .soc_temp = -1,
+        .batt_temp = -1,
+        .guard_reason = "none",
+        .boost_entries = boost_entries,
+        .high_entries = high_entries,
+        .thermal_throttles = thermal_throttles,
+    };
+    write_status(status_path, &si);
     return 0;
 }
