@@ -25,7 +25,7 @@
 | [`README-IMPORT.md`](README-IMPORT.md) | **公开容器 rootfs 导入指南**（中英双语）：宿主机要求、App/CLI 导入、`container.config.template`、内置软件、脱敏与许可 |
 | [`no-flash-boot-lkm-guide.md`](no-flash-boot-lkm-guide.md) | **免刷 `boot` LKM 双档指南**（中英双语）：`v1.2.6-antibrick` vs `stable-nouserns-v1.2.6`、SHA-256、安装与熔断运维 |
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | **维护者接手指南**（公开通用版 · 未解锁 BL 约束）：双仓地图、分区红线、v1.2.1 新组件（`u2604-host-gate`、`perf-trim`、Mesa `main@1d45bee2`、v7.6.0 兼容、`u2604-electron-run`）、构建验证与路线图 |
-| [`KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](KNOWN-ISSUES-AND-TROUBLESHOOTING.md) · [`EN`](KNOWN-ISSUES-AND-TROUBLESHOOTING.en.md) | **已知问题与排障**（中文默认 / [English](KNOWN-ISSUES-AND-TROUBLESHOOTING.en.md)）：Electron GPU 路径与 `u2604-electron-run`/`u2604-gpu-diag`、Droidspaces v7.6.0 兼容（`unprivileged=0`、Issue #438、`refuse_mounted_image`、`idmapped_binds`）、KernelSU `kg5` vs `kg6` 防变砖、`u2604_mali_host` v1.2.1 门控与 `always-on` 回退 |
+| [`KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](KNOWN-ISSUES-AND-TROUBLESHOOTING.md) · [`EN`](KNOWN-ISSUES-AND-TROUBLESHOOTING.en.md) | **已知问题与排障**（中文默认 / [English](KNOWN-ISSUES-AND-TROUBLESHOOTING.en.md)）：Electron GPU 路径与 `u2604-electron-run`/`u2604-gpu-diag`、Droidspaces v7.6.0 兼容（`unprivileged=0`、Issue #438、`refuse_mounted_image`、`idmapped_binds`）、KernelSU `kg5` vs `kg6` 防变砖、`u2604_mali_host` v1.2.1 门控/`always-on`/`post-fs-data.sh` 规则顺序修复、Caps Lock 物理 LED 双向同步、触控板 Stop→Start 与 300 ms 动画 |
 | [`assets-manifest.md`](assets-manifest.md) | 13 个上游资产的**文件名 / 字节数 / SHA256 / 上游 URL**，APK 内嵌结构、KSU 模块布局、Mali 栈 bundle 与 rootfs 来源校验 |
 
 ## 三、实操指南（`guides/`）与实测报告（`reports/`）

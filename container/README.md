@@ -17,7 +17,7 @@ container/
 ├── perf-trim/                              # T35 RAM/CPU/GPU 裁剪套件与只读采样器（见 perf-trim/README.md）
 ├── kbuild-tools/                           # T26 平板本地 ARM64 模块编译与 kCFI 审计（见 kbuild-tools/README.md）
 ├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim、音量同步、electron-run、gpu-diag
-├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe）
+├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe / caps-lock LED）
 ├── tablet-ux/                              # 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（见其 README.md）
 ├── niri-anland/                            # legacy 对比路线：niri 构建脚本与会话包装
 ├── wine/                                   # setup-wine-dxvk.sh、BUILD-DXVK-BOX64.md、t14-polish/、bin/ 包装、dxvk_probe.c
@@ -76,10 +76,10 @@ legacy `niri-anland` 对比路线（可选）：以桌面用户（非 root）运
   sudo u2604-perf-trim.sh --dry-run
   sudo u2604-perf-trim.sh --apply --restart-desktop
   sudo u2604-perf-trim.sh --status
-  sudo u2604-perf-trim.sh --rollback --restart-desktop   # 可选 --keep-animations / --keep-eager-xwayland
+  sudo u2604-perf-trim.sh --rollback --restart-desktop   # 可选 --disable-animations / --keep-eager-xwayland（默认保留动画）
   ```
 - **Electron / 诊断**（[`desktop-config/README.md`](desktop-config/README.md)）：`u2604-electron-run` 注入纯 ANGLE → Vulkan → PanVK 参数（`U2604_ELECTRON_SAFE=1` 追加保守开关；`--print-command` 仅预览；`--wrap-desktop`/`--rollback-desktop` 带 `.u2604-bak` 幂等包装 `.desktop`）；`u2604-gpu-diag -o /tmp/u2604-gpu-diag.tar.gz` 输出 `0600` 只读脱敏诊断包。详见 [`../docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](../docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)。
-- **三指触控板与平板 UX（Wave B2）**：宿主 `u2604-touchpad-grabd.c` 经协议头 `u2604_tp_{proto,raw,mt,3fg}.h` 向容器桥 `u2604-touchpad-bridge.c` 发送原始 MT 槽位质心帧，桥接按几何推导 GNOME 手势单位（默认 `GAIN=2.5`、`SENSITIVITY_X/Y=1.0`），`snappy-swipe@u2604` 扩展/schema 以 `touchpad-speed=0.4` 抵消增益得到 1:1 全行程进度；`u2604-tablet-ux-polish.sh` 负责字体/Chromium/触控板配置对账/dconf/书签并支持 `--rollback`。`ubuntu2604-desktop-session` 与 `panvk-run` / `panfrost-run` 默认设置 `PANVK_KBASE_MTK_PROFILE=off` 等 MTK-only 探测关闭开关。
+- **三指触控板与平板 UX（Wave B2）**：宿主 `u2604-touchpad-grabd.c` 经协议头 `u2604_tp_{proto,raw,mt,3fg,xlate}.h` 向容器桥 `u2604-touchpad-bridge.c` 发送原始 MT 槽位质心帧，抓取/接入使用私有探针 fd、≤300 ms 中性态门控与 drain（修复 Stop→Start 后轻点变右键及 1/2 指失效），桥在移除 libinput 设备前先恢复 absinfo 分辨率；桥接按几何推导 GNOME 手势单位（默认 `GAIN=2.5`、`SENSITIVITY_X/Y=1.0`），`snappy-swipe@u2604` 扩展/schema 以 `touchpad-speed=0.4` 抵消增益得到 1:1 全行程进度，默认 `settle-ms=300` + `enable-animations=true`；`u2604-tablet-ux-polish.sh` 负责字体/Chromium/触控板与动画配置对账/dconf/书签并支持 `--rollback`。键鼠桥同时提供 Xiaomi Keyboard 物理 Caps Lock LED 双向同步（`/dev/nanodev0` 66 字节 Nanosic 帧 + `capslock-led@u2604` 扩展）。`ubuntu2604-desktop-session` 与 `panvk-run` / `panfrost-run` 默认设置 `PANVK_KBASE_MTK_PROFILE=off` 等 MTK-only 探测关闭开关。
 - **Droidspaces v7.6.0 容器侧**：运行 `u2604-v760-preflight.sh` 只读检查；`xring-card0.sh` 软失败并在 `devtmpfs=0` 时补建设备节点；宿主侧迁移/预检见 [`../host/README.md`](../host/README.md)，保持 `unprivileged=0`、`bind_mounts` 无选项、`enable_pulseaudio=0`。
 
 ## 4. Wine + DXVK 三架构与 Steam

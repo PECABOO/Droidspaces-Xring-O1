@@ -8,11 +8,21 @@
  * Reading it from another thread/fd would split and steal events from
  * libinput; polling it without reading overflows the client queue. The
  * EVIOCGMTSLOTS ioctl, however, reads the kernel's current ABS_MT slot table
- * without touching the evdev event queue. The bridge therefore samples all
- * slots when libinput's fd wakes for a raw input frame (event-driven, zero
- * extra wakeups at idle), builds a proper all-slot centroid delta, and resets
- * the baseline on every finger-set change so staggered 2->3 landing or
- * lift-off never produces a jump.
+ * without touching the evdev event queue.
+ *
+ * IMPORTANT: the caller MUST give this sampler an independently opened evdev
+ * fd (a private evdev_client), never the SCM_RIGHTS/libinput fd or a dup() of
+ * it. On the Xiaomi Pad 7 Ultra kernel, calling EVIOCGKEY on an evdev_client
+ * that libinput is reading drops pending EV_KEY events (BTN_TOUCH /
+ * BTN_TOOL_*) from that shared client queue. libinput then loses touch
+ * begin/end state and emits no 1-finger pointer motion, tap/click or 2-finger
+ * scroll, while EVIOCGMTSLOTS-based 3-finger swipes keep working. A separate
+ * open has its own evdev_client and the same ioctls are harmless.
+ *
+ * The bridge therefore samples all slots when libinput's fd wakes for a raw
+ * input frame (event-driven, zero extra wakeups at idle), builds a proper
+ * all-slot centroid delta, and resets the baseline on every finger-set change
+ * so staggered 2->3 landing or lift-off never produces a jump.
  */
 
 #ifndef U2604_TP_MT_H
@@ -239,6 +249,104 @@ u2604_tp_mt_sample(struct u2604_tp_mt_state *st,
 	for (i = 0; i < n; i++)
 		st->prev_ids[i] = snap->ids[i];
 	st->prev_fingers = fingers;
+}
+
+/* ------------------------------------------------------------------ */
+/* Neutral-state (idle) query for the grab / attach gate               */
+/* ------------------------------------------------------------------ */
+
+#define U2604_TP_BUSY_KEY   0x1 /* BTN_TOUCH / BTN_TOOL_* / BTN_LEFT held */
+#define U2604_TP_BUSY_SLOT  0x2 /* at least one MT slot has tracking id >= 0 */
+#define U2604_TP_BUSY_ERR   0x4 /* ioctl unavailable: state unknown */
+
+/*
+ * Pure state predicates (unit-testable): does a key bitmap show a held touch
+ * / tool / clickpad button? Does a slot id array show an active contact?
+ */
+static inline int
+u2604_tp_key_bit(const unsigned long *keys, int code)
+{
+	return (int)((keys[code / (8 * (int)sizeof(long))] >>
+		      (code % (8 * (int)sizeof(long)))) & 1UL);
+}
+
+static inline int
+u2604_tp_keys_busy(const unsigned long *keys)
+{
+	if (u2604_tp_key_bit(keys, BTN_TOUCH) ||
+	    u2604_tp_key_bit(keys, BTN_TOOL_FINGER) ||
+	    u2604_tp_key_bit(keys, BTN_TOOL_DOUBLETAP) ||
+	    u2604_tp_key_bit(keys, BTN_TOOL_TRIPLETAP) ||
+	    u2604_tp_key_bit(keys, BTN_TOOL_QUADTAP) ||
+	    u2604_tp_key_bit(keys, BTN_TOOL_QUINTTAP) ||
+	    u2604_tp_key_bit(keys, BTN_LEFT))
+		return 1;
+	return 0;
+}
+
+static inline int
+u2604_tp_slots_busy(const int *ids, int nslots)
+{
+	int i;
+
+	for (i = 0; i < nslots; i++)
+		if (ids[i] >= 0)
+			return 1;
+	return 0;
+}
+
+/*
+ * Non-destructive neutral-state query. Returns 0 when the touchpad is
+ * completely idle (no touch, no tool, no clickpad button, no active MT slot)
+ * or a bitmask of U2604_TP_BUSY_* flags. Uses EVIOCGKEY + EVIOCGMTSLOTS only
+ * and must be given a PRIVATE evdev fd (never the libinput/shared fd): it
+ * never reads the event queue.
+ */
+static inline int
+u2604_tp_mt_busy_ioctl(int fd, int num_slots)
+{
+	unsigned long keys[(KEY_MAX / (8 * sizeof(long))) + 2];
+	int ids[U2604_TP_MT_MAX_SLOTS];
+	int busy = 0;
+
+	if (fd < 0)
+		return U2604_TP_BUSY_ERR;
+	memset(keys, 0, sizeof(keys));
+	if (ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) < 0)
+		return U2604_TP_BUSY_ERR;
+
+	if (u2604_tp_keys_busy(keys))
+		busy |= U2604_TP_BUSY_KEY;
+
+	if (num_slots < 1)
+		num_slots = U2604_TP_MT_MAX_SLOTS;
+	if (num_slots > U2604_TP_MT_MAX_SLOTS)
+		num_slots = U2604_TP_MT_MAX_SLOTS;
+	if (u2604_tp_mt_query_slots(fd, ABS_MT_TRACKING_ID, ids, num_slots) < 0)
+		return busy | U2604_TP_BUSY_ERR;
+	if (u2604_tp_slots_busy(ids, num_slots))
+		busy |= U2604_TP_BUSY_SLOT;
+	return busy;
+}
+
+/*
+ * Pure decision helper for the bounded neutral-state wait (unit-testable).
+ *   0 = neutral, proceed now
+ *   1 = busy, keep waiting (within the bounded timeout)
+ *   2 = busy, bounded timeout elapsed, proceed (never hang)
+ */
+static inline int
+u2604_tp_busy_wait_decision(int busy, int64_t waited_ms, int64_t timeout_ms)
+{
+	if (!busy)
+		return 0;
+	if (timeout_ms <= 0)
+		return 2;
+	if (waited_ms < 0)
+		return 1;
+	if (waited_ms < timeout_ms)
+		return 1;
+	return 2;
 }
 
 #endif /* U2604_TP_MT_H */

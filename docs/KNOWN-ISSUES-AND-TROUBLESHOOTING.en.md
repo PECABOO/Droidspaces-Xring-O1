@@ -53,6 +53,15 @@ tr '\0' '\n' < /proc/<electron-gpu-pid>/environ \
 
 **Xwayland check**: if `DISPLAY` is set or `xlsclients` prints output, the app fell back to Xwayland and you should inspect the `xwayland-kbase` path; force Wayland with `ELECTRON_OZONE_PLATFORM_HINT=wayland`. The v1.2.1 hardened `xwayland-kbase` defaults to the copy path (`XWL_KBASE_NO_FLIP=1`); set `XWL_KBASE_ALLOW_FLIP=1` explicitly to test flip.
 
+### Codex-input dock / top-bar black flicker (KSU SELinux rule ordering)
+
+If only the dock/top-bar area flashes black or drops frames under input while static windows stay intact, the root cause is KernelSU loading module `sepolicy.rule` files in readdir order: when `u2604_mali_host`'s `allow untrusted_app_34 droidspacesd fd use` is processed before the Droidspaces module declares `type droidspacesd domain`, the rule fails, the Anland consumer cannot receive `droidspacesd`-exported `sync_file` render fences via SCM_RIGHTS, and SurfaceFlinger scans out unfinished frames. The v1.2.1 module adds root-level `post-fs-data.sh` (0755) that re-applies the module's `sepolicy.rule` after all module policies load; the module zip must include it and `customize.sh` explicitly sets 0755. Manual check:
+
+```sh
+ls -l /data/adb/modules/u2604_mali_host/post-fs-data.sh   # expect 0755
+su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'
+```
+
 ### Bug report template
 
 Copy this template when opening an issue. A **native screenshot** (GNOME Print-Screen or `gnome-screenshot`) is mandatory; phone-camera photos cannot measure the 16/32 px period.
@@ -138,6 +147,13 @@ Default behavior (`version=v1.2.1`, `versionCode=1210`):
 - **Container starts**: within ~3 s the gate starts `anland-sock-watch.sh`, `brightness-supervisor.sh`, `touchpad-grab-supervisor.sh`, `kbd-grab-supervisor.sh`, `u2604-powersave-watch.sh`, and the three-layer gpufreq chain (watchdog → supervisor → boostd) in order.
 - **Container stops**: after two confirmed down polls (~6–10 s debounce), it stops all host daemons gracefully using exact pidfile + `/proc/<pid>/cmdline` checks; no broad process-name kills are used.
 - The four aarch64 static daemons (`u2604-brightnessd`, `u2604-gpufreq-boostd`, `u2604-kbd-grabd`, `u2604-touchpad-grabd`) plus `u2604-powersave-watch.sh` and `anland-sock-watch.sh` include the idle fixes; the module also ships the read-only helper `u2604-v760-host-preflight.sh`.
+- The module root includes `post-fs-data.sh` (0755), which replays the module's `sepolicy.rule` after KernelSU has loaded every module policy; `sepolicy.rule` remains the minimal three `allow` rules.
+
+**Upgrading existing `v1.1.0` / `v1.2.0`**: run `u2604-upgrade-to-v121.sh` for a non-destructive in-place upgrade (no rootfs re-download, no partition flashing, existing configuration kept); the v1.2.0 hotfix pack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` also still works. After upgrading, confirm the module contains root-level `post-fs-data.sh` (0755), and copy the new `capslock-led@u2604` extension directory to `/home/ubuntu/.local/share/gnome-shell/extensions/capslock-led@u2604/` and enable it (`gnome-extensions enable capslock-led@u2604`).
+
+**Physical Caps Lock LED and bidirectional inheritance**: for the Xiaomi Keyboard only (`name="Xiaomi Keyboard"` and sysfs HID `0006:15d9:00a3`), `u2604-kbd-grabd` writes the HyperOS-verified 66-byte Nanosic frame to `/dev/nanodev0` (OFF `2E 01 FC 62` / ON `2E 01 FD 63`) while keeping standard `EV_LED/LED_CAPSL`; on focus transitions Caps Lock is inherited bidirectionally between HyperOS and Ubuntu (at most one `dumpsys input` MetaState `0x00100000` read per transition, zero idle polling; one on-demand `KEY_CAPSLOCK` write or synthetic key on exit/entry), closing the loop via the `capslock-led@u2604` extension → `u2604-kbd-bridge` → host daemon.
+
+**Touchpad Stop→Start and animations**: dead 1/2-finger input and a 1-finger tap acting as right click after Stop→Start are fixed: host and bridge both use private probe fds (never `EVIOCGKEY` on a shared fd), wait a bounded ≤300 ms for a neutral state and drain before grab/attach, and the bridge restores absinfo resolution before removing the libinput device (no 54/60 leak); the gate clears stale sockets and the `gpufreq-boost.stopping` sentinel on stop/start. Workspace-switch animation defaults to `enable-animations=true`, `settle-ms=300` (ease-out-cubic); `u2604-perf-trim.sh --apply` keeps animations by default and only an explicit `--disable-animations` turns them off.
 
 **`always-on` fallback / switch back to gate** (idempotent, no system restart):
 
@@ -161,6 +177,10 @@ su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
 | Daemons not started after container start | Exact `ubuntu2604.pid` file and `/proc/<pid>` | Confirm Droidspaces writes the exact pidfile; wait ≤3 s and recheck pidfiles |
 | Want legacy always-on mode | Whether the `always-on` sentinel exists | Create/remove the sentinel as above and rerun `service.sh` |
 | Old daemons linger after boot | Kernel log or `host-gate.log` | Gate cold start cleans once; `customize.sh` retires old daemons by exact PID on upgrade |
+| Dock/top-bar black flicker under Codex input | Whether logcat shows `untrusted_app_34 ... droidspacesd fd use` denials; `/data/adb/modules/u2604_mali_host/post-fs-data.sh` mode | Use the v1.2.1 module containing `post-fs-data.sh` (0755); if needed run `su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'` |
+| Physical Caps Lock LED dark or state out of sync | `gnome-extensions info capslock-led@u2604`, `systemctl --user status u2604-kbd-bridge`, host `kbdd.log` | Install and enable the `capslock-led@u2604` extension; confirm the bridge service and host `u2604-kbd-grabd` are running; only Xiaomi Keyboard uses `/dev/nanodev0` |
+| 1-finger tap becomes right click / 1-2 finger input dead after Stop→Start | Host `touchpadd.log` (`grab deferred` / `GRABBED ... drained`), container log (`grab attach gate` / `size override`) | Use v1.2.1 components with private probe fds, ≤300 ms neutral gates, ordered absinfo restore and stale-socket cleanup; reinstall the module and restart the container |
+| 3-finger workspace animation too fast or absent | `gsettings get org.gnome.desktop.interface enable-animations`, `gsettings get org.gnome.shell.extensions.snappy-swipe-u2604 settle-ms` | Keep `enable-animations=true` and `settle-ms=300`; `u2604-perf-trim.sh` keeps animations by default and only explicit `--disable-animations` turns them off; rerun `u2604-tablet-ux-polish.sh --apply` to reconcile |
 
 > License note: the v1.2.1 host module bundles **no** undeclared-license third-party GPU bridge binary; payloads are the four self-built static daemons and GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`.
 

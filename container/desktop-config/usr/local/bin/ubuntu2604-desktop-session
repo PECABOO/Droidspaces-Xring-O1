@@ -229,6 +229,7 @@ WANT = [
     'android-brightness@u2604',
     'clock-left@u2604',
     'snappy-swipe@u2604',
+    'capslock-led@u2604',
     'dsh-focus@local',
     'add-to-desktop@tommimon.github.com',
     'ding@rastersoft.com',

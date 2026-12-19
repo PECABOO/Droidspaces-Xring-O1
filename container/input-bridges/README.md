@@ -11,10 +11,12 @@
 | `u2604-touchpad-bridge.c` | 容器侧触控板桥接守护：经 `/opt/mb-sock/touchpad.sock` (`SCM_RIGHTS`) 接收宿主 `EVIOCGRAB` fd，交由 `libinput` 解析手势与滚轮后转为 `struct u2604_tp_event` 发往 mutter (`/run/u2604-touchpad-mutter.sock`) |
 | `touchpad-grab.c` | 触控板控制 CLI（`touchpad-grab on\|off\|status`），经 `/opt/mb-sock/touchpad-ctl.sock` 与宿主对话 |
 | `u2604_tp_proto.h` | 触控板协议头（与宿主侧及 `container/mutter-anland/` 补丁逐字节同源） |
+| `u2604_tp_raw.h` / `u2604_tp_mt.h` / `u2604_tp_3fg.h` / `u2604_tp_xlate.h` | 原始 MT 解析、私有探针 fd 槽位采样（中性态门控 + 3 指手势）、3 指识别与手势单位换算头（与宿主 `persist/` 同源） |
 | `u2604-touchpad-bridge.service` | systemd **系统级** unit（`/etc/systemd/system/u2604-touchpad-bridge.service`） |
 | `u2604-kbd-bridge.c` | 容器侧键盘桥接守护：经 `/opt/mb-sock/kbd.sock` (`SCM_RIGHTS`) 接收 `Xiaomi Keyboard` + `Xiaomi Consumer` 双 fd，运行 T15 `Fn` / 功能键分流状态机后送往 mutter（`$XDG_RUNTIME_DIR/u2604-kbd-mutter.sock`），并将 F1/F2/F3/F5/F6 经 `HOST_KEY` 回注给宿主 `/dev/uinput` |
 | `kbd-grab.c` | 键盘控制 CLI（`kbd-grab on\|off\|status`），经 `/opt/mb-sock/kbd-ctl.sock` 与宿主对话 |
 | `u2604_kbd_proto.h` | 键盘桥接协议头 |
+| `u2604-kbd-caps-sync-itest.py` | 宿主→容器 Caps Lock 双向同步集成测试（`SYNC_CAPSLOCK` 合成按键、去回环、LED 回传） |
 | `u2604_kbd_map.h` | T15 裸功能键 / `Fn+F1..F12` 路由与 HyperOS 回注白名单表 |
 | `u2604_kbd_remap.h` | 单键映射辅助头文件 |
 | `u2604_kbd_state.h` | 键盘状态机与按住防卡键释放逻辑 |

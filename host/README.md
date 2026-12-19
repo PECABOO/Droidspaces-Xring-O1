@@ -12,7 +12,7 @@ host/
 ├── container.config.template       # v1.2.1 脱敏配置模板（unprivileged=0、enable_hw_access=1）
 ├── gpufreq-boost/                  # u2604-gpufreq-boostd v3.2（SoC/电池滞回热保护）源码 + 容器内 CLI
 └── ksu-module/u2604_mali_host/     # KernelSU 一键模块 v1.2.1（versionCode=1210，见其 README.md）
-    ├── module.prop / customize.sh / service.sh / sepolicy.rule / system.prop
+    ├── module.prop / customize.sh / service.sh / post-fs-data.sh / sepolicy.rule / system.prop
     ├── tests/                      # T34 PC 侧离线单测/集成测试（空转、门控、息屏限频、T19 回归）
     └── persist/                    # 运行时载荷（升级不丢）：
         ├── u2604-host-gate.sh              # 容器生命周期门控（零 fork builtin 探测）
@@ -21,10 +21,10 @@ host/
         ├── u2604-powersave-watch.sh（含 120Hz 前台自动锁定联动） / u2604-fps-lock.sh
         ├── load-usb-serial.sh / u2604-v760-host-preflight.sh
         ├── u2604-{brightnessd,gpufreq-boostd,kbd-grabd,touchpad-grabd}.c
-        └── u2604_focus.h / u2604_tp_{proto,raw,mt,3fg}.h / u2604_kbd_proto.h / u2604_kbd_map.h / 两个单测源码
+        └── u2604_focus.h / u2604_tp_{proto,raw,mt,3fg,xlate}.h / u2604_kbd_proto.h / u2604_kbd_map.h / 单测源码
 ```
 
-> **v1.2.0 → v1.2.1**：默认只常驻 `u2604-host-gate.sh`（`always-on` 哨兵可回退旧版全量常驻）；4 个静态守护与脚本完成空转修复；新增 `u2604-v760-host-preflight.sh` / `u2604-v760-compat-migrate.sh` 与服务端 v7.6.0 兼容；**不再捆绑**任何未声明许可的 `u2604-mali-bridge` / `vkbridge-server` 或旧 `supervisor.sh`。仓库不含 `.ko`，Release zip 内含 4 个自编守护及 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`。
+> **v1.2.0 → v1.2.1**：默认只常驻 `u2604-host-gate.sh`（`always-on` 哨兵可回退旧版全量常驻）；4 个静态守护与脚本完成空转修复；新增 `u2604-v760-host-preflight.sh` / `u2604-v760-compat-migrate.sh` 与服务端 v7.6.0 兼容；新增根目录 `post-fs-data.sh`（修复 KSU SELinux 规则加载顺序导致的 Anland fence 黑闪）、Caps Lock 物理 LED 双向同步、触控板 Stop→Start 中性态门控与 300 ms 动画默认值；**不再捆绑**任何未声明许可的 `u2604-mali-bridge` / `vkbridge-server` 或旧 `supervisor.sh`。仓库不含 `.ko`，Release zip 内含 4 个自编守护及 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`。
 
 ## 0. 前置
 

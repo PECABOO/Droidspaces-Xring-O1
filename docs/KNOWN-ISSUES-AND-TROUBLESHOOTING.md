@@ -53,6 +53,15 @@ tr '\0' '\n' < /proc/<electron-gpu-pid>/environ \
 
 **Xwayland 判别**：若 `DISPLAY` 非空或 `xlsclients` 有输出，应用已回退到 Xwayland，需检查 `xwayland-kbase` 路径；强制 Wayland 可设 `ELECTRON_OZONE_PLATFORM_HINT=wayland`。v1.2.1 加固版 `xwayland-kbase` 默认 copy 路径（`XWL_KBASE_NO_FLIP=1`），测试 flip 可显式设置 `XWL_KBASE_ALLOW_FLIP=1`。
 
+### Codex 输入时 Dock / 顶栏黑闪（KSU SELinux 规则加载顺序）
+
+若仅在输入时 Dock/顶栏区域闪黑或缺失、静态窗口正常，根因是 KernelSU 按目录顺序加载各模块 `sepolicy.rule`：`u2604_mali_host` 的 `allow untrusted_app_34 droidspacesd fd use` 若早于 Droidspaces 模块声明 `type droidspacesd domain` 被处理会失败，Anland consumer 无法通过 SCM_RIGHTS 接收 `droidspacesd` 导出的 `sync_file` render fence，SurfaceFlinger 提前扫描未完成帧。v1.2.1 模块根目录新增 `post-fs-data.sh`（0755），在所有模块策略加载后重新 `ksud sepolicy apply` 本模块 `sepolicy.rule`；Module zip 必须包含该脚本，`customize.sh` 会显式设置 0755。可手动复核：
+
+```sh
+ls -l /data/adb/modules/u2604_mali_host/post-fs-data.sh   # 期望 0755
+su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'
+```
+
 ### 社区报障模板
 
 提交 issue 时请复制以下模板，**必须附原生截图**（GNOME Print-Screen 或 `gnome-screenshot`）；手机拍屏无法量出 16/32 px 周期。
@@ -138,6 +147,13 @@ grep -F '/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img' /proc/mounts
 - **容器启动**：门控 ≤3 s 内按序拉起 `anland-sock-watch.sh`、`brightness-supervisor.sh`、`touchpad-grab-supervisor.sh`、`kbd-grab-supervisor.sh`、`u2604-powersave-watch.sh` 与 gpufreq 三层守护链（watchdog → supervisor → boostd）。
 - **容器停止**：连续 2 次确认（约 6–10 s 防抖）后，按精确 pidfile + `/proc/<pid>/cmdline` 校验优雅停止全部宿主守护；不使用按进程名批量查杀。
 - 4 枚 aarch64 静态守护（`u2604-brightnessd`、`u2604-gpufreq-boostd`、`u2604-kbd-grabd`、`u2604-touchpad-grabd`）与 `u2604-powersave-watch.sh`、`anland-sock-watch.sh` 均为空转修复版本；模块同时附带只读诊断脚本 `u2604-v760-host-preflight.sh`。
+- 模块根目录含 `post-fs-data.sh`（0755），用于在 KernelSU 加载完全部模块策略后重放本模块 `sepolicy.rule`；`sepolicy.rule` 仍为最小 3 条 `allow`。
+
+**现有 `v1.1.0` / `v1.2.0` 升级**：可运行 `u2604-upgrade-to-v121.sh` 就地无损升级（不重下 rootfs、不刷分区、保留现有配置）；v1.2.0 热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` 仍可用。升级后确认模块含根目录 `post-fs-data.sh`（0755），并把新的 `capslock-led@u2604` 扩展目录复制到 `/home/ubuntu/.local/share/gnome-shell/extensions/capslock-led@u2604/` 后启用（`gnome-extensions enable capslock-led@u2604`）。
+
+**Caps Lock 物理 LED 与双向继承**：`u2604-kbd-grabd` 仅对 Xiaomi Keyboard（`name="Xiaomi Keyboard"` 且 sysfs HID `0006:15d9:00a3`）通过 `/dev/nanodev0` 写入 HyperOS 验证的 66 字节 Nanosic 帧（OFF `2E 01 FC 62` / ON `2E 01 FD 63`），同时保留标准 `EV_LED/LED_CAPSL`；焦点切换时在 HyperOS 与 Ubuntu 间双向继承 Caps Lock（每次转换最多读取一次 `dumpsys input` MetaState `0x00100000`，空闲不轮询；退出/进入各按需一次 `KEY_CAPSLOCK` 写入或合成按键），由 `capslock-led@u2604` 扩展 → `u2604-kbd-bridge` → 宿主闭环。
+
+**触控板 Stop→Start 与动画**：1/2 指失效和 Stop→Start 后轻点变右键已修复：宿主与桥均使用私有探针 fd（绝不对共享 fd 调 `EVIOCGKEY`），抓取/接入前进行 ≤300 ms 中性态有界等待与 drain，桥在移除 libinput 设备前先恢复 absinfo 分辨率（不再泄漏 54/60），门控在停止/启动时清理陈旧 socket 与 `gpufreq-boost.stopping` 哨兵。三指工作区动画默认 `enable-animations=true`、`settle-ms=300`（ease-out-cubic）；`u2604-perf-trim.sh --apply` 默认保留动画，仅显式 `--disable-animations` 才关闭。
 
 **`always-on` 回退 / 切回门控**（幂等，无需重启系统）：
 
@@ -161,6 +177,10 @@ su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
 | 容器启动后守护未拉起 | `ubuntu2604.pid` 精确文件与 `/proc/<pid>` | 确认 Droidspaces 写入了精确 pidfile；等待 ≤3 s 再看 pidfile |
 | 想固定全量常驻 | `always-on` 哨兵是否存在 | 按上方命令创建/删除哨兵并重跑 `service.sh` |
 | 上电后旧守护残留 | 内核日志或 `host-gate.log` | 门控冷启动执行一次清理；覆盖升级由 `customize.sh` 按精确 PID 退役旧守护 |
+| Codex 输入时 Dock/顶栏黑闪 | logcat 是否出现 `untrusted_app_34 ... droidspacesd fd use` 拒绝；`/data/adb/modules/u2604_mali_host/post-fs-data.sh` 权限 | 使用含 `post-fs-data.sh`（0755）的 v1.2.1 模块；必要时手动执行 `su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'` |
+| 实体 Caps Lock LED 不亮或状态不同步 | `gnome-extensions info capslock-led@u2604`、`systemctl --user status u2604-kbd-bridge`、宿主 `kbdd.log` | 安装并启用 `capslock-led@u2604` 扩展；确认桥服务与宿主 `u2604-kbd-grabd` 在线；仅 Xiaomi Keyboard 走 `/dev/nanodev0` |
+| Stop→Start 后 1 指轻点变右键 / 1-2 指失效 | 宿主 `touchpadd.log` 的 `grab deferred`/`GRABBED ... drained`、容器日志的 `grab attach gate`/`size override` | 确认使用含私有探针 fd、≤300 ms 中性态门控、absinfo 恢复顺序与陈旧 socket 清理的 v1.2.1 组件；重装模块并重启容器 |
+| 三指切换工作区动画过快或完全不动 | `gsettings get org.gnome.desktop.interface enable-animations`、`gsettings get org.gnome.shell.extensions.snappy-swipe-u2604 settle-ms` | 保持 `enable-animations=true` 与 `settle-ms=300`；`u2604-perf-trim.sh` 默认保留动画，仅显式 `--disable-animations` 关闭；可重跑 `u2604-tablet-ux-polish.sh --apply` 对账 |
 
 > 许可说明：v1.2.1 宿主模块**不包含**任何未声明许可的第三方 GPU 桥二进制；随包载荷为 4 个自编静态守护与 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`。
 

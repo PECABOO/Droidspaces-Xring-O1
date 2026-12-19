@@ -74,4 +74,12 @@ if [ -x "$PERSIST/u2604-host-gate.sh" ]; then
 fi
 
 ui_print "- Installed to $PERSIST"
+# post-fs-data.sh deterministically re-applies sepolicy.rule after KernelSU
+# has loaded all module policies (including Droidspaces' type droidspacesd),
+# regardless of module directory readdir order.  Ensure it is executable.
+if [ -f "$MODPATH/post-fs-data.sh" ]; then
+    set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
+else
+    ui_print "! missing post-fs-data.sh (SELinux rule ordering fix)"
+fi
 set_perm_recursive "$MODPATH" 0 0 0755 0755

@@ -9,9 +9,9 @@
     </key>
     <key name="settle-ms" type="i">
       <range min="0" max="400"/>
-      <default>150</default>
+      <default>300</default>
       <summary>Settle animation duration in milliseconds</summary>
-      <description>How long the workspace settle animation runs after the fingers lift. GNOME's own value is velocity dependent and clamped to 100-400ms. Under T35 enable-animations=false the settle is instant regardless of this value.</description>
+      <description>Maximum workspace settle animation duration after the fingers lift. Defaults to 300 ms to match the stock x86 Ubuntu 26.04 GNOME 50 desktop pace (SwipeTracker ease-out-cubic settle 100-400 ms, WINDOW_ANIMATION_TIME=250 ms). Requires org.gnome.desktop.interface enable-animations=true; durations computed below this cap by the stock velocity curve are left untouched.</description>
     </key>
     <key name="interruptible" type="b">
       <default>true</default>

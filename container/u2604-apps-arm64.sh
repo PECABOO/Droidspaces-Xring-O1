@@ -117,7 +117,7 @@ su - "$SESSION_USER" -s /bin/bash <<U_EOF || echo "[warn] extension enable faile
 export XDG_RUNTIME_DIR=/run/user/$UID_NUM
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_NUM/bus
 export WAYLAND_DISPLAY=wayland-anland
-for ext in android-brightness@u2604 clock-left@u2604 snappy-swipe@u2604 \
+for ext in android-brightness@u2604 clock-left@u2604 snappy-swipe@u2604 capslock-led@u2604 \
            dsh-focus@local add-to-desktop@tommimon.github.com ding@rastersoft.com; do
   gnome-extensions enable "\$ext" 2>/dev/null || true
 done

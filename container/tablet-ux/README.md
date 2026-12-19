@@ -9,7 +9,7 @@
 | `/etc/fonts/conf.d/99-u2604-tablet-fonts.conf` | 非 GTK 应用同样使用灰阶抗锯齿 + `hintslight`；补齐通用 `zh` / `zh-hans` 的简体中文字体优先级 |
 | `/etc/chromium.d/60-u2604-tablet-ux` | 仅追加 `--disable-lcd-text`，不修改现有 `u2604-wayland`（ANGLE/Vulkan/PanVK）配置 |
 | `/etc/ubuntu2604-touchpad.conf`（仅已存在时） | 移除遗留 `SWIPE_SCALE_X/Y`，固定 `SENSITIVITY_X/Y=1.0`，与几何缩放的三指桥接对账 |
-| `/etc/dconf/db/local.d/90-u2604-tablet-ux` + `/etc/dconf/profile/user` | `snappy-swipe@u2604` 校准默认值：`touchpad-speed=0.4`、`velocity-multiplier=1.15`、`cancel-threshold=0.12`、`flick-threshold=0.0012` 等 |
+| `/etc/dconf/db/local.d/90-u2604-tablet-ux` + `/etc/dconf/profile/user` | `snappy-swipe@u2604` 校准默认值：`touchpad-speed=0.4`、`velocity-multiplier=1.15`、`cancel-threshold=0.12`、`flick-threshold=0.0012`、`settle-ms=300`，以及 `org.gnome.desktop.interface enable-animations=true` |
 | `/home/ubuntu/.config/gtk-3.0/bookmarks`（仅 `/home/ubuntu/sdcard` 存在时） | 添加 Android 共享存储书签 |
 
 ## 用法

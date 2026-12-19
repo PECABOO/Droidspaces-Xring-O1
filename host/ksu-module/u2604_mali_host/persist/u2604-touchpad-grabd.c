@@ -71,6 +71,7 @@
 #include <linux/input.h>
 
 #include "u2604_tp_proto.h"
+#include "u2604_tp_mt.h"
 #include "u2604_focus.h"
 
 #ifndef EVIOCREVOKE
@@ -84,6 +85,8 @@
 #define INPUT_PROP_DIRECT 0x01
 #endif
 
+#define GRAB_IDLE_TIMEOUT_MS 300
+#define GRAB_DRAIN_MAX_READS 64
 #define ACTIVE_TICK_MS     100
 #define BACKGROUND_TICK_MS 250
 #define MISSING_POLL_MS    500
@@ -119,6 +122,9 @@ static const char *g_pidfile;
 static const char *g_backlight_path = BACKLIGHT_PATH;
 
 static int g_enabled = 1;
+/* Bounded neutral-state wait before EVIOCGRAB (0 = not waiting). */
+static int64_t g_grab_wait_ms;
+static int g_grab_wait_logged;
 static int g_listen_fd = -1;
 static int g_ctl_fd    = -1;
 static int g_client_fd = -1;
@@ -147,6 +153,15 @@ static int  g_dev_found;
 
 /* currently grabbed fd (host side) */
 static int g_ev_fd = -1;
+/*
+ * Private evdev fd opened from the same node for EVIOCGKEY touch-activity
+ * queries only. It must NEVER be the grabbed fd or a dup() of it: the grabbed
+ * fd is SCM_RIGHTS-shared with libinput in the container, and on this kernel
+ * EVIOCGKEY on that shared evdev_client drops pending EV_KEY events
+ * (BTN_TOUCH/BTN_TOOL_*), which breaks 1-finger pointer/tap and 2-finger
+ * scroll. A separately opened fd has its own evdev_client.
+ */
+static int g_key_fd = -1;
 
 /* environment observation */
 static pid_t g_anland_pid;
@@ -243,9 +258,11 @@ static int64_t mono_ms(void)
 }
 
 /*
- * Non-destructive touch activity query. EVIOCGKEY only reads the kernel key
- * state of the evdev client; it never consumes events from the shared
- * evdev_client queue that libinput owns in the container.
+ * Non-destructive touch activity query. EVIOCGKEY reads the kernel key state
+ * of the input device (dev->key, device-global) without consuming events.
+ * Callers must pass g_key_fd (a private open of the node), never g_ev_fd:
+ * g_ev_fd is shared with libinput via SCM_RIGHTS and EVIOCGKEY on that shared
+ * evdev_client drops pending key events from libinput's queue on this kernel.
  */
 static int tp_touch_active_ioctl(int fd)
 {
@@ -268,6 +285,52 @@ static int tp_touch_active_ioctl(int fd)
 	      KEY_BIT_SET(BTN_TOOL_QUINTTAP);
 #undef KEY_BIT_SET
 	return any;
+}
+
+/*
+ * Neutral-state query for the grab gate: 0 = idle (no touch, no tool, no
+ * clickpad button, no active MT slot), otherwise U2604_TP_BUSY_* bits.
+ * `fd` MUST be a private evdev fd opened from the same node (never the
+ * SCM_RIGHTS fd libinput will read).
+ */
+static int tp_grab_state_ioctl(int fd)
+{
+	struct input_absinfo ai;
+	int slots = U2604_TP_MT_MAX_SLOTS;
+
+	if (fd < 0)
+		return U2604_TP_BUSY_ERR;
+	memset(&ai, 0, sizeof(ai));
+	if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &ai) == 0 && ai.maximum >= 0)
+		slots = ai.maximum + 1;
+	return u2604_tp_mt_busy_ioctl(fd, slots);
+}
+
+/*
+ * Discard any events that arrived on the freshly opened/grabbed fd between
+ * open() and the SCM_RIGHTS handoff. Bounded (never spins): the fd is still
+ * ours here, libinput has not touched it yet. Events queued in that window
+ * would otherwise be replayed to libevdev AFTER its state snapshot and
+ * could re-seed a stale touch / fake-finger frame.
+ */
+static int tp_drain_evdev_fd(int fd)
+{
+	struct input_event ev[32];
+	int total = 0;
+	int i;
+
+	if (fd < 0)
+		return 0;
+	for (i = 0; i < GRAB_DRAIN_MAX_READS; i++) {
+		ssize_t n = read(fd, ev, sizeof(ev));
+
+		if (n <= 0)
+			break;
+		total += (int)(n / (ssize_t)sizeof(struct input_event));
+		if (n < (ssize_t)sizeof(ev))
+			break;
+	}
+	return total;
 }
 
 static int should_scan_anland(int64_t now_ms, int64_t last_ms, int force)
@@ -339,6 +402,8 @@ static void reset_for_no_client(void)
 	g_focus_logged_mode = -1;
 	g_tp_busy = 0;
 	g_last_env_ms = 0;
+	g_grab_wait_ms = 0;
+	g_grab_wait_logged = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -771,6 +836,10 @@ static void do_ungrab(const char *why)
 {
 	int had = (g_ev_fd >= 0);
 
+	if (g_key_fd >= 0) {
+		close(g_key_fd);
+		g_key_fd = -1;
+	}
 	if (g_ev_fd >= 0) {
 		if (ioctl(g_ev_fd, EVIOCREVOKE, 0) < 0) {
 			int e = errno;
@@ -797,28 +866,85 @@ static void try_grab(void)
 {
 	struct u2604_grab_msg m;
 	struct stat st;
-	int fd;
+	int fd, probe, busy, decision, drained;
+	int64_t now;
 
 	if (g_ev_fd >= 0 || !g_dev_found)
 		return;
 
+	/*
+	 * Neutral-state gate (stop->start phantom-finger fix).
+	 *
+	 * A fresh grab must never be handed to libinput while a finger or the
+	 * clickpad button is still down (e.g. the user tapped the touchpad to
+	 * click "start" / switch to Anland right as the container comes up).
+	 * libevdev snapshots EVIOCGKEY / EVIOCGMTSLOTS at open() and libinput
+	 * seeds its fake-finger state from BTN_TOOL_FINGER (this touchpad runs
+	 * with pressure axes disabled by its libinput quirk, so tap counting
+	 * is fake-touch driven); a mid-touch snapshot leaves a phantom finger
+	 * that turns the next 1-finger tap into a 2-finger tap (BTN_RIGHT).
+	 *
+	 * Wait non-blocking (main-loop ticks) for a neutral sample; bounded by
+	 * GRAB_IDLE_TIMEOUT_MS so a stuck device can never pin the grab.
+	 */
+	probe = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (probe < 0) {
+		logmsg("open(%s) failed: %s", g_dev_path, strerror(errno));
+		return;
+	}
+	now = mono_ms();
+	busy = tp_grab_state_ioctl(probe);
+	if (g_grab_wait_ms == 0)
+		g_grab_wait_ms = now;
+	decision = u2604_tp_busy_wait_decision(busy, now - g_grab_wait_ms,
+					       GRAB_IDLE_TIMEOUT_MS);
+	if (decision == 1) {
+		if (!g_grab_wait_logged) {
+			logmsg("grab deferred: touchpad busy (state=0x%x), waiting for neutral",
+			       busy);
+			g_grab_wait_logged = 1;
+		}
+		close(probe);
+		return;
+	}
+	if (decision == 2)
+		logmsg("grab idle-wait timed out after %lldms (state=0x%x); proceeding",
+		       (long long)(now - g_grab_wait_ms), busy);
+	else if (g_grab_wait_logged)
+		logmsg("touchpad neutral after %lldms idle wait; grabbing",
+		       (long long)(now - g_grab_wait_ms));
+	g_grab_wait_ms = 0;
+	g_grab_wait_logged = 0;
+
 	fd = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
 		logmsg("open(%s) failed: %s", g_dev_path, strerror(errno));
+		close(probe);
 		return;
 	}
 
 	if (fstat(fd, &st) < 0 || !S_ISCHR(st.st_mode)) {
 		logmsg("fstat(%s) failed / not a char device", g_dev_path);
 		close(fd);
+		close(probe);
 		return;
 	}
 
 	if (ioctl(fd, EVIOCGRAB, 1) < 0) {
 		logmsg("EVIOCGRAB(1) on %s failed: %s", g_dev_path, strerror(errno));
 		close(fd);
+		close(probe);
 		return;
 	}
+
+	/*
+	 * Drop anything queued on the fd between open() and the handoff so
+	 * libevdev never replays a stale pre-grab frame after its snapshot.
+	 */
+	drained = tp_drain_evdev_fd(fd);
+	if (drained > 0)
+		logmsg("drained %d pre-grab evdev event(s) before SCM_RIGHTS handoff",
+		       drained);
 
 	memset(&m, 0, sizeof(m));
 	m.type = U2604_GRAB_MSG_GRAB;
@@ -827,8 +953,17 @@ static void try_grab(void)
 	snprintf(m.dev_path, sizeof(m.dev_path), "%s", g_dev_path);
 	snprintf(m.dev_name, sizeof(m.dev_name), "%s", g_dev_name);
 
+	/* The private probe fd becomes the EVIOCGKEY touch-gate fd. */
+	if (g_key_fd >= 0)
+		close(g_key_fd);
+	g_key_fd = probe;
+
 	if (send_msg_with_fd(g_client_fd, &m, fd) < 0) {
 		logmsg("GRAB send failed: %s; releasing", strerror(errno));
+		if (g_key_fd >= 0) {
+			close(g_key_fd);
+			g_key_fd = -1;
+		}
 		if (ioctl(fd, EVIOCREVOKE, 0) < 0)
 			(void)ioctl(fd, EVIOCGRAB, 0);
 		close(fd);
@@ -836,8 +971,8 @@ static void try_grab(void)
 	}
 
 	g_ev_fd = fd;
-	logmsg("GRABBED %s (%s) rdev=%u:%u -> container",
-	       g_dev_path, g_dev_name, m.major, m.minor);
+	logmsg("GRABBED %s (%s) rdev=%u:%u -> container (state=0x%x drained=%d)",
+	       g_dev_path, g_dev_name, m.major, m.minor, busy, drained);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1317,9 +1452,9 @@ int main(int argc, char **argv)
 					 * every U2604_FOCUS_INTERVAL_MS during
 					 * a 3-finger swipe.
 					 */
-					if (g_ev_fd >= 0)
+					if (g_key_fd >= 0)
 						g_tp_busy =
-							tp_touch_active_ioctl(g_ev_fd);
+							tp_touch_active_ioctl(g_key_fd);
 					else
 						g_tp_busy = 0;
 					if (!g_tp_busy)

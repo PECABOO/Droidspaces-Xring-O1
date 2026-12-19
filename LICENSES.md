@@ -18,7 +18,7 @@
 | `container/perf-trim/*`（`u2604-perf-profile.sh`、`u2604-perf-trim.sh`、`README.md`） | 本仓库原创 | **GPL-3.0** | T35 只读采样器与可回滚 RAM/CPU/GPU 裁剪套件（快照目录 `/var/lib/u2604-perf-trim/`） |
 | `container/kbuild-tools/*` | 本仓库原创；目标 GKI 6.18 内核源码为 GPL-2.0（不随仓库分发） | **GPL-3.0** | 容器内 ARM64 模块编译与 `kCFI`/`BTI`/`MODVERSIONS` 静态审计工具 |
 | `container/desktop-config/*` | 本仓库原创 | **GPL-3.0** | 会话入口（含 MTK profile 关闭）、PipeWire 48 kHz、PAM、udev、Chromium、`fstrim`、音量同步、`u2604-electron-run`、`u2604-gpu-diag`（`--tips` 与 caps 审计）、`xring-card0.sh` |
-| `container/gnome-extensions/*`（`android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604`） | 本仓库原创 | **GPL-3.0** | 自研 GNOME Shell 50 `@u2604` 扩展源码（不收录第三方扩展） |
+| `container/gnome-extensions/*`（`android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604`、`capslock-led@u2604`） | 本仓库原创 | **GPL-3.0** | 自研 GNOME Shell 50 `@u2604` 扩展源码（不收录第三方扩展） |
 | `container/tablet-ux/*`（`u2604-tablet-ux-polish.sh`、`README.md`） | 本仓库原创（受 [Huabin1010/dagu-mainline-linux](https://github.com/Huabin1010/dagu-mainline-linux)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline)、[yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline) 等社区思路启发，未复制其代码） | **GPL-3.0-or-later**（带 SPDX 头） | 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（字体、Chromium、触控板对账、dconf/书签） |
 | `container/wine/t14-polish/*`、`container/wine/*` | 本仓库原创（Wine/Hangover/DXVK/Box64 为独立上游） | **GPL-3.0** | Hangover/Wine CJK、HiDPI、音频注册表模板、启动包装、`dxvk_probe.c` 与 72 项离线测试（无 `.exe`） |
 | `container/steam/*`（`u2604-install-steam`、`steam-panvk`、`deploy-steam-installer.sh`、`compat-hangover/*`） | 本仓库原创（零 Valve 闭源二进制分发） | **GPL-3.0-or-later** | 运行时从 Valve 官方 CDN 拉取并按官方 manifest 校验，图标从官方解压包本地提取 |

@@ -64,6 +64,7 @@
 #include "u2604_kbd_state.h"
 
 #define MAX_CONSUMERS 4
+#define MAX_CAPS_CONNS 4
 
 /* A HyperOS key held longer than this is force-released: HyperOS has no
  * RELEASE_ALL of its own, so a lost release edge would otherwise stick. */
@@ -82,11 +83,43 @@ static char g_mutter_sock_buf[256];
 static const char *g_mutter_sock = U2604_KBD_MUTTER_SOCK;
 static const char *g_host_sock   = U2604_KBD_HOST_SOCK;
 
+static char g_caps_sock_buf[256];
+static const char *g_caps_sock = U2604_KBD_CAPS_SOCK;
+
 static int g_listen_fd = -1;
 static int g_consumers[MAX_CONSUMERS];
 static int g_n_consumers;
 
 static int g_host_fd = -1;
+
+/*
+ * Caps Lock LED state reported by the GNOME Shell extension (event-driven
+ * Clutter.Keymap state-changed) and relayed to the host daemon as SET_LED.
+ * g_capslock is cached across host disconnects so reconnects immediately
+ * restore it; g_caps_known stays 0 until the extension has reported once.
+ */
+static int g_capslock;
+static int g_caps_known;
+static int g_caps_sent = -1;
+/*
+ * Loop-suppression flag for host->container Caps Lock sync.  When a
+ * U2604_KBD_MSG_SYNC_CAPSLOCK request injects a synthetic KEY_CAPSLOCK tap
+ * into mutter we optimistically adopt the desired state and forward it to the
+ * host as SET_LED.  The extension's asynchronous state-changed echo with the
+ * same state is then absorbed here instead of being bounced back as another
+ * SET_LED; a mismatching echo is still adopted so reality always wins.
+ */
+static int g_caps_sync_echo_pending;
+static int g_caps_listen_fd = -1;
+/* Physical Caps Lock key state seen on the grabbed slot0 evdev fd. */
+static int g_capslock_key_held;
+
+struct caps_conn {
+	int fd;
+	char buf[128];
+	size_t len;
+};
+static struct caps_conn g_caps_conns[MAX_CAPS_CONNS];
 
 /* Per-slot evdev fds handed over by the host. */
 static int g_ev_fd[U2604_KBD_DEVS_MAX] = { -1, -1 };
@@ -122,6 +155,196 @@ static int64_t now_ms(void)
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* ------------------------------------------------------------------ */
+/* Caps Lock LED state relay (GNOME Shell -> host daemon)              */
+/* ------------------------------------------------------------------ */
+
+static void caps_conn_close(int idx)
+{
+	if (idx < 0 || idx >= MAX_CAPS_CONNS)
+		return;
+	if (g_caps_conns[idx].fd >= 0)
+		close(g_caps_conns[idx].fd);
+	g_caps_conns[idx].fd = -1;
+	g_caps_conns[idx].len = 0;
+}
+
+static void caps_send_to_host(void)
+{
+	struct u2604_kbd_msg m;
+
+	if (g_host_fd < 0 || !g_caps_known)
+		return;
+	memset(&m, 0, sizeof(m));
+	m.type = U2604_KBD_MSG_SET_LED;
+	m.code = U2604_KBD_LED_CAPSLOCK;
+	m.value = g_capslock ? 1u : 0u;
+	if (send(g_host_fd, &m, sizeof(m), MSG_NOSIGNAL) != (ssize_t)sizeof(m)) {
+		logmsg("SET_LED(%d) send failed: %s", g_capslock, strerror(errno));
+		return;
+	}
+	g_caps_sent = g_capslock;
+	logmsg("SET_LED capslock=%d -> host", g_capslock);
+}
+
+/*
+ * Relay the physical Caps Lock key down/up edge to the host daemon so it can
+ * defer EV_LED writes until the key is released (and the MCU has settled).
+ * Must be sent before feeding the event into the remap/state machine: mutter
+ * may react to the press and send CAPSLOCK back over the caps socket, and the
+ * host must already know the key is held before that SET_LED arrives.
+ */
+static void caps_lock_key_send(int held)
+{
+	struct u2604_kbd_msg m;
+
+	if (g_host_fd < 0)
+		return;
+	memset(&m, 0, sizeof(m));
+	m.type = U2604_KBD_MSG_CAPSLOCK_KEY;
+	m.slot = U2604_KBD_SLOT_KBD;
+	m.code = KEY_CAPSLOCK;
+	m.value = held ? 1u : 0u;
+	if (send(g_host_fd, &m, sizeof(m), MSG_NOSIGNAL) !=
+	    (ssize_t)sizeof(m)) {
+		logmsg("CAPSLOCK_KEY(%d) send failed: %s", held,
+		       strerror(errno));
+		return;
+	}
+	logmsg("CapsLock key %s -> host", held ? "down" : "up");
+}
+
+static void caps_lock_key_reset(const char *why)
+{
+	int was_held = g_capslock_key_held;
+
+	g_capslock_key_held = 0;
+	if (!was_held)
+		return;
+	if (g_host_fd >= 0)
+		caps_lock_key_send(0);
+	logmsg("CapsLock key held state reset (%s)", why);
+}
+
+static void caps_state_update(int v)
+{
+	v = v ? 1 : 0;
+	if (g_caps_sync_echo_pending) {
+		g_caps_sync_echo_pending = 0;
+		if (v == g_capslock) {
+			g_caps_known = 1;
+			logmsg("CapsLock sync confirmed by GNOME: %d", v);
+			return; /* optimistic SET_LED already sent */
+		}
+		logmsg("CapsLock sync mismatch: GNOME reports %d (expected %d)",
+		       v, g_capslock);
+	}
+	g_caps_known = 1;
+	if (g_capslock != v) {
+		g_capslock = v;
+		logmsg("CapsLock state from GNOME: %d", v);
+	}
+	caps_send_to_host();
+}
+
+static int caps_parse_line(char *line)
+{
+	char *p = line;
+	size_t n;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	n = strlen(p);
+	while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r' ||
+			 p[n - 1] == ' ' || p[n - 1] == '\t'))
+		p[--n] = '\0';
+	if (strncmp(p, "CAPSLOCK", 8) == 0) {
+		p += 8;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		/* Also accept "CAPSLOCK=1" / "CAPSLOCK: 1". */
+		if (*p == '=' || *p == ':')
+			p++;
+		while (*p == ' ' || *p == '\t')
+			p++;
+	}
+	if (strcmp(p, "1") == 0 || strcmp(p, "on") == 0 ||
+	    strcmp(p, "true") == 0)
+		return 1;
+	if (strcmp(p, "0") == 0 || strcmp(p, "off") == 0 ||
+	    strcmp(p, "false") == 0)
+		return 0;
+	return -1;
+}
+
+static void caps_conn_readable(int idx)
+{
+	struct caps_conn *c = &g_caps_conns[idx];
+	char chunk[96];
+	ssize_t n;
+
+	n = recv(c->fd, chunk, sizeof(chunk), 0);
+	if (n > 0) {
+		size_t room = sizeof(c->buf) - 1 - c->len;
+		size_t take = (size_t)n < room ? (size_t)n : room;
+
+		if (take > 0) {
+			memcpy(c->buf + c->len, chunk, take);
+			c->len += take;
+			c->buf[c->len] = '\0';
+		}
+		/* Keep the connection open: the GNOME Shell extension holds one
+		 * persistent socket and sends a new line on every state change.
+		 * It detects bridge EOF/restart and reconnects with the true
+		 * current state, so steady state has zero syscalls and no
+		 * reconnect churn. */
+		while (c->len > 0) {
+			char *nl = strchr(c->buf, '\n');
+			char reply[64];
+			int v;
+
+			if (!nl && c->len < sizeof(c->buf) - 1)
+				break;
+			if (nl) {
+				*nl = '\0';
+			}
+			v = caps_parse_line(c->buf);
+			if (v >= 0) {
+				snprintf(reply, sizeof(reply),
+					 "OK capslock=%d\n", v);
+				(void)send(c->fd, reply, strlen(reply),
+					   MSG_NOSIGNAL);
+				caps_state_update(v);
+			} else {
+				const char *err = "ERR usage: CAPSLOCK 0|1\n";
+				(void)send(c->fd, err, strlen(err),
+					   MSG_NOSIGNAL);
+				logmsg("invalid capsock line ignored");
+			}
+			if (nl) {
+				size_t used = (size_t)(nl - c->buf) + 1;
+				size_t rest = c->len - used;
+
+				memmove(c->buf, nl + 1, rest);
+				c->len = rest;
+				c->buf[rest] = '\0';
+			} else {
+				c->len = 0;
+				c->buf[0] = '\0';
+			}
+		}
+	} else if (n == 0) {
+		if (c->len > 0) {
+			int v = caps_parse_line(c->buf);
+			if (v >= 0)
+				caps_state_update(v);
+		}
+		caps_conn_close(idx);
+	} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+		caps_conn_close(idx);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -211,6 +434,62 @@ static void hyperos_sink(void *user, uint16_t code, uint32_t value)
 		logmsg("HyperOS passthrough: KEY_%u down", code);
 }
 
+/*
+ * Host -> container Caps Lock sync (HyperOS -> Ubuntu).
+ *
+ * On focus entry the host reads HyperOS's real Caps Lock MetaState and sends
+ * the desired state here if it differs from Ubuntu's XKB state.  We inject
+ * exactly one synthetic KEY_CAPSLOCK press+release into mutter, the same
+ * event stream a physical Caps Lock press produces.  This is deliberately
+ * NOT fed through u2604_kbd_state and never emits U2604_KBD_MSG_CAPSLOCK_KEY
+ * back to the host, so there is no feedback loop.  The optimistic cache update
+ * keeps the host LED in lock-step immediately; the extension's state-changed
+ * echo is matched by g_caps_sync_echo_pending in caps_state_update().
+ */
+static void ubuntu_caps_inject_tap(void)
+{
+	struct u2604_kbd_event ev;
+	uint64_t t = (uint64_t)now_ms() * 1000ull;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.magic = U2604_KBD_MAGIC;
+	ev.type = KBD_EV_KEY;
+	ev.time_us = t;
+	ev.code = KEY_CAPSLOCK;
+	ev.value = 1;
+	emit_event(&ev);
+	ev.value = 0;
+	emit_event(&ev);
+}
+
+static void sync_capslock_from_host(int desired)
+{
+	desired = desired ? 1 : 0;
+	if (!g_caps_known) {
+		logmsg("SYNC_CAPSLOCK(%d) ignored: GNOME Caps Lock state unknown",
+		       desired);
+		return;
+	}
+	if (g_capslock == desired) {
+		logmsg("SYNC_CAPSLOCK(%d): Ubuntu already matches (no toggle)",
+		       desired);
+		caps_send_to_host();
+		return;
+	}
+	if (g_n_consumers <= 0) {
+		logmsg("SYNC_CAPSLOCK(%d): no mutter consumer; cannot toggle",
+		       desired);
+		return;
+	}
+	logmsg("SYNC_CAPSLOCK(%d): Ubuntu was %d, injecting KEY_CAPSLOCK tap",
+	       desired, g_capslock);
+	g_caps_sync_echo_pending = 1;
+	ubuntu_caps_inject_tap();
+	g_capslock = desired;
+	g_caps_known = 1;
+	caps_send_to_host();
+}
+
 /* ------------------------------------------------------------------ */
 /* Host connection lifecycle                                           */
 /* ------------------------------------------------------------------ */
@@ -219,6 +498,7 @@ static void close_ev_fds(const char *why)
 {
 	int s;
 
+	caps_lock_key_reset(why);
 	for (s = 0; s < U2604_KBD_DEVS_MAX; s++) {
 		if (g_ev_fd[s] >= 0) {
 			logmsg("closing slot%d evdev fd (%s)", s, why);
@@ -242,6 +522,8 @@ static void drop_slot(int slot, const char *why)
 {
 	if (slot < 0 || slot >= U2604_KBD_DEVS_MAX)
 		return;
+	if (slot == U2604_KBD_SLOT_KBD)
+		caps_lock_key_reset(why);
 	if (g_ev_fd[slot] >= 0) {
 		close(g_ev_fd[slot]);
 		g_ev_fd[slot] = -1;
@@ -269,6 +551,7 @@ static void host_disconnect(const char *why)
 	logmsg("disconnecting from host kbd.sock (%s)", why);
 	close(g_host_fd);
 	g_host_fd = -1;
+	g_caps_sent = -1;
 }
 
 static int host_connect(void)
@@ -296,6 +579,12 @@ static int host_connect(void)
 
 	g_host_fd = fd;
 	logmsg("connected to host %s", g_host_sock);
+	/* Replay the cached Caps Lock state immediately on every reconnect,
+	 * so a host daemon restart or re-grab cannot leave the LED stale. */
+	if (g_caps_known)
+		caps_send_to_host();
+	if (g_capslock_key_held)
+		caps_lock_key_send(1);
 	return 0;
 }
 
@@ -314,6 +603,8 @@ static void handle_host_msg(const struct u2604_kbd_msg *m, int fd)
 		}
 		if (g_ev_fd[m->slot] >= 0) {
 			logmsg("slot%u re-GRAB; closing previous fd", m->slot);
+			if (m->slot == U2604_KBD_SLOT_KBD)
+				caps_lock_key_reset("re-GRAB");
 			close(g_ev_fd[m->slot]);
 			g_ev_fd[m->slot] = -1;
 			/* The old fd can no longer deliver the releases for
@@ -342,6 +633,8 @@ static void handle_host_msg(const struct u2604_kbd_msg *m, int fd)
 		if (fd >= 0)
 			close(fd);
 		if (m->slot < U2604_KBD_DEVS_MAX && g_ev_fd[m->slot] >= 0) {
+			if (m->slot == U2604_KBD_SLOT_KBD)
+				caps_lock_key_reset("host UNGRAB");
 			close(g_ev_fd[m->slot]);
 			g_ev_fd[m->slot] = -1;
 			/* Release only this collection's keys: the other one may
@@ -362,6 +655,12 @@ static void handle_host_msg(const struct u2604_kbd_msg *m, int fd)
 		if (fd >= 0)
 			close(fd);
 		u2604_kbd_state_release_all(&g_st, "host RELEASE_ALL");
+		break;
+
+	case U2604_KBD_MSG_SYNC_CAPSLOCK:
+		if (fd >= 0)
+			close(fd);
+		sync_capslock_from_host(m->value ? 1 : 0);
 		break;
 
 	default:
@@ -457,6 +756,15 @@ static void read_evdev(int slot)
 		for (i = 0; i < count; i++) {
 			if (evs[i].type != EV_KEY)
 				continue;
+			if (slot == U2604_KBD_SLOT_KBD &&
+			    evs[i].code == KEY_CAPSLOCK) {
+				int held = evs[i].value != 0;
+
+				if (held != g_capslock_key_held) {
+					g_capslock_key_held = held;
+					caps_lock_key_send(held);
+				}
+			}
 			u2604_kbd_state_feed_slot(&g_st, evs[i].code,
 						  (uint32_t)evs[i].value,
 						  (uint8_t)slot);
@@ -529,6 +837,44 @@ static int make_listener(void)
 	return fd;
 }
 
+static int make_caps_listener(void)
+{
+	struct sockaddr_un addr;
+	int fd;
+
+	unlink(g_caps_sock);
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		logmsg("socket(caps): %s; Caps Lock LED relay disabled",
+		       strerror(errno));
+		return -1;
+	}
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_caps_sock);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+		logmsg("bind(caps %s): %s; Caps Lock LED relay disabled",
+		       g_caps_sock, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	(void)chmod(g_caps_sock, 0666);
+	if (listen(fd, 8) < 0) {
+		logmsg("listen(caps): %s; Caps Lock LED relay disabled",
+		       strerror(errno));
+		close(fd);
+		unlink(g_caps_sock);
+		return -1;
+	}
+	{
+		int fl = fcntl(fd, F_GETFL, 0);
+		if (fl >= 0)
+			(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+	}
+	logmsg("listening on %s (0666)", g_caps_sock);
+	return fd;
+}
+
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
 /* ------------------------------------------------------------------ */
@@ -595,6 +941,10 @@ int main(int argc, char **argv)
 
 	for (i = 0; i < MAX_CONSUMERS; i++)
 		g_consumers[i] = -1;
+	for (i = 0; i < MAX_CAPS_CONNS; i++) {
+		g_caps_conns[i].fd = -1;
+		g_caps_conns[i].len = 0;
+	}
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_signal;
@@ -607,13 +957,16 @@ int main(int argc, char **argv)
 	 * - the identical rule mutter applies, so the two can never disagree. */
 	g_mutter_sock = u2604_kbd_mutter_sock_path(g_mutter_sock_buf,
 						  sizeof(g_mutter_sock_buf));
+	g_caps_sock = u2604_kbd_caps_sock_path(g_caps_sock_buf,
+					       sizeof(g_caps_sock_buf));
 	{
 		const char *e = getenv("U2604_KBD_HOST_SOCK");
 		if (e && *e)
 			g_host_sock = e;
 	}
 
-	logmsg("starting (mutter=%s host=%s)", g_mutter_sock, g_host_sock);
+	logmsg("starting (mutter=%s host=%s caps=%s)", g_mutter_sock,
+	       g_host_sock, g_caps_sock);
 	{
 		uint16_t codes[U2604_KBD_MAX_HYPEROS];
 		unsigned n = u2604_kbd_hyperos_codes(codes,
@@ -633,12 +986,14 @@ int main(int argc, char **argv)
 	g_listen_fd = make_listener();
 	if (g_listen_fd < 0)
 		return 1;
+	g_caps_listen_fd = make_caps_listener();
 
 	while (!g_stop) {
-		struct pollfd pfds[3 + U2604_KBD_DEVS_MAX + MAX_CONSUMERS];
+		struct pollfd pfds[5 + U2604_KBD_DEVS_MAX + MAX_CONSUMERS +
+				   MAX_CAPS_CONNS];
 		int nfds = 0;
-		int idx_listen, idx_host;
-		int ev_start, cons_start;
+		int idx_listen, idx_host, idx_caps;
+		int ev_start, cons_start, caps_start;
 		int rc, j;
 
 		memset(pfds, 0, sizeof(pfds));
@@ -653,6 +1008,11 @@ int main(int argc, char **argv)
 		pfds[nfds].events = POLLIN;
 		nfds++;
 
+		idx_caps = nfds;
+		pfds[nfds].fd = g_caps_listen_fd;
+		pfds[nfds].events = POLLIN;
+		nfds++;
+
 		ev_start = nfds;
 		for (j = 0; j < U2604_KBD_DEVS_MAX; j++) {
 			pfds[nfds].fd = g_ev_fd[j];
@@ -664,6 +1024,13 @@ int main(int argc, char **argv)
 		for (j = 0; j < MAX_CONSUMERS; j++) {
 			pfds[nfds].fd = g_consumers[j];
 			pfds[nfds].events = 0; /* only care about HUP/ERR */
+			nfds++;
+		}
+
+		caps_start = nfds;
+		for (j = 0; j < MAX_CAPS_CONNS; j++) {
+			pfds[nfds].fd = g_caps_conns[j].fd;
+			pfds[nfds].events = POLLIN;
 			nfds++;
 		}
 
@@ -703,6 +1070,52 @@ int main(int argc, char **argv)
 			rev = pfds[cons_start + j].revents;
 			if (rev & (POLLHUP | POLLERR | POLLNVAL))
 				consumer_drop(j, "hangup");
+		}
+
+		/* ---- Caps Lock state socket (GNOME Shell extension) ---- */
+		if (g_caps_listen_fd >= 0 &&
+		    (pfds[idx_caps].revents & POLLIN)) {
+			for (;;) {
+				int fd = accept(g_caps_listen_fd, NULL, NULL);
+				int slot = -1;
+
+				if (fd < 0)
+					break;
+				{
+					int fl = fcntl(fd, F_GETFL, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFL,
+							    fl | O_NONBLOCK);
+					fl = fcntl(fd, F_GETFD, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFD,
+							    fl | FD_CLOEXEC);
+				}
+				for (j = 0; j < MAX_CAPS_CONNS; j++) {
+					if (g_caps_conns[j].fd < 0) {
+						slot = j;
+						break;
+					}
+				}
+				if (slot < 0) {
+					close(fd);
+					continue;
+				}
+				g_caps_conns[slot].fd = fd;
+				g_caps_conns[slot].len = 0;
+			}
+		}
+		for (j = 0; j < MAX_CAPS_CONNS; j++) {
+			struct caps_conn *c = &g_caps_conns[j];
+			short rev;
+
+			if (c->fd < 0)
+				continue;
+			if (pfds[caps_start + j].fd != c->fd)
+				continue;
+			rev = pfds[caps_start + j].revents;
+			if (rev & (POLLIN | POLLHUP | POLLERR | POLLNVAL))
+				caps_conn_readable(j);
 		}
 
 		/* ---- host messages ---- */
@@ -770,6 +1183,13 @@ int main(int argc, char **argv)
 	for (i = 0; i < g_n_consumers; i++) {
 		if (g_consumers[i] >= 0)
 			close(g_consumers[i]);
+	}
+	for (i = 0; i < MAX_CAPS_CONNS; i++)
+		caps_conn_close(i);
+	if (g_caps_listen_fd >= 0) {
+		close(g_caps_listen_fd);
+		unlink(g_caps_sock);
+		g_caps_listen_fd = -1;
 	}
 	if (g_listen_fd >= 0) {
 		close(g_listen_fd);

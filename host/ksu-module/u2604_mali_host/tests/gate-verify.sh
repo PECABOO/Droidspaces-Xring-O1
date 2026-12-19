@@ -186,14 +186,20 @@ CPID=""
 rm -f "$T/ubuntu2604.pid"
 
 # Legacy helpers.
+: > "$P/gpufreq-boost.stopping"
 sh "$GATE" --start-all 2>/dev/null
 _i=0
 while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
 check "--start-all starts all daemons" \
       "$(all_daemons_up && echo 1 || echo 0)"
+check "--start-all clears stale gpufreq-boost.stopping sentinel" \
+      "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
+: > "$P/gpufreq-boost.stopping"
 sh "$GATE" --stop-all 2>/dev/null
 check "--stop-all stops all daemons" \
       "$(all_daemons_down && echo 1 || echo 0)"
+check "--stop-all removes gpufreq-boost.stopping sentinel" \
+      "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
 
 printf 'gate: pass=%d fail=%d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

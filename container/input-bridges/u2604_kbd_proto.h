@@ -29,6 +29,10 @@
  *       RELEASE_ALL host -> container, no fd (belt-and-braces unstuck)
  *       HOST_KEY    container -> host, ask the daemon to inject code/value
  *                   on its uinput device so HyperOS sees the original key
+ *       SET_LED     container -> host, code=LED id, value=0|1
+ *       CAPSLOCK_KEY container -> host, physical Caps Lock press/release edge
+ *       SYNC_CAPSLOCK host -> container, value = desired Ubuntu Caps Lock
+ *                   state (0|1) to inherit from HyperOS on focus entry
  *
  *  2. container -> mutter, AF_UNIX SOCK_STREAM on /run/u2604-kbd-mutter.sock
  *     Fixed-size `struct u2604_kbd_event` records, no framing header.
@@ -57,6 +61,13 @@
 #define U2604_KBD_MUTTER_SOCK_NAME "u2604-kbd-mutter.sock"
 #define U2604_KBD_HOST_SOCK     "/opt/mb-sock/kbd.sock"
 #define U2604_KBD_CTL_SOCK      "/opt/mb-sock/kbd-ctl.sock"
+/*
+ * Container-local control socket for the GNOME Shell Caps Lock LED hook.
+ * u2604-kbd-bridge listens here (as uid 1000, in $XDG_RUNTIME_DIR) and relays
+ * the exact Caps Lock state to the host daemon over kbd.sock.
+ */
+#define U2604_KBD_CAPS_SOCK      "/run/u2604-kbd-caps.sock"
+#define U2604_KBD_CAPS_SOCK_NAME "u2604-kbd-caps.sock"
 
 /* Host-side equivalents (same directory, bind-mounted). */
 #define U2604_KBD_HOST_SOCK_HOST "/data/local/tmp/mb-sock-ubuntu2604/kbd.sock"
@@ -119,6 +130,27 @@ static const char *const u2604_kbd_forbidden_names[] = {
 #define U2604_KBD_MSG_UNGRAB      2u /* host -> container, no fd */
 #define U2604_KBD_MSG_RELEASE_ALL 3u /* host -> container, no fd */
 #define U2604_KBD_MSG_HOST_KEY    4u /* container -> host, code/value to inject */
+#define U2604_KBD_MSG_SET_LED     5u /* container -> host, code=LED id, value=0|1 */
+/*
+ * Container -> host: physical Caps Lock key press/release observed on the
+ * grabbed keyboard evdev fd (code=KEY_CAPSLOCK, value=1 down / 0 up).
+ * The host daemon defers EV_LED writes until the key is released + a short
+ * MCU settle window, because the Xiaomi keyboard firmware ignores/overrides
+ * HID LED reports that arrive while Caps Lock is physically held.
+ */
+#define U2604_KBD_MSG_CAPSLOCK_KEY 6u
+/*
+ * Host -> container: on entering/focusing Anland, the host read HyperOS's
+ * authoritative Caps Lock state (Xiaomi Keyboard MetaState bit 0x00100000).
+ * If it differs from Ubuntu's current XKB Caps Lock state, the bridge injects
+ * one synthetic KEY_CAPSLOCK tap into mutter so Ubuntu inherits HyperOS's
+ * state and the GNOME extension confirms the new state back to the host.
+ * value carries the desired state: 0 = off, 1 = on.
+ */
+#define U2604_KBD_MSG_SYNC_CAPSLOCK 7u
+
+/* LED ids carried in struct u2604_kbd_msg.code for U2604_KBD_MSG_SET_LED. */
+#define U2604_KBD_LED_CAPSLOCK    1u
 
 struct u2604_kbd_msg {
 	uint32_t type;              /* U2604_KBD_MSG_* */
@@ -185,6 +217,38 @@ u2604_kbd_mutter_sock_path (char *buf, size_t len)
 		}
 
 	snprintf (buf, len, "%s", U2604_KBD_MUTTER_SOCK);
+	return buf;
+}
+
+/*
+ * Resolve the container-local Caps Lock state socket path. Both the bridge
+ * (which binds it) and the GNOME Shell extension (which connects to it) run as
+ * the same desktop user, so $XDG_RUNTIME_DIR is the natural location:
+ *
+ *   1. $U2604_KBD_CAPS_SOCK, if set (explicit override, used by the tests)
+ *   2. $XDG_RUNTIME_DIR/u2604-kbd-caps.sock  (normal case: /run/user/1000)
+ *   3. /run/u2604-kbd-caps.sock              (last resort)
+ */
+static inline const char *
+u2604_kbd_caps_sock_path (char *buf, size_t len)
+{
+	const char *env;
+
+	env = getenv ("U2604_KBD_CAPS_SOCK");
+	if (env && *env)
+		{
+			snprintf (buf, len, "%s", env);
+			return buf;
+		}
+
+	env = getenv ("XDG_RUNTIME_DIR");
+	if (env && *env)
+		{
+			snprintf (buf, len, "%s/%s", env, U2604_KBD_CAPS_SOCK_NAME);
+			return buf;
+		}
+
+	snprintf (buf, len, "%s", U2604_KBD_CAPS_SOCK);
 	return buf;
 }
 

@@ -18,7 +18,8 @@ touchpad: $(TOUCHPAD_BINS)
 
 kbd: $(KBD_BINS)
 
-u2604-touchpad-bridge: u2604-touchpad-bridge.c u2604_tp_proto.h
+u2604-touchpad-bridge: u2604-touchpad-bridge.c u2604_tp_proto.h u2604_tp_mt.h \
+	u2604_tp_3fg.h u2604_tp_xlate.h u2604_tp_raw.h
 	$(CC) $(CFLAGS) $(TOUCHPAD_CFLAGS) -o $@ $< $(TOUCHPAD_LIBS)
 
 touchpad-grab: touchpad-grab.c u2604_tp_proto.h

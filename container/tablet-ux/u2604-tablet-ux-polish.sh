@@ -30,10 +30,10 @@
 #          schema: touchpad-speed=0.4 (restores exact 1:1 full-travel
 #          progress against the bridge's 2.5x geometry gain),
 #          velocity-multiplier=1.15, cancel-threshold=0.12,
-#          flick-threshold=0.0012, plus the schema defaults settle-ms=150 and
-#          interruptible=true.  Under T35 enable-animations=false the post-lift
-#          settle is synchronous (0 ms), so settle-ms is inert; matching the
-#          schema defaults keeps zero divergence/conflict.
+#          flick-threshold=0.0012, plus settle-ms=300 (matching the stock x86
+#          Ubuntu 26.04 GNOME 50 workspace-switch pace, ease-out-cubic) and
+#          interruptible=true.  enable-animations is managed separately and
+#          must stay true so the 300 ms settle actually animates.
 #   5. /home/ubuntu/.config/gtk-3.0/bookmarks
 #        - adds a Nautilus bookmark for the Android shared-storage mount at
 #          /home/ubuntu/sdcard (only when that directory exists).
@@ -89,7 +89,7 @@ Managed changes:
   * /etc/dconf/db/local.d/90-u2604-tablet-ux + /etc/dconf/profile/user
       snappy-swipe@u2604 defaults: touchpad-speed=0.4,
       velocity-multiplier=1.15, cancel-threshold=0.12, flick-threshold=0.0012,
-      settle-ms=150, interruptible=true, rearm-on-lift=true, enabled=true
+      settle-ms=300, interruptible=true, rearm-on-lift=true, enabled=true
   * /home/ubuntu/.config/gtk-3.0/bookmarks
       adds /home/ubuntu/sdcard Android-storage bookmark when that dir exists
 
@@ -99,7 +99,7 @@ Notes:
   * Existing files are backed up once under /var/lib/u2604-tablet-ux.
   * Re-login (or start new apps) after --apply for GSettings/fontconfig/Chromium
     defaults; restart u2604-touchpad-bridge for the touchpad config change only
-    when convenient (the new scale loads on next bridge start/restart).
+    when convenient (the new scale loads on next bridge start/reboot).
   * u2604-ibus-x11.service and the IBus/libpinyin/IME environment are not
     modified; GTK_IM_MODULE must stay unset on Wayland.
 EOF
@@ -287,10 +287,14 @@ dconf_key_content() {
 # the extension multiplies by touchpad-speed=0.4 for exact 1:1 full-travel
 # progress.  velocity-multiplier/cancel-threshold/flick-threshold and
 # settle-ms/interruptible/rearm-on-lift match the deployed gschema defaults.
-# Under T35 enable-animations=false the post-lift settle is synchronous (0 ms).
+# settle-ms=300 matches the stock x86 Ubuntu 26.04 GNOME 50 desktop
+# workspace-switch pace (EASE_OUT_CUBIC); enable-animations must stay true.
+[org/gnome/desktop/interface]
+enable-animations=true
+
 [org/gnome/shell/extensions/snappy-swipe-u2604]
 enabled=true
-settle-ms=150
+settle-ms=300
 interruptible=true
 rearm-on-lift=true
 touchpad-speed=0.4
@@ -460,7 +464,7 @@ run_apply_or_dry_run() {
         live_dconf_update
         printf 'u2604-tablet-ux-polish: %d file(s) changed; backup state: %s\n' "$changes" "$STATE_DIR"
         printf '  re-login or start new apps to pick up fontconfig/Chromium/dconf defaults\n'
-        printf '  touchpad config loads on next u2604-touchpad-bridge start/restart\n'
+        printf '  touchpad config loads on next u2604-touchpad-bridge start/reboot\n'
     else
         printf 'u2604-tablet-ux-polish: dry-run complete (%d file(s) would change)\n' "$changes"
     fi

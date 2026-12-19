@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "u2604_tp_proto.h"
+#include "u2604_tp_xlate.h"
 #include "u2604_tp_mt.h"
 #include "u2604_tp_3fg.h"
 
@@ -134,9 +135,17 @@ static char g_dev_path[128];
 static unsigned g_major, g_minor;
 
 /*
- * Raw 3-finger path (Stage B-PC). g_mt_fd is a dup of the received evdev fd
- * (same open file description, ioctl only - never read!) used for
- * EVIOCGMTSLOTS sampling. See shared/u2604_tp_mt.h.
+ * Raw 3-finger path (Stage B-PC): g_mt_fd is a PRIVATE evdev fd opened from
+ * g_dev_path (never a dup of the host/libinput fd), used for ioctl-only MT
+ * sampling (EVIOCGMTSLOTS / EVIOCGKEY). See shared/u2604_tp_mt.h.
+ *
+ * Why private: dup() would share the evdev_client with libinput. On this
+ * kernel EVIOCGKEY on an evdev_client that is also read by libinput drops
+ * pending EV_KEY events (BTN_TOUCH / BTN_TOOL_*) from the shared client
+ * queue; libinput then loses touch begin/end state and emits no 1-finger
+ * pointer motion, tap/click or 2-finger scroll, while EVIOCGMTSLOTS-based
+ * 3-finger swipes keep working. A separately opened fd has its own
+ * evdev_client and the same ioctls are harmless (verified empirically).
  */
 static int g_mt_fd = -1;
 static int g_mt_slots = 0;
@@ -179,6 +188,11 @@ static uint64_t mono_now_us(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000ull +
 	       (uint64_t)(ts.tv_nsec / 1000L);
+}
+
+static int64_t mono_ms(void)
+{
+	return (int64_t)(mono_now_us() / 1000ull);
 }
 
 static double geometry_raw_to_units_x(double raw_dx)
@@ -791,12 +805,15 @@ static void close_raw_sampler(void)
 /*
  * Called before override_abs_resolution() so the original kernel resolution
  * (33x37 units/mm -> true 111.6x58.8mm panel) and raw MT range are captured.
- * Duplicates the received evdev fd: dup() shares the open file description,
- * so we must only use ioctls on it, never read().
+ *
+ * Opens its OWN evdev fd from g_dev_path. Never dup() the host/libinput fd:
+ * EVIOCGKEY on a shared evdev_client drops pending EV_KEY events for
+ * libinput on this kernel (killing 1fg pointer/click and 2fg scroll).
  */
-static void setup_raw_sampler_pre(int fd)
+static void setup_raw_sampler_pre(void)
 {
 	struct input_absinfo ai;
+	int rfd;
 
 	if (g_mt_fd >= 0) {
 		close(g_mt_fd);
@@ -811,30 +828,38 @@ static void setup_raw_sampler_pre(int fd)
 	g_eff_res_x = 54.0;
 	g_eff_res_y = 60.0;
 
-	if (read_absinfo(fd, ABS_MT_POSITION_X, &ai) == 0 && ai.maximum > 0) {
+	if (!g_dev_path[0]) {
+		logmsg("raw MT sampler unavailable (no device path); "
+		       "using libinput gesture fallback");
+		init_3fg_config();
+		return;
+	}
+	rfd = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (rfd < 0) {
+		logmsg("raw MT sampler: open(%s) failed: %s; "
+		       "using libinput gesture fallback",
+		       g_dev_path, strerror(errno));
+		init_3fg_config();
+		return;
+	}
+	g_mt_fd = rfd;
+
+	if (read_absinfo(rfd, ABS_MT_POSITION_X, &ai) == 0 && ai.maximum > 0) {
 		g_raw_max_x = (double)ai.maximum;
 		if (ai.resolution > 0)
 			g_hw_res_x = (double)ai.resolution;
 	}
-	if (read_absinfo(fd, ABS_MT_POSITION_Y, &ai) == 0 && ai.maximum > 0) {
+	if (read_absinfo(rfd, ABS_MT_POSITION_Y, &ai) == 0 && ai.maximum > 0) {
 		g_raw_max_y = (double)ai.maximum;
 		if (ai.resolution > 0)
 			g_hw_res_y = (double)ai.resolution;
 	}
-	if (read_absinfo(fd, ABS_MT_SLOT, &ai) == 0 && ai.maximum >= 0) {
+	if (read_absinfo(rfd, ABS_MT_SLOT, &ai) == 0 && ai.maximum >= 0) {
 		int slots = ai.maximum + 1;
 
 		if (slots > U2604_TP_MT_MAX_SLOTS)
 			slots = U2604_TP_MT_MAX_SLOTS;
 		g_mt_slots = slots;
-	}
-
-	g_mt_fd = dup(fd);
-	if (g_mt_fd >= 0) {
-		int fl = fcntl(g_mt_fd, F_GETFD, 0);
-
-		if (fl >= 0)
-			(void)fcntl(g_mt_fd, F_SETFD, fl | FD_CLOEXEC);
 	}
 	init_3fg_config();
 }
@@ -1000,6 +1025,32 @@ static void teardown_libinput(const char *why)
 	}
 	close_raw_sampler();
 
+	/*
+	 * Put the kernel's own resolution back BEFORE the device is removed.
+	 * The absinfo lives on the kernel device (not on our open file), and
+	 * libinput_path_remove_device()/libinput_unref() call close_restricted()
+	 * which clears g_ev_fd: restoring afterwards (as this code used to)
+	 * silently did nothing and leaked the 54/60 override across every
+	 * container stop, so a stop->start session saw "already at the target
+	 * size" and different kernel state than a direct restart.
+	 */
+	if (g_saved_res[0] || g_saved_res[1] || g_saved_res[2] || g_saved_res[3]) {
+		if (g_ev_fd >= 0) {
+			restore_abs_resolution(g_ev_fd, g_saved_res);
+		} else if (g_dev_path[0]) {
+			int tfd = open(g_dev_path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+
+			if (tfd < 0) {
+				logmsg("  size override: cannot reopen %s to restore: %s",
+				       g_dev_path, strerror(errno));
+			} else {
+				restore_abs_resolution(tfd, g_saved_res);
+				close(tfd);
+			}
+		}
+	}
+	memset(g_saved_res, 0, sizeof(g_saved_res));
+
 	if (g_li_dev && !g_dev_removed) {
 		libinput_path_remove_device(g_li_dev);
 	} else if (g_li_dev) {
@@ -1012,33 +1063,6 @@ static void teardown_libinput(const char *why)
 		libinput_unref(g_li);
 		g_li = NULL;
 	}
-
-	/*
-	 * Put the kernel's own resolution back before the fd goes away. The
-	 * absinfo lives on the kernel device, not on our open file, so leaving
-	 * it overridden would leak into the next grab (and into HyperOS once
-	 * the grab is released).
-	 */
-	if (g_ev_fd >= 0)
-		restore_abs_resolution(g_ev_fd, g_saved_res);
-	else if (g_local_dev && (g_saved_res[0] || g_saved_res[1] ||
-				 g_saved_res[2] || g_saved_res[3])) {
-		/*
-		 * Validation mode: libinput opened (and now closed) the node
-		 * itself, so g_ev_fd was never ours. Reopen just long enough to
-		 * undo the override, so the bench device is left as created.
-		 */
-		int tfd = open(g_dev_path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-
-		if (tfd < 0) {
-			logmsg("  size override: cannot reopen %s to restore: %s",
-			       g_dev_path, strerror(errno));
-		} else {
-			restore_abs_resolution(tfd, g_saved_res);
-			close(tfd);
-		}
-	}
-	memset(g_saved_res, 0, sizeof(g_saved_res));
 
 	if (g_ev_fd >= 0) {
 		logmsg("closing leftover evdev fd %d", g_ev_fd);
@@ -1073,6 +1097,80 @@ static void teardown_libinput(const char *why)
 	g_dev_path[0] = '\0';
 }
 
+#define ATTACH_IDLE_TIMEOUT_MS 300
+#define ATTACH_DRAIN_MAX_READS 64
+
+/*
+ * Discard events queued on the host fd before libinput owns it. Safe here:
+ * the fd is still ours (libinput has not been given it yet). Bounded.
+ */
+static int drain_evdev_fd(int fd)
+{
+	struct input_event ev[32];
+	int total = 0;
+	int i;
+
+	if (fd < 0)
+		return 0;
+	for (i = 0; i < ATTACH_DRAIN_MAX_READS; i++) {
+		ssize_t n = read(fd, ev, sizeof(ev));
+
+		if (n <= 0)
+			break;
+		total += (int)(n / (ssize_t)sizeof(struct input_event));
+		if (n < (ssize_t)sizeof(ev))
+			break;
+	}
+	return total;
+}
+
+/*
+ * Attach gate (stop->start phantom-finger fix).
+ *
+ * A fresh libinput device snapshots the kernel state at open (libevdev
+ * EVIOCGKEY + EVIOCGMTSLOTS) and libinput's tp_init_slots() seeds
+ * tp->fake_touches from BTN_TOOL_FINGER. This touchpad runs in fake-touch
+ * mode (local-overrides.quirks disables ABS_PRESSURE/ABS_MT_PRESSURE/
+ * ABS_MT_DISTANCE), so attaching while a finger/button is still down (or
+ * with a stale frame still queued on the fd) leaves libinput with a phantom
+ * finger: the next 1-finger tap counts 2 fingers and libinput emits BTN_RIGHT
+ * (2-finger tap) while a physical clickpad click still resolves to BTN_LEFT
+ * (clickfinger distance-collapses the stale phantom to 1 finger).
+ *
+ * So wait (bounded) for a neutral sample using the PRIVATE raw sampler fd
+ * and drain the host fd right before libinput takes it. Never hangs: the
+ * bounded timeout falls back to attaching (libinput still drains + syncs).
+ */
+static void attach_gate_wait_neutral_and_drain(int timeout_ms)
+{
+	int64_t start = mono_ms();
+	int busy = U2604_TP_BUSY_ERR;
+	int drained = 0;
+
+	for (;;) {
+		int64_t waited;
+		int decision;
+
+		if (g_mt_fd >= 0 && g_mt_slots > 0)
+			busy = u2604_tp_mt_busy_ioctl(g_mt_fd, g_mt_slots);
+		else
+			busy = 0;
+		drained += drain_evdev_fd(g_ev_fd);
+		waited = mono_ms() - start;
+		decision = u2604_tp_busy_wait_decision(busy, waited, timeout_ms);
+		if (decision == 0 || decision == 2) {
+			if (decision == 2)
+				logmsg("grab attach gate: touchpad still busy after %lldms (state=0x%x); attaching drained stream",
+				       (long long)waited, busy);
+			break;
+		}
+		usleep(2000);
+	}
+	logmsg("grab attach gate: state=0x%x drained=%d waited=%lldms (%s)",
+	       busy, drained, (long long)(mono_ms() - start),
+	       busy ? "fallback" : "neutral");
+}
+
 static void handle_grab(const struct u2604_grab_msg *m, int fd)
 {
 	char name[128];
@@ -1098,10 +1196,16 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 	prepare_device_node(m);
 
 	/*
-	 * Capture raw MT geometry / duplicate the fd before libinput and the
-	 * size override touch it. The duplicate is ioctl-only.
+	 * Capture raw MT geometry on a private fd (never the shared libinput
+	 * fd) before the size override touches the absinfo.
 	 */
-	setup_raw_sampler_pre(g_ev_fd);
+	setup_raw_sampler_pre();
+
+	/*
+	 * Never hand a mid-touch / busy stream to libinput: wait for a
+	 * neutral sample on the private raw sampler fd and drain the host fd.
+	 */
+	attach_gate_wait_neutral_and_drain(ATTACH_IDLE_TIMEOUT_MS);
 
 	/*
 	 * Must happen before libinput sees the device: libinput reads the
@@ -1112,6 +1216,15 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 		(void)override_abs_resolution(g_ev_fd, U2604_TP_TARGET_W_MM,
 					      U2604_TP_TARGET_H_MM,
 					      g_saved_res);
+
+	/* Final drain immediately before libinput snapshots the fd. */
+	{
+		int late = drain_evdev_fd(g_ev_fd);
+
+		if (late > 0)
+			logmsg("grab attach gate: drained %d late pre-attach event(s)",
+			       late);
+	}
 
 	g_li = libinput_path_create_context(&g_li_iface, NULL);
 	if (!g_li) {
@@ -1154,7 +1267,10 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 		logmsg("WARNING: device has no CAP_GESTURE - gestures will not arrive");
 
 	configure_device(g_li_dev);
-	setup_raw_sampler_post(g_ev_fd);
+	if (g_mt_fd >= 0)
+		setup_raw_sampler_post(g_mt_fd);
+	else
+		logmsg("raw MT sampler unavailable; using libinput gesture fallback");
 	logmsg("device configured");
 }
 
@@ -1178,14 +1294,7 @@ static void attach_local_device(void)
 	snprintf(g_dev_path, sizeof(g_dev_path), "%s", g_local_dev);
 	g_ev_fd_handed_over = 1; /* libinput opens the node itself here */
 	memset(g_saved_res, 0, sizeof(g_saved_res));
-	{
-		int rfd = open(g_dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-
-		if (rfd >= 0) {
-			setup_raw_sampler_pre(rfd);
-			close(rfd);
-		}
-	}
+	setup_raw_sampler_pre();
 
 	/*
 	 * Validation path gets the same size treatment as production, so a
@@ -1358,11 +1467,11 @@ static void handle_pointer_motion(struct libinput_event *ev)
 		libinput_event_get_pointer_event(ev);
 	struct u2604_tp_event out;
 
-	base_event(ev, &out, TP_EV_MOTION);
-	out.dx = libinput_event_pointer_get_dx(pe);
-	out.dy = libinput_event_pointer_get_dy(pe);
-	out.dx_unaccel = libinput_event_pointer_get_dx_unaccelerated(pe);
-	out.dy_unaccel = libinput_event_pointer_get_dy_unaccelerated(pe);
+	u2604_tp_xlate_motion(&out, ev_time_us(ev),
+			      libinput_event_pointer_get_dx(pe),
+			      libinput_event_pointer_get_dy(pe),
+			      libinput_event_pointer_get_dx_unaccelerated(pe),
+			      libinput_event_pointer_get_dy_unaccelerated(pe));
 	emit_event(&out);
 }
 
@@ -1372,12 +1481,10 @@ static void handle_pointer_button(struct libinput_event *ev)
 		libinput_event_get_pointer_event(ev);
 	struct u2604_tp_event out;
 
-	base_event(ev, &out, TP_EV_BUTTON);
-	out.code = libinput_event_pointer_get_button(pe);
-	out.value = (libinput_event_pointer_get_button_state(pe) ==
-		     LIBINPUT_BUTTON_STATE_PRESSED)
-			    ? 1u
-			    : 0u;
+	u2604_tp_xlate_button(&out, ev_time_us(ev),
+			      libinput_event_pointer_get_button(pe),
+			      libinput_event_pointer_get_button_state(pe) ==
+				      LIBINPUT_BUTTON_STATE_PRESSED);
 	if (cfg_debug)
 		logmsg("button %u %s", out.code, out.value ? "down" : "up");
 	emit_event(&out);
@@ -1397,31 +1504,24 @@ static void handle_pointer_scroll_finger(struct libinput_event *ev)
 	 * (its 100ms finger-switch debounce). Drop those stale scroll events
 	 * instead of letting them fight the workspace swipe.
 	 */
-	if (g_raw_ok && (g_mt_state.prev_fingers >= 3 || g_3fg_state.active))
+	if (u2604_tp_scroll_suppressed(g_raw_ok, g_mt_state.prev_fingers,
+				       g_3fg_state.active))
 		return;
-
-	base_event(ev, &out, TP_EV_SCROLL_FINGER);
 
 	has_h = libinput_event_pointer_has_axis(
 		pe, LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL);
 	has_v = libinput_event_pointer_has_axis(
 		pe, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
 
-	if (has_h) {
+	if (has_h)
 		h = libinput_event_pointer_get_scroll_value(
 			pe, LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL);
-		out.dx = h;
-		if (h == 0.0)
-			out.value |= U2604_TP_SCROLL_HORIZ_FINISH;
-	}
-	if (has_v) {
+	if (has_v)
 		v = libinput_event_pointer_get_scroll_value(
 			pe, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-		out.dy = v;
-		if (v == 0.0)
-			out.value |= U2604_TP_SCROLL_VERT_FINISH;
-	}
 
+	u2604_tp_xlate_scroll_finger(&out, ev_time_us(ev), has_h, h,
+				     has_v, v);
 	emit_event(&out);
 }
 
@@ -1429,10 +1529,13 @@ static uint32_t gesture_phase(struct libinput_event *ev, uint32_t phase)
 {
 	struct libinput_event_gesture *ge =
 		libinput_event_get_gesture_event(ev);
+	int cancelled = 0;
 
-	if (phase == TP_PHASE_END && libinput_event_gesture_get_cancelled(ge))
-		return TP_PHASE_CANCEL;
-	return phase;
+	/* Only END carries the cancelled bit; querying it on BEGIN/UPDATE
+	 * events logs a libinput "invalid event type" client bug. */
+	if (phase == TP_PHASE_END)
+		cancelled = libinput_event_gesture_get_cancelled(ge);
+	return u2604_tp_gesture_phase(phase, cancelled);
 }
 
 /*

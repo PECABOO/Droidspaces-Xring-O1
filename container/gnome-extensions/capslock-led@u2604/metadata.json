@@ -1,0 +1,7 @@
+{
+  "uuid": "capslock-led@u2604",
+  "name": "Xiaomi Keyboard Caps Lock LED",
+  "description": "Event-driven bridge from GNOME Shell's true Clutter.Keymap Caps Lock state to the Xiaomi keyboard cover LED via u2604-kbd-bridge.",
+  "shell-version": ["50"],
+  "version": 1
+}

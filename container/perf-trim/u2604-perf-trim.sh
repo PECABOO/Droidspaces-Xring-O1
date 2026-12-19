@@ -4,7 +4,7 @@
 #
 # Usage:
 #   sudo bash u2604-perf-trim.sh --dry-run
-#   sudo bash u2604-perf-trim.sh --apply [--keep-animations] [--keep-eager-xwayland] [--restart-desktop]
+#   sudo bash u2604-perf-trim.sh --apply [--disable-animations] [--keep-eager-xwayland] [--restart-desktop]
 #   sudo bash u2604-perf-trim.sh --rollback [--restart-desktop] [--purge-backup]
 #   sudo bash u2604-perf-trim.sh --status
 #
@@ -12,14 +12,13 @@
 #   * Preserves GNOME 50 + mutter-anland 120Hz GPU_STACK=panvk, seat0 Polkit/sudo,
 #     PipeWire 48kHz audio, kbd/touchpad bridges, brightness slider, Steam/Wine/Chromium,
 #     accounts-daemon, udisks2, systemd-resolved, fstrim.timer, USB passthrough.
-#   * Exact-PID signalling only: no broad process-name kills, never overwrites
-#     live mapped .so with cp, never plays audio, never calls
-#     runuser -u ubuntu -- sudo.
+#   * Never uses pkill -f / killall, never overwrites live mapped .so with cp,
+#     never plays audio, never calls runuser -u ubuntu -- sudo.
 set -euo pipefail
 
 ACTION=""
 DRY_RUN=0
-KEEP_ANIMATIONS=0
+KEEP_ANIMATIONS=1
 KEEP_EAGER_XWAYLAND=0
 RESTART_DESKTOP=0
 PURGE_BACKUP=0
@@ -45,6 +44,7 @@ SYSTEM_MASK_UNITS=(
     whoopsie.path
     whoopsie.service
     ubuntu-advantage.service
+    ua-reboot-cmds.service
     ua-timer.timer
     apt-news.service
     unattended-upgrades.service
@@ -143,7 +143,9 @@ Modes (choose one):
   --status                 Report current optimization state across all levers
 
 Options:
-  --keep-animations        Do not disable GNOME Shell animations
+  --disable-animations     Disable GNOME Shell animations (opt-in; animations
+                           stay enabled by default to match stock desktop pace)
+  --keep-animations        Explicitly keep GNOME Shell animations (default)
   --keep-eager-xwayland    Keep u2604-ibus-x11 on default.target (eager Xwayland)
   --gpu-cap-freq HZ        Override T22 idle GPU cap (default: auto ~200 MHz step)
   --volsync-poll SEC       Override u2604-volume-sync poll interval (default: 5.0)
@@ -162,6 +164,7 @@ while [ $# -gt 0 ]; do
         --apply)               ACTION="apply"; shift ;;
         --rollback)            ACTION="rollback"; shift ;;
         --status)              ACTION="status"; shift ;;
+        --disable-animations)  KEEP_ANIMATIONS=0; shift ;;
         --keep-animations)     KEEP_ANIMATIONS=1; shift ;;
         --keep-eager-xwayland) KEEP_EAGER_XWAYLAND=1; shift ;;
         --gpu-cap-freq)        GPU_CAP_FREQ=${2:?missing freq}; shift 2 ;;
@@ -580,6 +583,10 @@ WantedBy=gnome-session-x11-services-ready.target
         "org.gnome.desktop.interface:clock-show-seconds:false"
         "org.gnome.desktop.interface:cursor-blink:false"
     )
+    # Animations are preserved by default (matching the stock x86 GNOME
+    # workspace-switch pace); only an explicit --disable-animations turns them
+    # off.  T35 originally defaulted this to false, which collapsed the 3-finger
+    # workspace settle to 0 ms.
     if [ "$KEEP_ANIMATIONS" = "0" ]; then
         gkeys+=("org.gnome.desktop.interface:enable-animations:false")
     fi

@@ -35,7 +35,7 @@
  * ubuntu2604 container as /opt/mb-sock):
  *   kbd.sock      AF_UNIX SOCK_SEQPACKET, struct u2604_kbd_msg datagrams
  *                 (GRAB carries the evdev fd via SCM_RIGHTS;
- *                  HOST_KEY comes back the other way)
+ *                  HOST_KEY and SET_LED come back the other way)
  *   kbd-ctl.sock  AF_UNIX SOCK_STREAM, text line protocol: on/off/status
  */
 
@@ -57,6 +57,7 @@
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -93,6 +94,63 @@
 #define BACKLIGHT_PATH     "/sys/class/backlight/panel0-backlight/brightness"
 #define UINPUT_PATH        "/dev/uinput"
 #define UINPUT_DEV_NAME    "u2604-kbd-hyperos"
+/* Xiaomi/Nanosic keyboard MCU needs a short quiet window after KEY_CAPSLOCK
+ * release before it accepts the new HID LED output report. */
+#define CAPSLOCK_LED_SETTLE_MS 30
+/*
+ * Xiaomi Nanosic keyboard cover physical Caps Lock LED path.
+ *
+ * Verified from live HyperOS /system_ext/framework/miui-services.jar
+ * (CapsLockLightFeature + IICCommandMaker + IICProtocolDispatcher) and
+ * /vendor/lib/modules/nanosic_driver.ko, and confirmed on hardware:
+ *   - EV_LED/LED_CAPSL on /dev/input/event8 only updates Linux's software
+ *     input_dev LED bit; it does NOT reach the keyboard MCU.
+ *   - HyperOS sends a 68-byte IICCommandMaker frame (AA 42 32 00 4E 31 80 38
+ *     2E 01 <value> <sum> 00...) through the keyboardnanoapp AIDL HAL, which
+ *     writes bytes [2..67] (66 bytes) to /dev/nanodev0.
+ *   - The kernel's Nanosic_chardev_fops_write() forwards exactly 66-byte
+ *     writes to Nanosic_i2c_write(); the MCU ACKs with a 0x2E echo.
+ *   - CapsLockLightFeature values: 0xFC = off, 0xFD = on (protocol cmd 0x2E).
+ * The guard below only enables this for the Nanosic virtual HID keyboard
+ * (name "Xiaomi Keyboard", HID 0006:15d9:00a3) so normal USB/BT keyboards
+ * continue to use standard EV_LED/LED_CAPSL only.
+ */
+#define NANOSIC_NANODEV_PATH      "/dev/nanodev0"
+#define NANOSIC_INPUT_SYSFS_ROOT  "/sys/class/input"
+#define NANOSIC_HID_VENDOR        0x15d9
+#define NANOSIC_HID_PRODUCT       0x00a3
+#define NANOSIC_HID_BUSTYPE       0x0006
+#define NANOSIC_CMD_LEN           66
+#define NANOSIC_CMD_CAPSLOCK      0x2E
+#define NANOSIC_VAL_CAPSLOCK_OFF  0xFC
+#define NANOSIC_VAL_CAPSLOCK_ON   0xFD
+
+/*
+ * Bidirectional Caps Lock sync with HyperOS.
+ *
+ * HyperOS keeps the authoritative Caps Lock state of the Xiaomi Keyboard in
+ * its InputReader KeyboardInputMapper MetaState: bit 0x00100000 =
+ * META_CAPS_LOCK_ON.  `dumpsys input` prints it in the
+ *   Device <id>: Xiaomi Keyboard
+ * section (one MetaState line per associated KeyboardInputMapper; they track
+ * together, and any one carrying 0x00100000 means Caps Lock is ON).
+ *
+ * We only ever read it at the exact focus grab/ungrab transition, never while
+ * idle, and bound the subprocess with a short poll deadline so a wedged
+ * dumpsys can never stall the daemon.  U2604_HYPEROS_CAPS_FILE /
+ * U2604_HYPEROS_CAPS_CMD / U2604_HYPEROS_CAPS_TIMEOUT_MS exist for unit tests.
+ *
+ * Toggling HyperOS's real state (Container -> HyperOS, on leaving Anland
+ * while the screen is on) is done by writing one KEY_CAPSLOCK press+release to
+ * the now-ungrabbed /dev/input/eventN node.  This kernel's evdev write injects
+ * the key into input core exactly like a physical Caps Lock press: Android's
+ * Xiaomi Keyboard MetaState flips 0 <-> 0x00100000 deterministically, which
+ * also fixes HyperOS typing case.  It is only ever done AFTER EVIOCREVOKE and
+ * close, so Android receives it and the container never sees it.
+ */
+#define HYPEROS_DEVICE_NAME       "Xiaomi Keyboard"
+#define HYPEROS_META_CAPS_LOCK_ON 0x00100000UL
+#define HYPEROS_CAPS_TIMEOUT_MS   1000
 
 /* ------------------------------------------------------------------ */
 /* Globals                                                             */
@@ -139,6 +197,7 @@ struct kbd_slot {
 	char  name[64];
 	int   found;
 	int   ev_fd;             /* currently grabbed host-side fd, -1 if none */
+	int   writable;          /* ev_fd opened O_RDWR (false = sysfs LED fallback) */
 	int   grab_fail_logged;  /* rate-limit for EVIOCGRAB errors */
 };
 
@@ -151,6 +210,38 @@ static struct kbd_slot g_slots[U2604_KBD_DEVS_MAX] = {
 static int g_uinput_fd = -1;
 static char g_uinput_devnode[64];   /* /dev/input/eventN of our own device */
 static unsigned long g_uinput_injected;  /* counter, for status/tests */
+
+/*
+ * Caps Lock LED state for the Xiaomi Keyboard collection (slot 0).
+ * g_ubuntu_capslock is the latest state requested by the container; it is
+ * cached across focus changes so a re-grab or keyboard hotplug immediately
+ * restores it (and is cleared from hardware on every ungrab).
+ */
+static int g_ubuntu_capslock;       /* requested by Ubuntu: 0 or 1 */
+static int g_hw_capslock = -1;      /* last state applied to the LED (-1 unknown) */
+static int g_led_warned;            /* rate-limit for LED apply errors */
+static int g_android_capslock = -1; /* cached HyperOS MetaState (0/1/-1 unknown) */
+static unsigned long g_hyperos_caps_reads;
+static unsigned long g_hyperos_caps_toggles;
+static unsigned long g_sync_to_container;
+/*
+ * The Xiaomi keyboard firmware shows a brighter LED while Caps Lock is
+ * physically held and only settles the host LED state on release; HID LED
+ * output reports sent during the hold (or in the first few ms after release)
+ * are ignored/overridden.  The container bridge relays the raw KEY_CAPSLOCK
+ * down/up edges; any requested LED change is deferred until release + settle.
+ */
+static int g_capslock_key_held;
+static int64_t g_capslock_settle_until_ms;
+static int g_caps_led_pending;
+static int64_t g_caps_led_due_ms = -1;
+static int g_caps_led_defer_logged;
+
+/* Focus transition state for the bidirectional Caps Lock sync. */
+static int g_prev_want;
+static int g_enter_sync_pending;
+static int g_enter_caps_read_done;
+static int g_enter_android_caps = -1;
 
 /* environment observation */
 static pid_t g_anland_pid;
@@ -285,6 +376,18 @@ static int compute_poll_timeout(int has_client, int n_ctl, int screen_on,
 	return ACTIVE_TICK_MS;
 }
 
+/*
+ * Pure policy: only a focus exit while the screen is on (and the daemon is
+ * enabled with a live container bridge) may sync Container -> HyperOS.
+ * Screen off / sleep / kbd-grab off / client gone / shutdown must never touch
+ * HyperOS's Caps Lock state.
+ */
+static int focus_exit_should_sync(int screen_on, int anland_fg, int enabled,
+				  int has_client)
+{
+	return screen_on && !anland_fg && enabled && has_client;
+}
+
 static int any_slot_missing(void)
 {
 	int s;
@@ -321,6 +424,15 @@ static void reset_for_no_client(void)
 	g_focus_mode = U2604_FOCUS_MODE_OFF;
 	g_focus_status = U2604_FOCUS_PROBE_NONE;
 	g_focus_logged_mode = -1;
+	g_capslock_key_held = 0;
+	g_capslock_settle_until_ms = 0;
+	g_caps_led_pending = 0;
+	g_caps_led_due_ms = -1;
+	g_caps_led_defer_logged = 0;
+	g_prev_want = 0;
+	g_enter_sync_pending = 0;
+	g_enter_caps_read_done = 0;
+	g_enter_android_caps = -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -590,6 +702,42 @@ static void forget_slot(int s, const char *why)
 /* Foreground / screen state                                           */
 /* ------------------------------------------------------------------ */
 
+/*
+ * /proc/<tid> for non-leader threads also exposes the process cmdline, so a
+ * scan over numeric /proc entries can otherwise match a random worker thread
+ * (e.g. hwuiTask0) instead of the main process.  Only accept thread-group
+ * leaders: Tgid in /proc/<pid>/status must equal pid.
+ */
+static int pid_is_group_leader(pid_t pid)
+{
+	char path[64];
+	char buf[512];
+	char *p, *end = NULL;
+	ssize_t n;
+	long tgid;
+	int fd;
+
+	snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	buf[n] = '\0';
+	p = strstr(buf, "Tgid:");
+	if (!p)
+		return 0;
+	p += 5;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	tgid = strtol(p, &end, 10);
+	if (end == p)
+		return 0;
+	return tgid == (long)pid;
+}
+
 static int cmdline_is_anland(pid_t pid)
 {
 	char path[64];
@@ -607,7 +755,9 @@ static int cmdline_is_anland(pid_t pid)
 		return 0;
 	buf[n] = '\0';
 
-	return strncmp(buf, ANLAND_CMDLINE, strlen(ANLAND_CMDLINE)) == 0;
+	if (strncmp(buf, ANLAND_CMDLINE, strlen(ANLAND_CMDLINE)) != 0)
+		return 0;
+	return pid_is_group_leader(pid);
 }
 
 static int pid_cache_fresh(pid_t pid, int64_t now)
@@ -758,7 +908,7 @@ static pid_t scan_anland_pid_full(void)
  * bytes per second.  A full readdir runs every ANLAND_FULL_SCAN_MS to catch
  * anything that fell out of the window (and on pid wrap / first use).
  */
-static pid_t scan_anland_pid(void)
+static pid_t scan_anland_pid(int force_full)
 {
 	pid_t last = read_last_pid();
 	pid_t best = 0;
@@ -766,7 +916,7 @@ static pid_t scan_anland_pid(void)
 	pid_t first;
 	int64_t now = mono_ms();
 
-	if (last <= 0 ||
+	if (force_full || last <= 0 ||
 	    g_last_seen_pid == 0 ||
 	    now - g_last_full_scan_ms >= ANLAND_FULL_SCAN_MS ||
 	    last < g_last_seen_pid) {
@@ -781,6 +931,17 @@ static pid_t scan_anland_pid(void)
 				if (best == 0 || pid < best)
 					best = pid;
 			}
+		}
+		/*
+		 * The foreground Anland process may have been allocated well
+		 * before the current 64-PID tail (after a container restart it
+		 * can be hundreds of PIDs behind), so an empty incremental
+		 * scan must fall back to a full scan immediately instead of
+		 * waiting up to 60 s for ANLAND_FULL_SCAN_MS.
+		 */
+		if (best == 0) {
+			best = scan_anland_pid_full();
+			g_last_full_scan_ms = now;
 		}
 	}
 	if (last > 0)
@@ -805,7 +966,7 @@ static void update_anland(int force_scan)
 			pid_t p;
 
 			g_last_scan_ms = now;
-			p = scan_anland_pid();
+			p = scan_anland_pid(force_scan);
 			if (p != g_anland_pid) {
 				g_anland_pid = p;
 				if (p > 0)
@@ -858,6 +1019,820 @@ static void update_screen(void)
 /* ------------------------------------------------------------------ */
 /* Grab / ungrab                                                       */
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Hardware Caps Lock LED on "Xiaomi Keyboard"                         */
+/* ------------------------------------------------------------------ */
+/*
+ * Caps Lock LED has two layers:
+ *   1. Standard Linux input LED state: EV_LED/LED_CAPSL + SYN written to the
+ *      grabbed evdev node (or sysfs brightness fallback when O_RDWR fails).
+ *      This is all a normal USB/BT keyboard needs.
+ *   2. Physical LED on the Xiaomi Nanosic keyboard cover: the MCU ignores
+ *      EV_LED; it requires the verified 66-byte /dev/nanodev0 I2C command
+ *      (see the NANOSIC_* comment above).  This is sent only when the
+ *      Nanosic HID identity guard matches, never for other keyboards.
+ */
+static void led_fill_caps_event(struct input_event ev[2], int on)
+{
+	memset(ev, 0, sizeof(struct input_event) * 2);
+	ev[0].type = EV_LED;
+	ev[0].code = LED_CAPSL;
+	ev[0].value = on ? 1 : 0;
+	ev[1].type = EV_SYN;
+	ev[1].code = SYN_REPORT;
+	ev[1].value = 0;
+}
+
+static int led_write_evdev_fd(int fd, int on)
+{
+	struct input_event ev[2];
+	ssize_t n;
+
+	if (fd < 0) {
+		errno = EBADF;
+		return -1;
+	}
+	led_fill_caps_event(ev, on);
+	do {
+		n = write(fd, ev, sizeof(ev));
+	} while (n < 0 && errno == EINTR);
+	if (n == (ssize_t)sizeof(ev))
+		return 0;
+	if (n >= 0)
+		errno = EIO;
+	return -1;
+}
+
+static int read_trimmed_file(const char *path, char *buf, size_t len)
+{
+	ssize_t n;
+	int fd;
+
+	if (len == 0)
+		return -1;
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, len - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+			 buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+		buf[--n] = '\0';
+	return 0;
+}
+
+/*
+ * Strict identity guard for the Xiaomi Nanosic keyboard cover.
+ *
+ * The cover's virtual HID keyboard is "Xiaomi Keyboard" with input id
+ * bustype=0006 (BUS_VIRTUAL), vendor=15d9, product=00a3.  A USB or Bluetooth
+ * keyboard has a different bustype and vendor/product, so it can never match
+ * even if its name were spoofed.  U2604_INPUT_SYSFS_ROOT overrides the sysfs
+ * root for unit tests only.
+ */
+static int led_nanosic_is_supported(void)
+{
+	int s = U2604_KBD_SLOT_KBD;
+	const char *root = getenv("U2604_INPUT_SYSFS_ROOT");
+	const char *base;
+	char path[512];
+	char buf[64];
+	char *end;
+	long vendor, product, bustype;
+
+	if (!g_slots[s].found ||
+	    strcmp(g_slots[s].name, U2604_KBD_DEV_KBD) != 0 ||
+	    !g_slots[s].path[0])
+		return 0;
+	base = strrchr(g_slots[s].path, '/');
+	base = base ? base + 1 : g_slots[s].path;
+	if (!root || !*root)
+		root = NANOSIC_INPUT_SYSFS_ROOT;
+
+	snprintf(path, sizeof(path), "%s/%s/device/id/vendor", root, base);
+	if (read_trimmed_file(path, buf, sizeof(buf)) != 0)
+		return 0;
+	vendor = strtol(buf, &end, 16);
+	if (end == buf)
+		return 0;
+
+	snprintf(path, sizeof(path), "%s/%s/device/id/product", root, base);
+	if (read_trimmed_file(path, buf, sizeof(buf)) != 0)
+		return 0;
+	product = strtol(buf, &end, 16);
+	if (end == buf)
+		return 0;
+
+	snprintf(path, sizeof(path), "%s/%s/device/id/bustype", root, base);
+	if (read_trimmed_file(path, buf, sizeof(buf)) != 0)
+		return 0;
+	bustype = strtol(buf, &end, 16);
+	if (end == buf)
+		return 0;
+
+	return vendor == NANOSIC_HID_VENDOR &&
+	       product == NANOSIC_HID_PRODUCT &&
+	       bustype == NANOSIC_HID_BUSTYPE;
+}
+
+/*
+ * Send the exact verified HyperOS CapsLock LED frame to /dev/nanodev0.
+ *
+ * The 68-byte IICCommandMaker long frame is
+ *   AA 42 32 00 4E 31 80 38 2E 01 <value> <sum> 00..00
+ * with sum = sum(bytes[4..10]) & 0xff.  The HAL strips AA 42 and writes the
+ * remaining 66 bytes to /dev/nanodev0; the kernel's Nanosic_chardev_fops_write
+ * requires a 66-byte write to call Nanosic_i2c_write().  We therefore write
+ * bytes [2..67] directly, identical to the HAL write.  No arbitrary bytes can
+ * be sent: only value 0xFC (off) or 0xFD (on) with the fixed header/checksum.
+ */
+static int led_nanosic_write(int on)
+{
+	const char *path = getenv("U2604_NANODEV_PATH");
+	unsigned char pkt[NANOSIC_CMD_LEN];
+	unsigned int sum = 0;
+	ssize_t n;
+	int fd, i, saved_errno;
+
+	if (!path || !*path)
+		path = NANOSIC_NANODEV_PATH;
+	memset(pkt, 0, sizeof(pkt));
+	pkt[0] = 0x32;
+	pkt[1] = 0x00;
+	pkt[2] = 0x4E;
+	pkt[3] = 0x31;
+	pkt[4] = 0x80;
+	pkt[5] = 0x38;
+	pkt[6] = NANOSIC_CMD_CAPSLOCK;
+	pkt[7] = 0x01;
+	pkt[8] = on ? NANOSIC_VAL_CAPSLOCK_ON : NANOSIC_VAL_CAPSLOCK_OFF;
+	for (i = 2; i <= 8; i++)
+		sum += pkt[i];
+	pkt[9] = (unsigned char)(sum & 0xFF);
+
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	do {
+		n = write(fd, pkt, sizeof(pkt));
+	} while (n < 0 && errno == EINTR);
+	saved_errno = errno;
+	close(fd);
+	if (n == (ssize_t)sizeof(pkt))
+		return 0;
+	errno = n < 0 ? saved_errno : EIO;
+	return -1;
+}
+
+/*
+ * Locate the sysfs LED for the "Xiaomi Keyboard" input device.  The LED name
+ * (input8::capslock on this tablet) follows the input device index, not the
+ * event index, so resolve it by matching device/name instead of hard-coding.
+ * U2604_LED_SYSFS_DIR overrides the /sys/class/leds root for unit tests.
+ */
+static int led_sysfs_resolve(char *path, size_t len)
+{
+	const char *root = getenv("U2604_LED_SYSFS_DIR");
+	const char *want = g_slots[U2604_KBD_SLOT_KBD].name[0] ?
+			   g_slots[U2604_KBD_SLOT_KBD].name : U2604_KBD_DEV_KBD;
+	DIR *d;
+	struct dirent *de;
+
+	if (!root || !*root)
+		root = "/sys/class/leds";
+	d = opendir(root);
+	if (!d)
+		return -1;
+	while ((de = readdir(d)) != NULL) {
+		char name_path[512];
+		char bright_path[512];
+		char name[128];
+
+		if (!strstr(de->d_name, "::capslock"))
+			continue;
+		snprintf(name_path, sizeof(name_path), "%s/%s/device/name",
+			 root, de->d_name);
+		if (read_trimmed_file(name_path, name, sizeof(name)) != 0 ||
+		    strcmp(name, want) != 0)
+			continue;
+		snprintf(bright_path, sizeof(bright_path),
+			 "%s/%s/brightness", root, de->d_name);
+		closedir(d);
+		snprintf(path, len, "%s", bright_path);
+		return 0;
+	}
+	closedir(d);
+	return -1;
+}
+
+static int led_write_sysfs(int on)
+{
+	char path[512];
+	char buf[8];
+	size_t len;
+	ssize_t n;
+	int fd;
+
+	if (led_sysfs_resolve(path, sizeof(path)) != 0) {
+		errno = ENOENT;
+		return -1;
+	}
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	len = (size_t)snprintf(buf, sizeof(buf), "%d\n", on ? 1 : 0);
+	do {
+		n = write(fd, buf, len);
+	} while (n < 0 && errno == EINTR);
+	close(fd);
+	if (n != (ssize_t)len) {
+		if (n >= 0)
+			errno = EIO;
+		return -1;
+	}
+	return 0;
+}
+
+static int led_apply_capslock(int on, const char *why)
+{
+	int s = U2604_KBD_SLOT_KBD;
+	int rc = -1;
+	int prev = g_hw_capslock;
+	int saved_errno = 0;
+	const char *via = "evdev";
+	int nano;
+	int nano_ok = 1;
+
+	on = on ? 1 : 0;
+	if (g_slots[s].ev_fd < 0)
+		return -1;
+
+	if (g_slots[s].writable) {
+		if (led_write_evdev_fd(g_slots[s].ev_fd, on) == 0)
+			rc = 0;
+		else
+			saved_errno = errno;
+	}
+	if (rc < 0) {
+		via = "sysfs";
+		if (led_write_sysfs(on) == 0)
+			rc = 0;
+		else if (!saved_errno)
+			saved_errno = errno;
+	}
+	nano = led_nanosic_is_supported();
+	if (nano && led_nanosic_write(on) != 0) {
+		nano_ok = 0;
+		if (!saved_errno)
+			saved_errno = errno;
+	}
+	if (rc < 0 || !nano_ok) {
+		if (!g_led_warned) {
+			logmsg("LED capslock=%d apply failed (%s): %s", on, why,
+			       strerror(saved_errno ? saved_errno : errno));
+			g_led_warned = 1;
+		}
+		return -1;
+	}
+	g_led_warned = 0;
+	g_hw_capslock = on;
+	if (prev != on)
+		logmsg("LED capslock=%d applied via %s%s (%s)", on, via,
+		       nano ? "+nanosic" : "", why);
+	return 0;
+}
+
+/*
+ * Apply a Caps Lock LED state request, deferring it while the physical key is
+ * held or the post-release MCU settle window is still open.  The pending
+ * state is always re-read from g_ubuntu_capslock when the timer fires, so a
+ * burst of presses can never apply a stale intermediate state.
+ */
+static int led_request_capslock(int on, const char *why)
+{
+	int s = U2604_KBD_SLOT_KBD;
+	int64_t now;
+
+	on = on ? 1 : 0;
+	if (g_slots[s].ev_fd < 0) {
+		g_caps_led_pending = 0;
+		g_caps_led_due_ms = -1;
+		g_caps_led_defer_logged = 0;
+		return -1;
+	}
+	now = mono_ms();
+	if (g_capslock_key_held || now < g_capslock_settle_until_ms) {
+		g_caps_led_pending = 1;
+		g_caps_led_due_ms = g_capslock_key_held ?
+				    -1 : g_capslock_settle_until_ms;
+		if (!g_caps_led_defer_logged) {
+			logmsg("LED capslock=%d deferred (%s; %s)", on, why,
+			       g_capslock_key_held ? "capslock key held" :
+			       "post-release settle");
+			g_caps_led_defer_logged = 1;
+		}
+		return 0;
+	}
+	g_caps_led_pending = 0;
+	g_caps_led_due_ms = -1;
+	g_caps_led_defer_logged = 0;
+	return led_apply_capslock(on, why);
+}
+
+static void handle_capslock_key_state(int down)
+{
+	int s = U2604_KBD_SLOT_KBD;
+
+	if (down) {
+		if (!g_capslock_key_held)
+			logmsg("CapsLock key down (LED writes deferred)");
+		g_capslock_key_held = 1;
+		g_caps_led_due_ms = -1; /* keep pending, hold the timer */
+		return;
+	}
+	if (g_capslock_key_held)
+		logmsg("CapsLock key up (LED settle %dms)",
+		       CAPSLOCK_LED_SETTLE_MS);
+	g_capslock_key_held = 0;
+	g_capslock_settle_until_ms = mono_ms() + CAPSLOCK_LED_SETTLE_MS;
+	if (g_slots[s].ev_fd >= 0 &&
+	    (g_caps_led_pending ||
+	     g_ubuntu_capslock != g_hw_capslock)) {
+		g_caps_led_pending = 1;
+		g_caps_led_due_ms = g_capslock_settle_until_ms;
+	}
+}
+
+static void led_service_pending(void)
+{
+	int s = U2604_KBD_SLOT_KBD;
+
+	if (!g_caps_led_pending || g_capslock_key_held)
+		return;
+	if (g_caps_led_due_ms >= 0 && mono_ms() < g_caps_led_due_ms)
+		return;
+	g_caps_led_pending = 0;
+	g_caps_led_due_ms = -1;
+	g_caps_led_defer_logged = 0;
+	if (g_slots[s].ev_fd >= 0)
+		(void)led_apply_capslock(g_ubuntu_capslock,
+					 "post-release settle");
+}
+
+/* Keep poll() from sleeping past a pending LED settle deadline. */
+static int led_timer_timeout_ms(int timeout_ms)
+{
+	int64_t now, delta;
+
+	if (!g_caps_led_pending || g_capslock_key_held ||
+	    g_caps_led_due_ms < 0)
+		return timeout_ms;
+	now = mono_ms();
+	delta = g_caps_led_due_ms - now;
+	if (delta < 0)
+		delta = 0;
+	if (delta > 60000)
+		delta = 60000;
+	if (timeout_ms < 0 || delta < timeout_ms)
+		return (int)delta;
+	return timeout_ms;
+}
+
+/*
+ * The LED belongs to the host's grabbed fd: clear it before EVIOCREVOKE so
+ * returning to HyperOS never leaves Caps Lock lit from the Ubuntu session.
+ */
+static void led_clear_on_release(int s, const char *why)
+{
+	int nano, nano_ok = 1;
+	int cleared = 0;
+	int saved_errno = 0;
+	const char *via = NULL;
+
+	if (s != U2604_KBD_SLOT_KBD || g_slots[s].ev_fd < 0)
+		return;
+	if (g_hw_capslock == 0)
+		return;
+	if (g_slots[s].writable &&
+	    led_write_evdev_fd(g_slots[s].ev_fd, 0) == 0) {
+		cleared = 1;
+		via = "evdev";
+	} else if (led_write_sysfs(0) == 0) {
+		cleared = 1;
+		via = "sysfs";
+	} else {
+		saved_errno = errno;
+	}
+	nano = led_nanosic_is_supported();
+	if (nano && led_nanosic_write(0) != 0) {
+		nano_ok = 0;
+		if (!saved_errno)
+			saved_errno = errno;
+	}
+	if (cleared && nano_ok) {
+		g_hw_capslock = 0;
+		logmsg("LED capslock=0 cleared via %s%s (%s)", via,
+		       nano ? "+nanosic" : "", why);
+	} else {
+		g_hw_capslock = -1;
+		logmsg("LED capslock=0 clear failed (%s): %s", why,
+		       strerror(saved_errno ? saved_errno : EIO));
+	}
+}
+
+/*
+ * Apply the Caps Lock LED after the grab has been released (focus exit).
+ * Unlike led_apply_capslock() this works with slot ev_fd == -1 by opening the
+ * device node only for the EV_LED write, then closing it.  The Nanosic MCU
+ * frame is still written to /dev/nanodev0 under the same strict HID guard.
+ * The physical LED is NEVER unconditionally cleared to 0 on focus exit: it is
+ * set to the state HyperOS just inherited from the container.
+ */
+static int led_apply_capslock_released(int on, const char *why)
+{
+	int s = U2604_KBD_SLOT_KBD;
+	int rc = -1;
+	int saved_errno = 0;
+	int prev = g_hw_capslock;
+	const char *via = "evdev";
+	int nano;
+	int nano_ok = 1;
+	int fd;
+
+	on = on ? 1 : 0;
+	if (g_slots[s].ev_fd >= 0)
+		return led_apply_capslock(on, why);
+	if (!g_slots[s].path[0]) {
+		errno = ENOENT;
+		return -1;
+	}
+
+	/*
+	 * O_APPEND is a no-op for evdev character nodes; it lets the unit
+	 * test capture the EV_LED write after the toggle write in a regular
+	 * file without losing either sequence.
+	 */
+	fd = open(g_slots[s].path,
+		  O_RDWR | O_NONBLOCK | O_APPEND | O_CLOEXEC);
+	if (fd >= 0) {
+		if (led_write_evdev_fd(fd, on) == 0)
+			rc = 0;
+		else
+			saved_errno = errno;
+		close(fd);
+	} else {
+		saved_errno = errno;
+	}
+	if (rc < 0) {
+		via = "sysfs";
+		if (led_write_sysfs(on) == 0)
+			rc = 0;
+		else if (!saved_errno)
+			saved_errno = errno;
+	}
+	nano = led_nanosic_is_supported();
+	if (nano && led_nanosic_write(on) != 0) {
+		nano_ok = 0;
+		if (!saved_errno)
+			saved_errno = errno;
+	}
+	if (rc < 0 || !nano_ok) {
+		if (!g_led_warned) {
+			logmsg("LED capslock=%d apply failed (%s): %s", on, why,
+			       strerror(saved_errno ? saved_errno : errno));
+			g_led_warned = 1;
+		}
+		return -1;
+	}
+	g_led_warned = 0;
+	g_hw_capslock = on;
+	if (prev != on)
+		logmsg("LED capslock=%d applied via %s%s (%s)", on, via,
+		       nano ? "+nanosic" : "", why);
+	else
+		logmsg("LED capslock=%d confirmed via %s%s (%s)", on, via,
+		       nano ? "+nanosic" : "", why);
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* HyperOS Caps Lock state read / toggle (focus transitions only)     */
+/* ------------------------------------------------------------------ */
+
+struct hyperos_caps_parser {
+	int found;
+	int in_section;
+	int caps_on;
+	int meta_lines;
+	char partial[512];
+	size_t partial_len;
+};
+
+static void hyperos_caps_parse_line(struct hyperos_caps_parser *p,
+				    const char *line)
+{
+	static const char suffix[] = ": " HYPEROS_DEVICE_NAME;
+	size_t len = strlen(line);
+	const char *m;
+	unsigned long v;
+
+	while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' ||
+			   line[len - 1] == ' ' || line[len - 1] == '\t'))
+		len--;
+
+	if (len >= 9 && strncmp(line, "  Device ", 9) == 0) {
+		p->in_section = 0;
+		if (len >= sizeof(suffix) - 1 &&
+		    strncmp(line + len - (sizeof(suffix) - 1),
+			    suffix, sizeof(suffix) - 1) == 0) {
+			p->in_section = 1;
+			p->found = 1;
+		}
+	}
+	if (!p->in_section)
+		return;
+
+	m = strstr(line, "MetaState:");
+	if (!m)
+		return;
+	m += strlen("MetaState:");
+	while (*m == ' ' || *m == '\t')
+		m++;
+	v = strtoul(m, NULL, 0);
+	p->meta_lines++;
+	if (v & HYPEROS_META_CAPS_LOCK_ON)
+		p->caps_on = 1;
+}
+
+static void hyperos_caps_parse_chunk(struct hyperos_caps_parser *p,
+				     const char *data, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		char c = data[i];
+
+		if (c == '\n') {
+			p->partial[p->partial_len] = '\0';
+			hyperos_caps_parse_line(p, p->partial);
+			p->partial_len = 0;
+		} else if (p->partial_len + 1 < sizeof(p->partial)) {
+			p->partial[p->partial_len++] = c;
+		}
+		/* Overlong lines cannot be Device headers or MetaState lines;
+		 * keep the buffer full and drop the rest until '\n'. */
+	}
+}
+
+/*
+ * Parse a dumpsys-input stream from fd with a hard deadline.
+ * Returns 0/1 (caps off/on), -1 (parse/read error / device not found),
+ * -2 (deadline exceeded).
+ */
+static int hyperos_caps_parse_fd(int fd, int timeout_ms)
+{
+	struct hyperos_caps_parser p;
+	char buf[4096];
+	int64_t deadline = mono_ms() + (timeout_ms > 0 ? timeout_ms : 1);
+
+	memset(&p, 0, sizeof(p));
+	for (;;) {
+		struct pollfd pfd;
+		int remain = (int)(deadline - mono_ms());
+		int pr;
+		ssize_t n;
+
+		if (remain <= 0)
+			return -2;
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		pr = poll(&pfd, 1, remain);
+		if (pr < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (pr == 0)
+			return -2;
+		n = read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR || errno == EAGAIN ||
+			    errno == EWOULDBLOCK)
+				continue;
+			return -1;
+		}
+		if (n == 0)
+			break;
+		hyperos_caps_parse_chunk(&p, buf, (size_t)n);
+	}
+	if (p.partial_len > 0) {
+		p.partial[p.partial_len] = '\0';
+		hyperos_caps_parse_line(&p, p.partial);
+	}
+	if (!p.found)
+		return -1;
+	return p.caps_on ? 1 : 0;
+}
+
+/*
+ * Read HyperOS's authoritative Caps Lock state from `dumpsys input`.
+ * Bounded, fork+exec+pipe+poll, no shell, no blocking wait on a wedged child.
+ * Returns 0/1 or -1 on any failure (caller must not toggle on failure).
+ */
+static int hyperos_caps_query(void)
+{
+	const char *file = getenv("U2604_HYPEROS_CAPS_FILE");
+	const char *cmd = getenv("U2604_HYPEROS_CAPS_CMD");
+	const char *tmo_s = getenv("U2604_HYPEROS_CAPS_TIMEOUT_MS");
+	int timeout_ms = HYPEROS_CAPS_TIMEOUT_MS;
+	int pfd[2];
+	pid_t pid;
+	int rc;
+	int st = 0;
+	int done = 0;
+	int spins;
+
+	if (tmo_s && *tmo_s) {
+		int t = atoi(tmo_s);
+		if (t > 0)
+			timeout_ms = t;
+	}
+	g_hyperos_caps_reads++;
+
+	if (file && *file) {
+		int fd = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+		if (fd < 0) {
+			logmsg("HyperOS caps read open(%s) failed: %s", file,
+			       strerror(errno));
+			return -1;
+		}
+		rc = hyperos_caps_parse_fd(fd, timeout_ms);
+		close(fd);
+		if (rc == -2) {
+			logmsg("HyperOS caps read timed out (%s)", file);
+			return -1;
+		}
+		if (rc < 0) {
+			logmsg("HyperOS caps read failed (%s): no %s MetaState",
+			       file, HYPEROS_DEVICE_NAME);
+			return -1;
+		}
+		return rc;
+	}
+
+	if (!cmd || !*cmd)
+		cmd = "dumpsys";
+	if (pipe(pfd) < 0) {
+		logmsg("HyperOS caps read pipe failed: %s", strerror(errno));
+		return -1;
+	}
+	pid = fork();
+	if (pid < 0) {
+		logmsg("HyperOS caps read fork failed: %s", strerror(errno));
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		int devnull;
+
+		close(pfd[0]);
+		if (dup2(pfd[1], STDOUT_FILENO) < 0)
+			_exit(127);
+		close(pfd[1]);
+		devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+		if (devnull >= 0) {
+			(void)dup2(devnull, STDERR_FILENO);
+			if (devnull > 2)
+				close(devnull);
+		}
+		execlp(cmd, cmd, "input", (char *)NULL);
+		_exit(127);
+	}
+	close(pfd[1]);
+	rc = hyperos_caps_parse_fd(pfd[0], timeout_ms);
+	close(pfd[0]);
+
+	if (rc == -2)
+		(void)kill(pid, SIGKILL);
+	else {
+		for (spins = 0; spins < 50; spins++) {
+			pid_t r = waitpid(pid, &st, WNOHANG);
+
+			if (r == pid || (r < 0 && errno == ECHILD)) {
+				done = 1;
+				break;
+			}
+			usleep(1000);
+		}
+		if (!done)
+			(void)kill(pid, SIGKILL);
+	}
+	if (!done) {
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+			;
+	}
+	if (rc == -2) {
+		logmsg("HyperOS caps read timed out after %d ms", timeout_ms);
+		return -1;
+	}
+	if (rc < 0) {
+		logmsg("HyperOS caps read failed: no %s MetaState",
+		       HYPEROS_DEVICE_NAME);
+		return -1;
+	}
+	return rc;
+}
+
+/*
+ * Toggle HyperOS's real Caps Lock state by writing one KEY_CAPSLOCK
+ * press+release to the now-ungrabbed Xiaomi Keyboard evdev node.  Verified on
+ * this tablet: Android's MetaState flips 0 <-> 0x00100000 deterministically.
+ */
+static int hyperos_caps_toggle_once(const char *path)
+{
+	struct input_event ev[4];
+	ssize_t n;
+	int fd;
+
+	if (!path || !*path)
+		return -1;
+	fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		logmsg("HyperOS caps toggle open(%s) failed: %s", path,
+		       strerror(errno));
+		return -1;
+	}
+	memset(ev, 0, sizeof(ev));
+	ev[0].type = EV_KEY;
+	ev[0].code = KEY_CAPSLOCK;
+	ev[0].value = 1;
+	ev[1].type = EV_SYN;
+	ev[1].code = SYN_REPORT;
+	ev[2].type = EV_KEY;
+	ev[2].code = KEY_CAPSLOCK;
+	ev[2].value = 0;
+	ev[3].type = EV_SYN;
+	ev[3].code = SYN_REPORT;
+	do {
+		n = write(fd, ev, sizeof(ev));
+	} while (n < 0 && errno == EINTR);
+	if (n != (ssize_t)sizeof(ev)) {
+		logmsg("HyperOS caps toggle write(%s) failed: %s", path,
+		       n < 0 ? strerror(errno) : "short write");
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	g_hyperos_caps_toggles++;
+	return 0;
+}
+
+/*
+ * Container -> HyperOS sync, run once after the grab has been released on a
+ * focus exit while the screen is on.  Reads HyperOS's real state, toggles it
+ * once if it differs from Ubuntu's cached state, and then forces the physical
+ * LED to Ubuntu's state (never an unconditional clear to 0).
+ */
+static void focus_exit_sync_hyperos(void)
+{
+	int s = U2604_KBD_SLOT_KBD;
+	int ac;
+
+	if (!g_slots[s].found) {
+		logmsg("caps sync (container->HyperOS): Xiaomi Keyboard absent");
+		return;
+	}
+	ac = hyperos_caps_query();
+	if (ac < 0) {
+		logmsg("caps sync (container->HyperOS): HyperOS read failed; "
+		       "no toggle, Ubuntu=%d", g_ubuntu_capslock);
+	} else {
+		g_android_capslock = ac;
+		if (ac != g_ubuntu_capslock) {
+			if (hyperos_caps_toggle_once(g_slots[s].path) == 0) {
+				g_android_capslock = g_ubuntu_capslock;
+				logmsg("caps sync (container->HyperOS): toggled "
+				       "HyperOS %d -> %d (Ubuntu)", ac,
+				       g_ubuntu_capslock);
+			} else {
+				logmsg("caps sync (container->HyperOS): toggle "
+				       "failed; HyperOS stays %d, Ubuntu=%d",
+				       ac, g_ubuntu_capslock);
+			}
+		} else {
+			logmsg("caps sync (container->HyperOS): already equal "
+			       "(%d)", ac);
+		}
+	}
+	(void)led_apply_capslock_released(g_ubuntu_capslock, "focus exit");
+}
 
 static int send_msg_with_fd(int sock, const struct u2604_kbd_msg *m, int fd)
 {
@@ -942,9 +1917,38 @@ static void send_release_all(void)
 	}
 }
 
-static void slot_release(int s, const char *why)
+static void send_sync_capslock(int desired)
+{
+	struct u2604_kbd_msg m;
+
+	if (g_client_fd < 0)
+		return;
+	memset(&m, 0, sizeof(m));
+	m.type = U2604_KBD_MSG_SYNC_CAPSLOCK;
+	m.slot = U2604_KBD_SLOT_KBD;
+	m.value = desired ? 1u : 0u;
+	if (send_msg_with_fd(g_client_fd, &m, -1) < 0) {
+		logmsg("SYNC_CAPSLOCK(%d) send failed: %s", desired,
+		       strerror(errno));
+	} else {
+		g_sync_to_container++;
+		logmsg("sent SYNC_CAPSLOCK(%d) to container", desired);
+	}
+}
+
+static void slot_release_ex(int s, const char *why, int clear_led)
 {
 	int had = (g_slots[s].ev_fd >= 0);
+
+	if (s == U2604_KBD_SLOT_KBD) {
+		g_capslock_key_held = 0;
+		g_capslock_settle_until_ms = 0;
+		g_caps_led_pending = 0;
+		g_caps_led_due_ms = -1;
+		g_caps_led_defer_logged = 0;
+	}
+	if (s == U2604_KBD_SLOT_KBD && clear_led)
+		led_clear_on_release(s, why);
 
 	if (g_slots[s].ev_fd >= 0) {
 		if (ioctl(g_slots[s].ev_fd, EVIOCREVOKE, 0) < 0) {
@@ -961,12 +1965,18 @@ static void slot_release(int s, const char *why)
 		}
 		close(g_slots[s].ev_fd);
 		g_slots[s].ev_fd = -1;
+		g_slots[s].writable = 0;
 	}
 
 	send_ungrab(s);
 
 	if (had)
 		logmsg("UNGRABBED slot%d %s (%s)", s, g_slots[s].path, why);
+}
+
+static void slot_release(int s, const char *why)
+{
+	slot_release_ex(s, why, 1);
 }
 
 static void do_ungrab_all(const char *why)
@@ -980,16 +1990,46 @@ static void do_ungrab_all(const char *why)
 	send_release_all();
 }
 
+/*
+ * Focus exit (Anland -> HyperOS) while the screen is on: release the grab
+ * FIRST so Android can receive events, then sync HyperOS's real Caps Lock
+ * state + physical LED to Ubuntu's cached state.  Unlike do_ungrab_all() this
+ * never clears the LED to 0 on the way out.
+ */
+static void do_ungrab_all_focus_exit(const char *why)
+{
+	int s;
+
+	for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
+		slot_release_ex(s, why, 0);
+	send_release_all();
+	focus_exit_sync_hyperos();
+}
+
 static void slot_try_grab(int s)
 {
 	struct u2604_kbd_msg m;
 	struct stat st;
 	int fd;
+	int writable = 1;
 
 	if (g_slots[s].ev_fd >= 0 || !g_slots[s].found)
 		return;
 
-	fd = open(g_slots[s].path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	/*
+	 * O_RDWR is required to write EV_LED/LED_CAPSL on the grabbed node for
+	 * the Caps Lock LED.  If it is ever refused, keep the grab working
+	 * read-only and let the LED path fall back to sysfs.
+	 */
+	fd = open(g_slots[s].path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		int rw_errno = errno;
+		writable = 0;
+		fd = open(g_slots[s].path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd >= 0)
+			logmsg("slot%d %s opened O_RDONLY (O_RDWR: %s); LED uses sysfs fallback",
+			       s, g_slots[s].path, strerror(rw_errno));
+	}
 	if (fd < 0) {
 		if (!g_slots[s].grab_fail_logged)
 			logmsg("slot%d open(%s) failed: %s", s, g_slots[s].path,
@@ -1028,9 +2068,64 @@ static void slot_try_grab(int s)
 	}
 
 	g_slots[s].ev_fd = fd;
+	g_slots[s].writable = writable;
 	g_slots[s].grab_fail_logged = 0;
 	logmsg("GRABBED slot%d %s (%s) rdev=%u:%u -> container",
 	       s, g_slots[s].path, g_slots[s].name, m.major, m.minor);
+
+	/* Restore the container's Caps Lock LED state on every grab,
+	 * including a hotplug re-grab while Anland stays foreground. */
+	if (s == U2604_KBD_SLOT_KBD) {
+		g_capslock_key_held = 0;
+		g_capslock_settle_until_ms = 0;
+		g_caps_led_pending = 0;
+		g_caps_led_due_ms = -1;
+		g_caps_led_defer_logged = 0;
+		g_hw_capslock = -1; /* force-sync actual hardware on every grab */
+		/*
+		 * On a focus entry the authoritative LED state comes from
+		 * focus_enter_sync_hyperos() (read before the grab); do not
+		 * briefly flash the stale cached container state first.
+		 * Hotplug re-grabs while Anland stays foreground have no
+		 * pending entry sync and keep restoring the cached state.
+		 */
+		if (!g_enter_sync_pending)
+			(void)led_apply_capslock(g_ubuntu_capslock, "grab");
+	}
+}
+
+/*
+ * HyperOS -> Container sync, run once after the keyboard has just been grabbed
+ * on a focus entry.  `android_caps` was read BEFORE the grab (0/1, or -1 if
+ * the bounded read failed).  If it differs from Ubuntu's cached XKB state we
+ * ask the bridge to inject one synthetic KEY_CAPSLOCK tap into mutter; if it
+ * already matches we do zero toggles and only force-sync the physical LED.
+ */
+static void focus_enter_sync_hyperos(int android_caps)
+{
+	if (android_caps < 0) {
+		logmsg("caps sync (HyperOS->container): HyperOS read failed; "
+		       "no toggle, Ubuntu=%d", g_ubuntu_capslock);
+		if (g_slots[U2604_KBD_SLOT_KBD].ev_fd >= 0)
+			(void)led_apply_capslock(g_ubuntu_capslock,
+						 "focus enter fallback");
+		return;
+	}
+	g_android_capslock = android_caps;
+	if (android_caps != g_ubuntu_capslock) {
+		logmsg("caps sync (HyperOS->container): HyperOS=%d != Ubuntu=%d; "
+		       "syncing container", android_caps, g_ubuntu_capslock);
+		send_sync_capslock(android_caps);
+		if (g_slots[U2604_KBD_SLOT_KBD].ev_fd >= 0)
+			(void)led_apply_capslock(android_caps,
+						 "focus enter sync");
+	} else {
+		logmsg("caps sync (HyperOS->container): already equal (%d); "
+		       "LED force-synced", android_caps);
+		if (g_slots[U2604_KBD_SLOT_KBD].ev_fd >= 0)
+			(void)led_apply_capslock(g_ubuntu_capslock,
+						 "focus enter equal");
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -1063,6 +2158,29 @@ static void handle_client_message(const struct u2604_kbd_msg *m)
 			logmsg("uinput inject code %u value=%u", m->code,
 			       m->value ? 1u : 0u);
 		}
+		break;
+	case U2604_KBD_MSG_SET_LED:
+		if (m->code != U2604_KBD_LED_CAPSLOCK) {
+			logmsg("SET_LED with unknown LED id %u ignored", m->code);
+			return;
+		}
+		{
+			int v = m->value ? 1 : 0;
+
+			if (g_ubuntu_capslock != v) {
+				g_ubuntu_capslock = v;
+				logmsg("SET_LED capslock=%d from container", v);
+			}
+			(void)led_request_capslock(v, "container set-led");
+		}
+		break;
+	case U2604_KBD_MSG_CAPSLOCK_KEY:
+		if (m->code != KEY_CAPSLOCK) {
+			logmsg("CAPSLOCK_KEY with unexpected code %u ignored",
+			       m->code);
+			return;
+		}
+		handle_capslock_key_state(m->value ? 1 : 0);
 		break;
 	default:
 		logmsg("unexpected message type %u from container", m->type);
@@ -1119,14 +2237,22 @@ static void status_line(char *buf, size_t len, const char *prefix)
 
 	n = snprintf(buf + off, len - off,
 		     " uinput=%s node=%s injected=%lu"
-		     " focus=%s oom=%d probe=%s probes=%lu",
+		     " focus=%s oom=%d probe=%s probes=%lu"
+		     " capslock=%d led=%d android_caps=%d"
+		     " caps_reads=%lu caps_toggles=%lu sync_to_container=%lu",
 		     g_uinput_fd >= 0 ? "ok" : "none",
 		     g_uinput_devnode[0] ? g_uinput_devnode : "-",
 		     g_uinput_injected,
 		     u2604_focus_mode_name(g_focus_mode),
 		     g_anland_oom,
 		     u2604_focus_probe_name(g_focus_status),
-		     g_focus.n_probes);
+		     g_focus.n_probes,
+		     g_ubuntu_capslock,
+		     g_hw_capslock,
+		     g_android_capslock,
+		     g_hyperos_caps_reads,
+		     g_hyperos_caps_toggles,
+		     g_sync_to_container);
 	if (n < 0 || (size_t)n >= len - off)
 		return;
 	snprintf(buf + off + (size_t)n, len - off - (size_t)n, "\n");
@@ -1137,7 +2263,6 @@ static void handle_ctl_line(int fd, char *line)
 	char reply[768];
 	char *p = line;
 	size_t n;
-	int s;
 
 	while (*p == ' ' || *p == '\t')
 		p++;
@@ -1149,10 +2274,9 @@ static void handle_ctl_line(int fd, char *line)
 	if (strcmp(p, "on") == 0) {
 		g_enabled = 1;
 		logmsg("ctl: on");
-		if (g_client_fd >= 0 && g_anland_fg && g_screen_on) {
-			for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
-				slot_try_grab(s);
-		}
+		/* The main loop performs the grab on its next pass so the
+		 * focus-entry HyperOS Caps Lock sync runs first (read before
+		 * grab, then grab, then sync). */
 		status_line(reply, sizeof(reply), "OK ");
 	} else if (strcmp(p, "off") == 0) {
 		g_enabled = 0;
@@ -1168,6 +2292,35 @@ static void handle_ctl_line(int fd, char *line)
 		if (g_client_fd < 0)
 			update_screen();
 		status_line(reply, sizeof(reply), "");
+	} else if (strncmp(p, "set-led ", 8) == 0) {
+		char *arg = p + 8;
+		char *val = strchr(arg, ' ');
+		int v = -1;
+
+		if (val) {
+			*val++ = '\0';
+			while (*val == ' ' || *val == '\t')
+				val++;
+			if (strcmp(arg, "capslock") == 0) {
+				if (strcmp(val, "1") == 0 ||
+				    strcmp(val, "on") == 0)
+					v = 1;
+				else if (strcmp(val, "0") == 0 ||
+					 strcmp(val, "off") == 0)
+					v = 0;
+			}
+		}
+		if (v < 0) {
+			snprintf(reply, sizeof(reply),
+				 "ERR usage: set-led capslock 0|1\n");
+		} else {
+			if (g_ubuntu_capslock != v) {
+				g_ubuntu_capslock = v;
+				logmsg("ctl: set-led capslock=%d", v);
+			}
+			(void)led_request_capslock(v, "ctl set-led");
+			status_line(reply, sizeof(reply), "OK ");
+		}
 	} else if (p[0] == '\0') {
 		return; /* nothing to answer yet */
 	} else {
@@ -1433,6 +2586,8 @@ int main(int argc, char **argv)
 			g_client_fd >= 0, has_ctl_conn(), g_screen_on,
 			g_anland_pid, g_anland_oom, any_slot_missing(),
 			g_focus.in_flight);
+		if (g_client_fd >= 0)
+			timeout_ms = led_timer_timeout_ms(timeout_ms);
 		rc = poll(pfds, (nfds_t)nfds, timeout_ms);
 		if (rc < 0 && errno != EINTR) {
 			logmsg("poll failed: %s", strerror(errno));
@@ -1607,6 +2762,9 @@ int main(int argc, char **argv)
 			}
 		}
 
+		if (g_client_fd >= 0)
+			led_service_pending();
+
 		/* ---- periodic environment refresh ---- */
 		if (g_client_fd >= 0) {
 			/* Screen first: "screen off" overrides everything. */
@@ -1669,18 +2827,81 @@ int main(int argc, char **argv)
 					if (g_slots[s].ev_fd >= 0)
 						any_grabbed = 1;
 
+				/*
+				 * Focus transitions are the ONLY places the
+				 * HyperOS Caps Lock state is read or synced.
+				 * Steady state stays untouched (T34).
+				 */
+				if (want && !g_prev_want) {
+					g_enter_sync_pending = 1;
+					g_enter_caps_read_done = 0;
+					g_enter_android_caps = -1;
+					logmsg("focus transition: entering Anland "
+					       "(screen_on=%d)", g_screen_on);
+				}
+				if (!want) {
+					g_enter_sync_pending = 0;
+					g_enter_caps_read_done = 0;
+					g_enter_android_caps = -1;
+				}
+
 				if (want) {
+					/*
+					 * Entering/focusing Anland: read
+					 * HyperOS's Caps Lock state BEFORE
+					 * grabbing, then grab, then sync
+					 * Ubuntu's XKB state to it.
+					 */
+					if (g_enter_sync_pending &&
+					    !g_enter_caps_read_done &&
+					    g_slots[U2604_KBD_SLOT_KBD].ev_fd < 0 &&
+					    g_slots[U2604_KBD_SLOT_KBD].found) {
+						g_enter_android_caps =
+							hyperos_caps_query();
+						g_enter_caps_read_done = 1;
+					}
 					for (s = 0; s < U2604_KBD_DEVS_MAX;
 					     s++)
 						slot_try_grab(s);
+					if (g_enter_sync_pending &&
+					    g_slots[U2604_KBD_SLOT_KBD].ev_fd >= 0) {
+						if (!g_enter_caps_read_done) {
+							g_enter_android_caps =
+								hyperos_caps_query();
+							g_enter_caps_read_done = 1;
+						}
+						focus_enter_sync_hyperos(
+							g_enter_android_caps);
+						g_enter_sync_pending = 0;
+						g_enter_caps_read_done = 0;
+						g_enter_android_caps = -1;
+					}
 				} else if (any_grabbed) {
 					const char *why =
 						!g_enabled    ? "disabled" :
 						g_client_fd < 0 ? "no client" :
 						!g_anland_fg ? "anland not foreground" :
 							       "screen off";
-					do_ungrab_all(why);
+					int focus_exit = focus_exit_should_sync(
+						g_screen_on, g_anland_fg,
+						g_enabled, g_client_fd >= 0);
+
+					if (focus_exit) {
+						logmsg("focus transition: "
+						       "leaving Anland; syncing "
+						       "HyperOS Caps Lock");
+						do_ungrab_all_focus_exit(why);
+					} else {
+						/*
+						 * Screen off / disabled /
+						 * no client / non-focus
+						 * hangup: never touch
+						 * HyperOS's caps state.
+						 */
+						do_ungrab_all(why);
+					}
 				}
+				g_prev_want = want;
 			}
 		} else {
 			reset_for_no_client();

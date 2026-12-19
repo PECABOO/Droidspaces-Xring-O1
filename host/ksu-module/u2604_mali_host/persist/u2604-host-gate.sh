@@ -16,7 +16,7 @@
 # A `/data/adb/u2604-mali-host/always-on` sentinel makes service.sh fall back
 # to the legacy always-on mode instead of starting this gate.
 #
-# Exact-PID signalling only.
+# Exact-PID signalling only.  No pkill, no killall, no reboot instruction.
 
 # shellcheck shell=sh
 
@@ -114,6 +114,21 @@ stop_pidfile() {
     rm -f "$_sp_pf" 2>/dev/null
 }
 
+# Remove unix socket files left behind by daemons that were stopped or killed
+# abruptly (supervisor SIGKILL after timeout, container crash). A stale inode
+# can otherwise be raced by a freshly spawned daemon / container bridge right
+# after a stop -> start, which is exactly the path where a direct restart
+# (daemons kept alive) behaves differently. Only files that are sockets are
+# touched, and only after the owning daemon has been stopped.
+clean_stale_sockets() {
+    for _cs in touchpad.sock touchpad-ctl.sock kbd.sock kbd-ctl.sock \
+               brightness.sock mali.sock kbd-caps.sock; do
+        if [ -S "$SOCK_DIR/$_cs" ]; then
+            rm -f "$SOCK_DIR/$_cs" 2>/dev/null
+        fi
+    done
+}
+
 stop_all() {
     # The gpufreq chain is guarded by a STOPMARK: create it first so the
     # watchdog cannot resurrect the supervisor while we stop it.
@@ -122,6 +137,9 @@ stop_all() {
     stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost-sup.pid
     stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost.lock/pid
     stop_pidfile "u2604-gpufreq-boostd" gpufreq-boost.pid
+    # The gpufreq chain is gone now; drop the STOPMARK so no 0-byte sentinel
+    # is left in PERSIST while the container is stopped.
+    rm -f "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
     stop_pidfile "u2604-powersave-watch.sh" u2604-powersave-watch.pid
     stop_pidfile "kbd-grab-supervisor.sh" kbd-sup.pid
     stop_pidfile "u2604-kbd-grabd" kbd.pid
@@ -130,8 +148,11 @@ stop_all() {
     stop_pidfile "brightness-supervisor.sh" brightness-sup.pid
     stop_pidfile "u2604-brightnessd" brightness.pid
     stop_pidfile "anland-sock-watch.sh" anland-sock-watch.pid
+    stop_pidfile "u2604-mali-host/supervisor.sh" sup.pid
+    stop_pidfile "u2604-mali-bridge" server.pid
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
+    clean_stale_sockets
 }
 
 start_guarded() {
@@ -153,6 +174,8 @@ start_guarded() {
 start_all() {
     mkdir -p "$SOCK_DIR" 2>/dev/null
     chmod 0777 "$SOCK_DIR" 2>/dev/null
+    # Belt-and-braces: never leave a stale socket inode from a dead daemon.
+    clean_stale_sockets
 
     [ -x "$PERSIST/anland-sock-watch.sh" ] && \
         start_guarded "anland-sock-watch.sh" "anland-sock-watch.sh" \
@@ -173,6 +196,9 @@ start_all() {
                       "u2604-powersave-watch.sh" \
                       "u2604-powersave-watch.pid"
 
+    # Belt-and-braces: a stale STOPMARK from an interrupted stop must never
+    # prevent the watchdog/supervisor we are about to launch from working.
+    rm -f "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
     if [ -x "$PERSIST/gpufreq-boost-watchdog.sh" ]; then
         _gw=$(cat "$PERSIST/gpufreq-boost-wd.pid" 2>/dev/null)
         if [ -z "$_gw" ] || \
@@ -200,6 +226,11 @@ start_all() {
         fi
     fi
 
+    if [ -x "$PERSIST/supervisor.sh" ] && \
+       [ -x "$PERSIST/u2604-mali-bridge" ]; then
+        start_guarded "u2604-mali-host/supervisor.sh" "supervisor.sh" \
+                      "sup.pid"
+    fi
 }
 
 case "${1:-}" in

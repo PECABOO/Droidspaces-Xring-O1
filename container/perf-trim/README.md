@@ -52,8 +52,10 @@ sudo u2604-perf-trim.sh --status
 sudo u2604-perf-trim.sh --rollback --restart-desktop
 ```
 
-可选开关：`--keep-animations`（保留 GNOME 动画）、`--keep-eager-xwayland`
-（保留登录即启动 Xwayland）、`--purge-backup`（回滚后清理备份）。
+默认保留 GNOME 动画（`KEEP_ANIMATIONS=1`，匹配 x86 GNOME 50 桌面节奏）；
+可选 `--disable-animations` 才关闭动画（`--keep-animations` 为显式默认别名）、
+`--keep-eager-xwayland`（保留登录即启动 Xwayland）、`--purge-backup`
+（回滚后清理备份）。
 
 ## 安全约束
 

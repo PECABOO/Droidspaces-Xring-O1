@@ -28,16 +28,15 @@
  *         explicit settings (defaults 0.0012 progress/ms, 1.15, 0.12)
  *       - projection uses the physical decay time tau=-1/ln(0.997)=333ms
  *
- *  2. T35 verification: org.gnome.desktop.interface enable-animations=false
- *     does NOT degrade 1:1 drag tracking. WorkspaceAnimationController
- *     _switchWorkspaceUpdate sets MonitorGroup.progress directly (JS property
- *     setter, no easing), and Gesture updates never call adjustAnimationTime.
- *     enable-animations=false only makes the post-lift settle duration 0 via
- *     environment.js _easeAnimatableProperty(); the workspace activates
- *     synchronously and the first frame is still 1:1. This extension therefore
- *     keeps animations off and publishes its state with a 30s timer (T35
- *     cannot match the old 1s string, so it skips cleanly and leaves the 30s
- *     idle cadence untouched).
+ *  2. Animation pace: org.gnome.desktop.interface enable-animations must be
+ *     true so workspace switches animate at all (false makes
+ *     environment.js _easeAnimatableProperty() collapse the settle to 0 ms).
+ *     WorkspaceAnimationController._switchWorkspaceEnd() animates with
+ *     Clutter.AnimationMode.EASE_OUT_CUBIC; the default settle-ms=300 caps the
+ *     stock SwipeTracker duration (100-400 ms, WINDOW_ANIMATION_TIME=250 ms)
+ *     to the same standard desktop pace measured on the x86 Ubuntu 26.04
+ *     GNOME 50 host. Durations already below the cap (fast flicks) are left
+ *     untouched. The state snapshot keeps its 30 s timer (T35 idle-CPU safe).
  *
  *  3. Existing settle cap / interruptible switch logic is preserved.
  */
@@ -530,8 +529,9 @@ export default class SnappySwipeExtension extends Extension {
                  * _switchWorkspaceEnd does not disable the tracker, and
                  * _switchData.gestureActivated must stay coherent until the
                  * settle finishes (or is interrupted by the next 'begin').
-                 * Under T35 enable-animations=false the settle completes
-                 * synchronously, so _switchData is already cleared anyway.
+                 * With enable-animations=true the settle runs 100-300 ms
+                 * (CLUTTER_EASE_OUT_CUBIC), so _switchData stays pending until
+                 * the animation's onComplete activates the workspace.
                  */
                 if (self._settings.get_boolean('rearm-on-lift') &&
                     !t.enabled && !controller._switchData)
@@ -546,10 +546,10 @@ export default class SnappySwipeExtension extends Extension {
     /*
      * Cap the settle animation. MonitorGroup is a plain St.Widget subclass and
      * its ease_property() is what _switchWorkspaceEnd() uses for each monitor,
-     * including the onComplete that activates the new workspace. Under T35
-     * enable-animations=false, environment.js maps this duration to 0 and
-     * completes synchronously; the cap is harmless and still helps with
-     * animations enabled.
+     * including the onComplete that activates the new workspace.
+     * With enable-animations=true (required for animation) this caps the
+     * stock 100-400 ms velocity-dependent duration to settle-ms (default 300)
+     * while leaving shorter duration values untouched.
      */
     _capSettle(controller) {
         if (this._mgProto || !this._settings.get_boolean('enabled'))
