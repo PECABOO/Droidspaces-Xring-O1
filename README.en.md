@@ -62,7 +62,7 @@ uname -r   # expected: 6.18.21-android17-5-g284297031c53-abogki553682993-4k
 **Step 2 · Install the host module and import the container**
 
 - Download and verify `SHA256SUMS` from the [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0); install `u2604-host-oneclick-1.2.1.zip` in KernelSU and reboot.
-- Existing `v1.1.0` / `v1.2.0` users can upgrade non-destructively in place with `u2604-upgrade-to-v121.sh` (no rootfs re-download, no partition flashing, existing configuration kept); v1.2.0 users can also unpack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` to `/data/local/tmp`, then run `--dry-run` followed by `--apply`.
+- Existing `v1.1.0` / `v1.2.0` users can upgrade non-destructively in place with `u2604-upgrade-to-v121.sh` (no rootfs re-download, no partition flashing, existing configuration kept; full guide: [`container/upgrade/README-UPGRADE.en.md`](container/upgrade/README-UPGRADE.en.md)); v1.2.0 users can also unpack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` to `/data/local/tmp`, then run `--dry-run` followed by `--apply`.
 - Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` (1.895 GiB, 64 GB sparse ext4) via Droidspaces App **Import rootfs**, then apply `container.config.template` (keep `unprivileged=0`); manual CLI import and de-identification details are in [`docs/README-IMPORT.md`](docs/README-IMPORT.md).
 
 ```bash

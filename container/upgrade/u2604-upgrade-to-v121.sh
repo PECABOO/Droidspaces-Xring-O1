@@ -1,0 +1,1226 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# u2604-upgrade-to-v121.sh — non-destructive in-place upgrader that upgrades
+# an existing Ubuntu 26.04 XRING O1 ubuntu2604 container from v1.1.0 or v1.2.0
+# directly to v1.2.1 without touching /home/ubuntu user data, credentials,
+# hostname/machine-id, or user-installed packages.
+#
+# Usage:
+#   sudo bash u2604-upgrade-to-v121.sh [--dry-run | --apply | --rollback | --status]
+#                                      [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
+#
+# Modes:
+#   --dry-run   verify payload, detect version, print the exact plan; writes nothing
+#   --apply     perform the atomic, backed-up in-place upgrade (idempotent)
+#   --rollback  restore the exact pre-upgrade state from the backup (repeatable)
+#   --status    read-only version / stamp / backup summary
+#
+# Safety:
+#   * /opt/u2604-* stacks are swapped with same-filesystem rename(2) after
+#     staging a sibling <dir>.new.<pid>; old directories move intact into
+#     /var/backups/u2604-upgrade-pre-v121/opt/.
+#   * The live container stops systemd units only (no pkill -f / killall) and
+#     refuses to touch stacks or libmutter while /proc/[0-9]*/maps still shows
+#     a mapped /opt/u2604-* or libmutter-18.so object.
+#   * libmutter-18.so.0.0.0 is replaced only when mutter dpkg version is 50.x
+#     and the existing file's SONAME is libmutter-18.so.0 (v1.1.0 shipped the
+#     pre-keyboard-bridge build; v1.2.0/v1.2.1 already have 8f3df504...);
+#     the old file is kept as <path>.bak-pre-v121 and in the backup root.
+#   * Existing user extensions other than the three u2604 UUIDs shipped in
+#     payload/rootfs/usr/share/gnome-shell/extensions/ are never touched.
+#   * Legacy v1.1.0 /opt/mali-stack and u2604-mali-bridge units are moved to
+#     the backup root. Legacy systemd USER_NS drop-ins are removed only when
+#     a safe PIDFD_GET_USER_NAMESPACE probe succeeds.
+#   * Backups live under <root>/var/backups/u2604-upgrade-pre-v121/ and are
+#     never clobbered by an idempotent second --apply.
+set -euo pipefail
+
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PROG=$(basename "$0")
+PAYLOAD_SRC="${U2604_UPGRADE_PAYLOAD:-$HERE/payload}"
+PAYLOAD_ROOT="$PAYLOAD_SRC/rootfs"
+MANIFEST_SRC="$PAYLOAD_SRC/manifest.tsv"
+
+MODE=""
+ROOT_ARG="/"
+SKIP_PERF_TRIM=0
+SKIP_UX_POLISH=0
+DRY_RUN=0
+ROOT="/"
+IS_LIVE=1
+DETECTED="unknown"
+FROM_VERSION="unknown"
+BACKUP_ROOT=""
+STATE_FILE=""
+MANIFEST_FILE=""
+STAMP=""
+MUTTER_GUARD_REASON=""
+MUTTER_VERSION_DETECTED=""
+PERF_TRIM_OWN=0
+PERF_TRIM_PRE_BACKUP=""
+UX_POLISH_RAN=0
+CHANGED_FILES=0
+
+OPT_STACKS=(u2604-panvk u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp)
+MUTTER_REL="usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0"
+
+usage() {
+    cat <<'EOF'
+u2604-upgrade-to-v121.sh — non-destructive in-place upgrader (v1.1.0 / v1.2.0 -> v1.2.1)
+
+Usage:
+  sudo bash u2604-upgrade-to-v121.sh [--dry-run | --apply | --rollback | --status]
+                                     [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
+
+Modes (choose one):
+  --dry-run           Print the complete plan; writes nothing
+  --apply             Apply the upgrade (idempotent, backed up, atomic stacks)
+  --rollback          Restore the exact pre-upgrade state (safe to repeat)
+  --status            Show detected version, release stamp and backup state
+
+Options:
+  --root <dir>        Target root filesystem (default: /; live container)
+  --skip-perf-trim    Do not run u2604-perf-trim.sh --apply
+  --skip-ux-polish    Do not run u2604-tablet-ux-polish.sh --apply
+  -h, --help          Show this help
+EOF
+}
+
+die()  { printf '%s: error: %s\n' "$PROG" "$*" >&2; exit 1; }
+warn() { printf '%s: warning: %s\n' "$PROG" "$*" >&2; }
+say()  { printf '%s: %s\n' "$PROG" "$*"; }
+plan_line() { printf '  PLAN  %s\n' "$*"; }
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run)        MODE="dry-run"; DRY_RUN=1; shift ;;
+        --apply)          MODE="apply"; shift ;;
+        --rollback)       MODE="rollback"; shift ;;
+        --status)         MODE="status"; shift ;;
+        --root)
+            [ "$#" -ge 2 ] || die "--root requires a directory"
+            ROOT_ARG=$2
+            shift 2
+            ;;
+        --root=*)
+            ROOT_ARG=${1#--root=}
+            shift
+            ;;
+        --skip-perf-trim) SKIP_PERF_TRIM=1; shift ;;
+        --skip-ux-polish) SKIP_UX_POLISH=1; shift ;;
+        -h|--help)        usage; exit 0 ;;
+        *)                die "unknown argument: $1 (try --help)" ;;
+    esac
+done
+
+[ -n "$MODE" ] || die "choose one of --dry-run, --apply, --rollback or --status (try --help)"
+[ -n "$ROOT_ARG" ] || die "--root must not be empty"
+[ -d "$ROOT_ARG" ] || die "root directory does not exist: $ROOT_ARG"
+
+if [ "$ROOT_ARG" = "/" ]; then
+    ROOT="/"
+    IS_LIVE=1
+else
+    ROOT=$(CDPATH='' cd -- "$ROOT_ARG" && pwd -P)
+    if [ "$ROOT" = "/" ]; then
+        IS_LIVE=1
+    else
+        ROOT=${ROOT%/}
+        IS_LIVE=0
+    fi
+fi
+
+rp() {
+    if [ "$IS_LIVE" = 1 ]; then
+        printf '%s' "$1"
+    else
+        printf '%s%s' "$ROOT" "$1"
+    fi
+}
+
+rel_of() {
+    local abs=$1
+    if [ "$IS_LIVE" = 1 ]; then
+        printf '%s' "${abs#/}"
+    else
+        printf '%s' "${abs#"$ROOT"/}"
+    fi
+}
+
+BACKUP_ROOT=$(rp "/var/backups/u2604-upgrade-pre-v121")
+STATE_FILE="$BACKUP_ROOT/state"
+MANIFEST_FILE="$BACKUP_ROOT/manifest.tsv"
+STAMP=$(rp "/etc/u2604-release")
+
+# ---------------------------------------------------------------------------
+# Payload verification / version detection
+
+payload_verify() {
+    [ -d "$PAYLOAD_ROOT" ] || die "payload root missing: $PAYLOAD_ROOT"
+    [ -r "$MANIFEST_SRC" ] || die "payload manifest missing: $MANIFEST_SRC"
+    local typ val rel p got
+    while IFS=$'\t' read -r typ val rel; do
+        [ -n "$typ" ] || continue
+        case "$rel" in
+            ""|/*|*..*) die "unsafe path in payload manifest: '$rel'" ;;
+        esac
+        p="$PAYLOAD_ROOT/$rel"
+        case "$typ" in
+            f)
+                [ -f "$p" ] || die "payload file missing: $rel"
+                got=$(sha256sum -- "$p" | awk '{print $1}')
+                [ "$got" = "$val" ] || die "payload checksum mismatch: $rel"
+                ;;
+            l)
+                [ -L "$p" ] || die "payload symlink missing: $rel"
+                got=$(readlink -- "$p")
+                [ "$got" = "$val" ] || die "payload symlink target mismatch: $rel"
+                ;;
+            *) die "unknown payload manifest entry type '$typ' for $rel" ;;
+        esac
+    done < "$MANIFEST_SRC"
+}
+
+stamp_version() {
+    [ -f "$STAMP" ] || return 0
+    awk -F= '$1=="VERSION"{print $2; exit}' "$STAMP" 2>/dev/null | tr -d '\r' || true
+}
+
+detect_version() {
+    local sv
+    sv=$(stamp_version || true)
+    case "$sv" in
+        1.1.0) printf 'v1.1.0'; return 0 ;;
+        1.2.0) printf 'v1.2.0'; return 0 ;;
+        1.2.1) printf 'v1.2.1'; return 0 ;;
+    esac
+    if [ -f "$(rp /usr/local/bin/u2604-electron-run)" ] && [ -d "$(rp /opt/u2604-box64-exp)" ]; then
+        printf 'v1.2.1'
+        return 0
+    fi
+    if [ -d "$(rp /opt/u2604-panfrost-exp)" ] && [ -d "$(rp /opt/u2604-xwayland-kbase)" ] && [ -d "$(rp /opt/u2604-box64-exp)" ]; then
+        printf 'v1.2.0'
+        return 0
+    fi
+    if [ -d "$(rp /opt/u2604-panvk)" ] || [ -e "$(rp /etc/ubuntu2604-touchpad.conf)" ]; then
+        printf 'v1.1.0'
+        return 0
+    fi
+    printf 'unknown'
+}
+
+print_summary() {
+    printf '=== u2604 in-place upgrader -> v1.2.1 ===\n'
+    if [ "$IS_LIVE" = 1 ]; then
+        printf 'Root           : / (live container)\n'
+    else
+        printf 'Root           : %s (offline target)\n' "$ROOT"
+    fi
+    printf 'Detected       : %s\n' "$DETECTED"
+    printf 'Target         : v1.2.1\n'
+    printf 'Payload        : %s\n' "$PAYLOAD_SRC"
+    printf 'Backup root    : %s\n' "$BACKUP_ROOT"
+}
+
+# ---------------------------------------------------------------------------
+# Backup helpers / manifest
+
+state_get() {
+    local key=$1
+    [ -f "$STATE_FILE" ] || return 0
+    awk -F= -v k="$key" '$1==k {sub(/^[^=]*=/, ""); print; exit}' "$STATE_FILE" 2>/dev/null || true
+}
+
+manifest_has_entry() {
+    [ -f "$MANIFEST_FILE" ] || return 1
+    awk -F'\t' -v k="$1" -v v="$2" '$1==k && $2==v {f=1} END {exit(f?0:1)}' "$MANIFEST_FILE"
+}
+
+record() {
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$MANIFEST_FILE"
+}
+
+ensure_backup_subdir() {
+    local rel=$1
+    mkdir -p -- "$BACKUP_ROOT/$rel"
+    if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+        chown 0:0 "$BACKUP_ROOT/$rel" 2>/dev/null || true
+    fi
+}
+
+ensure_dir_rel() {
+    local rel=${1%/}
+    [ -n "$rel" ] || return 0
+    local abs
+    abs=$(rp "/$rel")
+    if [ -d "$abs" ]; then
+        return 0
+    fi
+    if [ -e "$abs" ] || [ -L "$abs" ]; then
+        die "parent path exists but is not a directory: /$rel"
+    fi
+    local parent=""
+    case "$rel" in
+        */*) parent=${rel%/*} ;;
+    esac
+    if [ -n "$parent" ]; then
+        ensure_dir_rel "$parent"
+    fi
+    mkdir -- "$abs"
+    if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+        chown 0:0 "$abs" 2>/dev/null || true
+    fi
+    record dir "$rel" 0 "-"
+}
+
+ensure_parent_for_rel() {
+    local rel=$1 parent=""
+    case "$rel" in
+        */*) parent=${rel%/*} ;;
+    esac
+    if [ -n "$parent" ]; then
+        ensure_dir_rel "$parent"
+    fi
+}
+
+fix_target_owner() {
+    local rel=$1 abs=$2
+    [ "$IS_LIVE" = 1 ] || return 0
+    [ "$(id -u)" -eq 0 ] || return 0
+    case "$rel" in
+        home/ubuntu/*)
+            local hu hg
+            hu=$(stat -c '%u' "$(rp /home/ubuntu)" 2>/dev/null || echo 1000)
+            hg=$(stat -c '%g' "$(rp /home/ubuntu)" 2>/dev/null || echo 1000)
+            chown -h "$hu:$hg" "$abs" 2>/dev/null || true
+            ;;
+        *)
+            chown -h 0:0 "$abs" 2>/dev/null || true
+            ;;
+    esac
+}
+
+backup_existing_file() {
+    local rel=$1
+    if manifest_has_entry file "$rel"; then
+        return 0
+    fi
+    local src
+    src=$(rp "/$rel")
+    if [ -e "$src" ] || [ -L "$src" ]; then
+        if [ -d "$src" ] && [ ! -L "$src" ]; then
+            die "refusing to back up a directory as a file: /$rel"
+        fi
+        local brel="pre/$rel"
+        local bdir
+        bdir=$(dirname -- "$brel")
+        ensure_backup_subdir "$bdir"
+        cp -a -- "$src" "$BACKUP_ROOT/$brel"
+        record file "$rel" 1 "$brel"
+    else
+        record file "$rel" 0 "-"
+    fi
+}
+
+payload_matches_target() {
+    local rel=$1
+    local src="$PAYLOAD_ROOT/$rel" dest
+    dest=$(rp "/$rel")
+    if [ -L "$src" ]; then
+        [ -L "$dest" ] && [ "$(readlink -- "$src")" = "$(readlink -- "$dest")" ]
+    else
+        [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s -- "$src" "$dest"
+    fi
+}
+
+install_payload_entry() {
+    local rel=$1
+    local src="$PAYLOAD_ROOT/$rel"
+    local dest
+    dest=$(rp "/$rel")
+    if [ "$rel" = "etc/ubuntu2604-desktop.conf" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+        return 0
+    fi
+    if payload_matches_target "$rel"; then
+        return 0
+    fi
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+        die "refusing to replace directory with a payload file: /$rel"
+    fi
+    ensure_parent_for_rel "$rel"
+    backup_existing_file "$rel"
+    local tmp="${dest}.u2604-new.$$"
+    rm -f -- "$tmp"
+    cp -a -- "$src" "$tmp"
+    fix_target_owner "$rel" "$tmp"
+    mv -f -- "$tmp" "$dest"
+    CHANGED_FILES=$((CHANGED_FILES + 1))
+}
+
+tree_digest() {
+    local d=$1
+    (
+        cd -- "$d" || exit 1
+        find . -mindepth 1 -printf '%y\t%m\t%p\t%l\n' | LC_ALL=C sort
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    ) | sha256sum | awk '{print $1}'
+}
+
+# ---------------------------------------------------------------------------
+# /opt atomic directory swaps
+
+apply_opt_stacks() {
+    local name src dest stage rel brel
+    for name in "${OPT_STACKS[@]}"; do
+        src="$PAYLOAD_ROOT/opt/$name"
+        dest=$(rp "/opt/$name")
+        [ -d "$src" ] || die "payload stack missing: opt/$name"
+        if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
+            continue
+        fi
+        if [ "$DRY_RUN" = 1 ]; then
+            plan_line "atomic rename swap /opt/$name (stage /opt/$name.new.<pid> -> backup -> target)"
+            continue
+        fi
+        ensure_dir_rel "opt"
+        stage="${dest}.new.$$"
+        rm -rf -- "$stage"
+        cp -a -- "$src" "$stage"
+        if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+            chown -Rh 0:0 "$stage" 2>/dev/null || true
+        fi
+        rel="opt/$name"
+        if [ -e "$dest" ] || [ -L "$dest" ]; then
+            if manifest_has_entry optdir "$rel"; then
+                rm -rf -- "$stage"
+                die "backup already recorded for /$rel but target still exists; inspect $BACKUP_ROOT or run --rollback"
+            fi
+            brel="opt/$name"
+            ensure_backup_subdir "opt"
+            rm -rf -- "${BACKUP_ROOT:?}/$brel"
+            mv -- "$dest" "$BACKUP_ROOT/$brel"
+            record optdir "$rel" 1 "$brel"
+        else
+            record optdir "$rel" 0 "-"
+        fi
+        if ! mv -- "$stage" "$dest"; then
+            warn "failed to move staged /opt/$name into place; restoring previous directory"
+            if [ -e "$BACKUP_ROOT/opt/$name" ]; then
+                mv -- "$BACKUP_ROOT/opt/$name" "$dest" || true
+            fi
+            rm -rf -- "$stage"
+            die "atomic swap failed for /opt/$name"
+        fi
+        say "swapped /opt/$name (old directory preserved in backup)"
+    done
+}
+
+# ---------------------------------------------------------------------------
+# Guarded libmutter upgrade
+
+mutter_version() {
+    local out=""
+    if [ "$IS_LIVE" = 1 ] && command -v dpkg-query >/dev/null 2>&1; then
+        out=$(dpkg-query -W -f='${Version}\n' mutter 2>/dev/null | head -n 1 || true)
+    fi
+    if [ -z "$out" ]; then
+        local st
+        st=$(rp /var/lib/dpkg/status)
+        if [ -f "$st" ]; then
+            out=$(awk '
+                /^Package: mutter$/ { p=1; next }
+                p && /^Version:/ { sub(/^Version:[[:space:]]*/, ""); print; exit }
+                p && /^$/ { exit }
+            ' "$st" || true)
+        fi
+    fi
+    printf '%s' "$out"
+}
+
+soname_of() {
+    local f=$1 out=""
+    if command -v readelf >/dev/null 2>&1; then
+        out=$(readelf -d "$f" 2>/dev/null | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p' | head -n 1 || true)
+    fi
+    printf '%s' "$out"
+}
+
+mutter_guard_check() {
+    local dest=$1 ver soname payload_soname
+    MUTTER_GUARD_REASON=""
+    ver=$(mutter_version)
+    MUTTER_VERSION_DETECTED=$ver
+    case "$ver" in
+        50.*) ;;
+        *) MUTTER_GUARD_REASON="mutter dpkg version '$ver' is not 50.x"; return 1 ;;
+    esac
+    soname=$(soname_of "$dest")
+    if [ -z "$soname" ]; then
+        if grep -a -q -F 'libmutter-18.so.0' "$dest" 2>/dev/null; then
+            soname="libmutter-18.so.0"
+        fi
+    fi
+    [ "$soname" = "libmutter-18.so.0" ] || { MUTTER_GUARD_REASON="SONAME '$soname' != libmutter-18.so.0"; return 1; }
+    payload_soname=$(soname_of "$PAYLOAD_ROOT/$MUTTER_REL")
+    if [ -n "$payload_soname" ] && [ "$payload_soname" != "libmutter-18.so.0" ]; then
+        MUTTER_GUARD_REASON="payload SONAME '$payload_soname' != libmutter-18.so.0"
+        return 1
+    fi
+    return 0
+}
+
+apply_libmutter() {
+    local src="$PAYLOAD_ROOT/$MUTTER_REL" dest
+    dest=$(rp "/$MUTTER_REL")
+    [ -f "$src" ] || die "payload libmutter missing: $MUTTER_REL"
+    if [ -f "$dest" ] && cmp -s -- "$src" "$dest"; then
+        return 0
+    fi
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+        warn "libmutter target missing (/ $MUTTER_REL); skipping guarded upgrade"
+        return 0
+    fi
+    if [ -L "$dest" ] || [ ! -f "$dest" ]; then
+        warn "libmutter target is not a regular file; skipping guarded upgrade"
+        return 0
+    fi
+    if ! mutter_guard_check "$dest"; then
+        warn "skipping guarded libmutter upgrade: $MUTTER_GUARD_REASON (target left untouched)"
+        return 0
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; backup .bak-pre-v121)"
+        return 0
+    fi
+    ensure_dir_rel "$(dirname -- "$MUTTER_REL")"
+    backup_existing_file "$MUTTER_REL"
+    local bak="${dest}.bak-pre-v121"
+    if [ ! -e "$bak" ] && [ ! -L "$bak" ]; then
+        local btmp="${bak}.tmp.$$"
+        rm -f -- "$btmp"
+        cp -a -- "$dest" "$btmp"
+        fix_target_owner "${MUTTER_REL}.bak-pre-v121" "$btmp"
+        mv -f -- "$btmp" "$bak"
+        record file "${MUTTER_REL}.bak-pre-v121" 0 "-"
+    fi
+    local tmp="${dest}.u2604-new.$$"
+    rm -f -- "$tmp"
+    cp -a -- "$src" "$tmp"
+    fix_target_owner "$MUTTER_REL" "$tmp"
+    mv -f -- "$tmp" "$dest"
+    say "upgraded libmutter-18.so.0.0.0 (guarded; mutter ${MUTTER_VERSION_DETECTED}; backup .bak-pre-v121)"
+}
+
+# ---------------------------------------------------------------------------
+# GNOME extensions
+
+payload_extension_uuids() {
+    local base="$PAYLOAD_ROOT/usr/share/gnome-shell/extensions" d
+    [ -d "$base" ] || return 0
+    for d in "$base"/*; do
+        [ -d "$d" ] || continue
+        printf '%s\n' "${d##*/}"
+    done
+}
+
+apply_user_extension_cleanup() {
+    local uuid urel uabs brel
+    while IFS= read -r uuid; do
+        [ -n "$uuid" ] || continue
+        urel="home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
+        uabs=$(rp "/$urel")
+        if [ -e "$uabs" ] || [ -L "$uabs" ]; then
+            if manifest_has_entry user_ext "$urel"; then
+                continue
+            fi
+            if [ "$DRY_RUN" = 1 ]; then
+                plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v121"
+                continue
+            fi
+            brel="user-extensions/${uuid}.bak-pre-v121"
+            ensure_backup_subdir "user-extensions"
+            rm -rf -- "${BACKUP_ROOT:?}/$brel"
+            mv -- "$uabs" "$BACKUP_ROOT/$brel"
+            record user_ext "$urel" 1 "$brel"
+            say "backed up old user extension $uuid (system-wide copy now loads)"
+        fi
+    done < <(payload_extension_uuids)
+}
+
+compile_schemas_for_target() {
+    local uuid tgt d
+    while IFS= read -r uuid; do
+        [ -n "$uuid" ] || continue
+        tgt=$(rp "/usr/share/gnome-shell/extensions/$uuid")
+        if [ "$DRY_RUN" = 1 ]; then
+            if [ -d "$PAYLOAD_ROOT/usr/share/gnome-shell/extensions/$uuid/schemas" ] && \
+               compgen -G "$PAYLOAD_ROOT/usr/share/gnome-shell/extensions/$uuid/schemas/*.gschema.xml" >/dev/null; then
+                plan_line "glib-compile-schemas <root>/usr/share/gnome-shell/extensions/$uuid/schemas"
+            fi
+            continue
+        fi
+        [ -d "$tgt" ] || continue
+        d=""
+        if [ -d "$tgt/schemas" ] && compgen -G "$tgt/schemas/*.gschema.xml" >/dev/null; then
+            d="$tgt/schemas"
+        elif compgen -G "$tgt/*.gschema.xml" >/dev/null; then
+            d="$tgt"
+        else
+            continue
+        fi
+        if command -v glib-compile-schemas >/dev/null 2>&1; then
+            glib-compile-schemas --strict "$d" || die "glib-compile-schemas failed for $uuid"
+        else
+            warn "glib-compile-schemas not found; keeping prebuilt gschemas.compiled"
+        fi
+    done < <(payload_extension_uuids)
+}
+
+# ---------------------------------------------------------------------------
+# Legacy v1.1.0 migration + safe USER_NS probe
+
+userns_probe() {
+    case "${U2604_UPGRADE_USERNS_PROBE:-auto}" in
+        1|yes|ok|true) return 0 ;;
+        0|no|fail|false) return 1 ;;
+    esac
+    [ "$IS_LIVE" = 1 ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - <<'PY' >/dev/null 2>&1
+import os, fcntl
+fd = os.pidfd_open(1)
+try:
+    ns = fcntl.ioctl(fd, 0xff09, 0)
+    try:
+        t = fcntl.ioctl(ns, 0xb703, 0)
+    finally:
+        os.close(ns)
+finally:
+    os.close(fd)
+if t != 0x10000000:
+    raise SystemExit(1)
+PY
+}
+
+move_to_legacy_backup() {
+    local kind=$1 rel=$2
+    local src brel
+    src=$(rp "/$rel")
+    brel="legacy/$rel"
+    ensure_backup_subdir "legacy"
+    mkdir -p -- "$(dirname -- "$BACKUP_ROOT/$brel")"
+    if [ -e "$BACKUP_ROOT/$brel" ] || [ -L "$BACKUP_ROOT/$brel" ]; then
+        die "legacy backup path already exists: $brel"
+    fi
+    mv -- "$src" "$BACKUP_ROOT/$brel"
+    record "$kind" "$rel" 1 "$brel"
+}
+
+apply_legacy() {
+    if [ -e "$(rp /opt/mali-stack)" ] || [ -L "$(rp /opt/mali-stack)" ]; then
+        if [ "$DRY_RUN" = 1 ]; then
+            plan_line "move legacy /opt/mali-stack into backup/legacy/opt/mali-stack"
+        elif ! manifest_has_entry legacy_opt "opt/mali-stack"; then
+            say "moving legacy /opt/mali-stack into backup"
+            move_to_legacy_backup legacy_opt "opt/mali-stack"
+        fi
+    fi
+
+    local r f rel
+    for r in "$(rp /etc/systemd/system)" "$(rp /home/ubuntu/.config/systemd/user)"; do
+        [ -d "$r" ] || continue
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            rel=$(rel_of "$f")
+            if [ "$DRY_RUN" = 1 ]; then
+                plan_line "move legacy unit $rel into backup/legacy/"
+            elif ! manifest_has_entry legacy_unit "$rel"; then
+                move_to_legacy_backup legacy_unit "$rel"
+            fi
+        done < <(find "$r" -maxdepth 4 \( -name 'u2604-mali-bridge.service' -o -name '*u2604-mali-bridge*.service' \) -print 2>/dev/null)
+    done
+
+    if userns_probe; then
+        local sysdir tmpf
+        sysdir=$(rp /etc/systemd/system)
+        if [ -d "$sysdir" ]; then
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                rel=$(rel_of "$f")
+                if [ "$DRY_RUN" = 1 ]; then
+                    plan_line "remove legacy USER_NS drop-in $rel (PIDFD_GET_USER_NAMESPACE probe OK)"
+                elif ! manifest_has_entry userns_dropin "$rel"; then
+                    move_to_legacy_backup userns_dropin "$rel"
+                fi
+            done < <(find "$sysdir" -maxdepth 4 -type f -name '99-ds-no-exec-directory-idmap.conf' -print 2>/dev/null)
+        fi
+        tmpf=$(rp /etc/tmpfiles.d/droidspaces-exec-directories.conf)
+        if [ -f "$tmpf" ]; then
+            rel=$(rel_of "$tmpf")
+            if [ "$DRY_RUN" = 1 ]; then
+                plan_line "remove legacy tmpfiles $rel (PIDFD_GET_USER_NAMESPACE probe OK)"
+            elif ! manifest_has_entry userns_dropin "$rel"; then
+                move_to_legacy_backup userns_dropin "$rel"
+            fi
+        fi
+    elif [ "$DRY_RUN" = 1 ]; then
+        plan_line "keep legacy systemd USER_NS drop-ins (runtime probe unavailable/not run)"
+    else
+        say "kernel probe: PIDFD_GET_USER_NAMESPACE unavailable/not run; keeping legacy USER_NS drop-ins"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Optional post-install polish/trim scripts
+
+run_ux_polish() {
+    local script
+    script=$(rp "/usr/local/bin/u2604-tablet-ux-polish.sh")
+    [ -f "$script" ] || { warn "u2604-tablet-ux-polish.sh missing; skipping UX polish"; return 0; }
+    local bm bm_dir bm_existed=0 bm_dir_existed=0 bm_tmp=""
+    bm=$(rp "/home/ubuntu/.config/gtk-3.0/bookmarks")
+    bm_dir=$(dirname -- "$bm")
+    if [ -d "$bm_dir" ]; then
+        bm_dir_existed=1
+    fi
+    if [ -e "$bm" ] || [ -L "$bm" ]; then
+        bm_existed=1
+        bm_tmp=$(mktemp "${TMPDIR:-/tmp}/u2604-bm.XXXXXX")
+        rm -f -- "$bm_tmp"
+        cp -a -- "$bm" "$bm_tmp"
+    fi
+    say "applying tablet UX polish..."
+    local rc=0
+    bash "$script" --apply --root "$ROOT" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ -n "$bm_tmp" ]; then rm -f -- "$bm_tmp"; fi
+        die "u2604-tablet-ux-polish.sh --apply failed (rc=$rc)"
+    fi
+    # Ironclad rule: never leave user bookmark data modified.
+    if [ "$bm_existed" = 1 ]; then
+        if [ -n "$bm_tmp" ] && [ -e "$bm_tmp" ]; then
+            if ! cmp -s -- "$bm_tmp" "$bm" 2>/dev/null; then
+                local t="${bm}.u2604-guard.$$"
+                rm -f -- "$t"
+                cp -a -- "$bm_tmp" "$t"
+                mv -f -- "$t" "$bm"
+            fi
+        fi
+    elif [ -e "$bm" ] || [ -L "$bm" ]; then
+        rm -f -- "$bm"
+    fi
+    if [ -n "$bm_tmp" ]; then rm -f -- "$bm_tmp"; fi
+    if [ "$bm_existed" = 0 ] && [ "$bm_dir_existed" = 0 ] && [ -d "$bm_dir" ]; then
+        rmdir -- "$bm_dir" 2>/dev/null || true
+        rmdir -- "$(dirname -- "$bm_dir")" 2>/dev/null || true
+    fi
+    return 0
+}
+
+run_perf_trim_live() {
+    local script link pre="" post=""
+    script=$(rp "/usr/local/bin/u2604-perf-trim.sh")
+    [ -f "$script" ] || { warn "u2604-perf-trim.sh missing; skipping perf trim"; return 0; }
+    link=$(rp "/var/lib/u2604-perf-trim/active-backup")
+    if [ -L "$link" ]; then
+        pre=$(readlink -f -- "$link" 2>/dev/null || true)
+    fi
+    say "applying reversible performance trim (animations ON by default)..."
+    local rc=0
+    bash "$script" --apply || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        die "u2604-perf-trim.sh --apply failed (rc=$rc); backup at $BACKUP_ROOT remains valid for --rollback"
+    fi
+    if [ -L "$link" ]; then
+        post=$(readlink -f -- "$link" 2>/dev/null || true)
+    fi
+    if [ -n "$post" ] && [ "$post" != "$pre" ]; then
+        PERF_TRIM_OWN=1
+        PERF_TRIM_PRE_BACKUP="$pre"
+    else
+        PERF_TRIM_OWN=0
+        PERF_TRIM_PRE_BACKUP="$pre"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Live service / mapped library helpers
+
+mapped_pids() {
+    local f pid
+    for f in /proc/[0-9]*/maps; do
+        [ -r "$f" ] || continue
+        if grep -E -q '/opt/u2604-[^/]+/|/usr/local/bin/u2604-|libmutter-18\.so' "$f" 2>/dev/null; then
+            pid=${f#/proc/}
+            pid=${pid%/maps}
+            printf '%s\n' "$pid"
+        fi
+    done | LC_ALL=C sort -u
+}
+
+wait_no_live_maps() {
+    local n=0 pids=""
+    while [ "$n" -lt 50 ]; do
+        pids=$(mapped_pids || true)
+        if [ -z "$pids" ]; then
+            return 0
+        fi
+        sleep 0.2
+        n=$((n + 1))
+    done
+    warn "live mapped .so files still present in PIDs: $(printf '%s' "$pids" | tr '\n' ' ')"
+    return 1
+}
+
+run_user_systemctl() {
+    local action=$1
+    shift
+    [ "$IS_LIVE" = 1 ] || return 0
+    command -v runuser >/dev/null 2>&1 || return 0
+    id ubuntu >/dev/null 2>&1 || return 0
+    local u
+    for u in "$@"; do
+        runuser -u ubuntu -- env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu \
+            XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+            systemctl --user "$action" "$u" >/dev/null 2>&1 || true
+    done
+}
+
+run_user_systemctl_daemon_reload() {
+    [ "$IS_LIVE" = 1 ] || return 0
+    command -v runuser >/dev/null 2>&1 || return 0
+    id ubuntu >/dev/null 2>&1 || return 0
+    runuser -u ubuntu -- env HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu \
+        XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+stop_live_services() {
+    [ "$IS_LIVE" = 1 ] || return 0
+    say "stopping desktop session and u2604 services via systemd (no process-name kills)..."
+    systemctl stop desktop-session.service 2>/dev/null || true
+    systemctl stop ubuntu2604-desktop-session.service 2>/dev/null || true
+    run_user_systemctl stop org.gnome.Shell@ubuntu.service gnome-session.target
+    systemctl stop u2604-touchpad-bridge.service 2>/dev/null || true
+    systemctl stop u2604-powersave-agent.service 2>/dev/null || true
+    systemctl stop u2604-mali-bridge.service 2>/dev/null || true
+    run_user_systemctl stop u2604-kbd-bridge.service u2604-volume-sync.service u2604-ibus-x11.service u2604-mali-bridge.service
+    if ! wait_no_live_maps; then
+        warn "refusing to modify /opt or libmutter while libraries are mapped"
+        systemctl start desktop-session.service 2>/dev/null || true
+        die "live mapped .so check failed"
+    fi
+    say "verified: 0 live mapped /opt/u2604-* or libmutter-18.so objects"
+}
+
+live_refresh_after_change() {
+    [ "$IS_LIVE" = 1 ] || return 0
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed >/dev/null 2>&1 || true
+    local u
+    for u in desktop-session.service xring-card0.service u2604-touchpad-bridge.service u2604-powersave-agent.service; do
+        [ -f "$(rp "/etc/systemd/system/$u")" ] || continue
+        systemctl enable "$u" >/dev/null 2>&1 || true
+    done
+    run_user_systemctl_daemon_reload
+    for u in u2604-kbd-bridge.service u2604-volume-sync.service; do
+        if [ -f "$(rp "/home/ubuntu/.config/systemd/user/$u")" ]; then
+            run_user_systemctl enable "$u"
+        fi
+    done
+    if command -v dconf >/dev/null 2>&1; then
+        dconf update >/dev/null 2>&1 || warn "dconf update failed"
+    fi
+    if command -v fc-cache >/dev/null 2>&1; then
+        fc-cache -f >/dev/null 2>&1 || warn "fc-cache -f failed"
+    fi
+    if [ -f "$(rp /etc/systemd/system/desktop-session.service)" ]; then
+        systemctl restart desktop-session.service >/dev/null 2>&1 || warn "desktop-session.service restart failed"
+    fi
+    if [ -f "$(rp /etc/systemd/system/ubuntu2604-desktop-session.service)" ]; then
+        systemctl restart ubuntu2604-desktop-session.service >/dev/null 2>&1 || warn "ubuntu2604-desktop-session.service restart failed"
+    fi
+    for u in u2604-touchpad-bridge.service u2604-powersave-agent.service; do
+        if [ -f "$(rp "/etc/systemd/system/$u")" ]; then
+            systemctl start "$u" >/dev/null 2>&1 || true
+        fi
+    done
+    run_user_systemctl start u2604-kbd-bridge.service u2604-volume-sync.service
+    say "desktop-session.service: $(systemctl is-active desktop-session.service 2>/dev/null || true)"
+}
+
+# ---------------------------------------------------------------------------
+# Backup state / stamp
+
+init_backup_or_resume() {
+    local st=""
+    if [ -f "$STATE_FILE" ]; then
+        st=$(state_get STATE || true)
+    fi
+    if [ "$st" = "rolled_back" ]; then
+        local archive
+        archive="${BACKUP_ROOT}.rolledback.$(date -u +%Y%m%dT%H%M%SZ)"
+        say "archiving previous rolled-back backup to $archive"
+        mv -- "$BACKUP_ROOT" "$archive"
+        st=""
+    fi
+    mkdir -p -- "$BACKUP_ROOT"
+    chmod 700 "$BACKUP_ROOT" 2>/dev/null || true
+    mkdir -p -- "$BACKUP_ROOT/pre" "$BACKUP_ROOT/opt" "$BACKUP_ROOT/user-extensions" "$BACKUP_ROOT/legacy" "$BACKUP_ROOT/post-upgrade"
+    if [ ! -f "$MANIFEST_FILE" ]; then
+        : > "$MANIFEST_FILE"
+    fi
+    if [ -n "$st" ] && [ "$st" != "in_progress" ]; then
+        local oldfrom
+        oldfrom=$(state_get FROM || true)
+        if [ -n "$oldfrom" ]; then FROM_VERSION=$oldfrom; fi
+    fi
+    [ -n "$FROM_VERSION" ] || FROM_VERSION="$DETECTED"
+    write_state "in_progress" 0 0 ""
+}
+
+write_state() {
+    local st=$1 ux=${2:-0} perf=${3:-0} perfpre=${4:-}
+    local tmp="${STATE_FILE}.tmp.$$"
+    printf 'STATE=%s\nFROM=%s\nTO=v1.2.1\nTIMESTAMP=%s\nUX_POLISH_RAN=%s\nPERF_TRIM_OWN=%s\nPERF_TRIM_PRE_BACKUP=%s\n' \
+        "$st" "$FROM_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ux" "$perf" "$perfpre" > "$tmp"
+    mv -f -- "$tmp" "$STATE_FILE"
+    chmod 600 "$STATE_FILE" 2>/dev/null || true
+}
+
+write_stamp() {
+    local tmp="${STAMP}.tmp.$$"
+    mkdir -p -- "$(dirname -- "$STAMP")"
+    {
+        printf '# u2604 container release stamp (written by u2604-upgrade-to-v121.sh)\n'
+        printf 'VERSION=1.2.1\n'
+        printf 'UPGRADED_FROM=%s\n' "$FROM_VERSION"
+        printf 'UPGRADED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$tmp"
+    chmod 0644 -- "$tmp"
+    fix_target_owner "etc/u2604-release" "$tmp"
+    mv -f -- "$tmp" "$STAMP"
+}
+
+# ---------------------------------------------------------------------------
+# Modes
+
+dry_run_flow() {
+    payload_verify
+    DETECTED=$(detect_version)
+    print_summary
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.1" ]; then
+        say "already upgraded to v1.2.1; no changes planned"
+        return 0
+    fi
+    [ "$DETECTED" != "unknown" ] || warn "unknown container version; --apply will refuse until it is recognized"
+    local name src dest rel typ val changed=0 uptodate=0
+    for name in "${OPT_STACKS[@]}"; do
+        src="$PAYLOAD_ROOT/opt/$name"
+        dest=$(rp "/opt/$name")
+        if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -d "$src" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
+            plan_line "keep /opt/$name (already matches v1.2.1)"
+        else
+            plan_line "atomic rename swap /opt/$name"
+        fi
+    done
+    while IFS=$'\t' read -r typ val rel; do
+        [ -n "$typ" ] || continue
+        case "$rel" in
+            opt/u2604-panvk/*|opt/u2604-panfrost-exp/*|opt/u2604-xwayland-kbase/*|opt/u2604-box64-exp/*) continue ;;
+            "$MUTTER_REL") continue ;;
+        esac
+        dest=$(rp "/$rel")
+        if [ "$rel" = "etc/ubuntu2604-desktop.conf" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+            uptodate=$((uptodate + 1))
+            continue
+        fi
+        if payload_matches_target "$rel"; then
+            uptodate=$((uptodate + 1))
+        else
+            changed=$((changed + 1))
+            if [ "$rel" != "etc/ubuntu2604-release" ]; then
+                plan_line "install /$rel"
+            fi
+        fi
+    done < "$MANIFEST_SRC"
+    printf '  ... files: %d to update/install, %d already up-to-date\n' "$changed" "$uptodate"
+
+    dest=$(rp "/$MUTTER_REL")
+    if [ -f "$dest" ] && cmp -s -- "$PAYLOAD_ROOT/$MUTTER_REL" "$dest"; then
+        plan_line "libmutter-18.so.0.0.0 already matches v1.2.1"
+    elif [ -f "$dest" ]; then
+        if mutter_guard_check "$dest"; then
+            plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; .bak-pre-v121)"
+        else
+            plan_line "skip libmutter replace: $MUTTER_GUARD_REASON"
+        fi
+    else
+        plan_line "skip libmutter replace: target missing"
+    fi
+
+    local uuid urel uabs
+    while IFS= read -r uuid; do
+        [ -n "$uuid" ] || continue
+        urel="home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
+        uabs=$(rp "/$urel")
+        if [ -e "$uabs" ] || [ -L "$uabs" ]; then
+            plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v121 (system copy loads)"
+        fi
+    done < <(payload_extension_uuids)
+    plan_line "install 3 system-wide u2604 GNOME extensions + glib-compile-schemas"
+    plan_line "write /etc/u2604-release (VERSION=1.2.1, UPGRADED_FROM=$DETECTED)"
+    apply_legacy
+    if [ "$SKIP_UX_POLISH" = 0 ]; then
+        if [ "$IS_LIVE" = 1 ]; then
+            plan_line "run u2604-tablet-ux-polish.sh --apply"
+        else
+            plan_line "run u2604-tablet-ux-polish.sh --apply --root $ROOT"
+        fi
+    else
+        plan_line "skip u2604-tablet-ux-polish.sh (--skip-ux-polish)"
+    fi
+    if [ "$SKIP_PERF_TRIM" = 0 ]; then
+        if [ "$IS_LIVE" = 1 ]; then
+            plan_line "run u2604-perf-trim.sh --apply (animations ON)"
+        else
+            plan_line "skip live-only u2604-perf-trim.sh --apply (offline root)"
+        fi
+    else
+        plan_line "skip u2604-perf-trim.sh (--skip-perf-trim)"
+    fi
+    if [ "$IS_LIVE" = 1 ]; then
+        plan_line "stop desktop-session + u2604 units, assert 0 live mapped /opt/u2604-* & libmutter .so"
+        plan_line "systemctl daemon-reload, enable units, dconf update, fc-cache -f, restart desktop-session"
+    fi
+    return 0
+}
+
+apply_flow() {
+    payload_verify
+    DETECTED=$(detect_version)
+    print_summary
+    if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -ne 0 ]; then
+        die "must run as root on the live container (or pass --root DIR for offline target)"
+    fi
+    if [ "$DETECTED" = "unknown" ]; then
+        die "unknown container version; refusing --apply"
+    fi
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.1" ]; then
+        say "container is already upgraded to v1.2.1 (backup preserved at $BACKUP_ROOT); nothing to do"
+        return 0
+    fi
+    FROM_VERSION="$DETECTED"
+    if [ "$IS_LIVE" = 1 ]; then
+        stop_live_services
+    fi
+    init_backup_or_resume
+    backup_existing_file "etc/u2604-release"
+
+    apply_legacy
+    apply_opt_stacks
+
+    local typ val rel
+    while IFS=$'\t' read -r typ val rel; do
+        [ -n "$typ" ] || continue
+        case "$rel" in
+            opt/u2604-panvk/*|opt/u2604-panfrost-exp/*|opt/u2604-xwayland-kbase/*|opt/u2604-box64-exp/*) continue ;;
+            "$MUTTER_REL") continue ;;
+        esac
+        install_payload_entry "$rel"
+    done < "$MANIFEST_SRC"
+    apply_libmutter
+    apply_user_extension_cleanup
+    compile_schemas_for_target
+    if [ "$IS_LIVE" = 1 ]; then
+        backup_existing_file "etc/dconf/db/local"
+    fi
+
+    UX_POLISH_RAN=0
+    PERF_TRIM_OWN=0
+    PERF_TRIM_PRE_BACKUP=""
+    if [ "$SKIP_UX_POLISH" = 0 ]; then
+        write_state "in_progress" 1 0 ""
+        run_ux_polish
+        UX_POLISH_RAN=1
+    else
+        say "skipping tablet UX polish (--skip-ux-polish)"
+    fi
+    if [ "$SKIP_PERF_TRIM" = 0 ]; then
+        if [ "$IS_LIVE" = 1 ]; then
+            if [ -L "$(rp /var/lib/u2604-perf-trim/active-backup)" ]; then
+                write_state "in_progress" "$UX_POLISH_RAN" 0 ""
+            else
+                write_state "in_progress" "$UX_POLISH_RAN" 1 ""
+            fi
+            run_perf_trim_live
+        else
+            say "offline --root target: skipping live-only u2604-perf-trim.sh --apply"
+        fi
+    else
+        say "skipping performance trim (--skip-perf-trim)"
+    fi
+
+    write_stamp
+    if [ "$IS_LIVE" = 1 ]; then
+        live_refresh_after_change
+    fi
+    write_state "applied" "$UX_POLISH_RAN" "$PERF_TRIM_OWN" "$PERF_TRIM_PRE_BACKUP"
+    say "upgrade complete: v1.2.1 (from $FROM_VERSION); backup at $BACKUP_ROOT"
+    if [ "$CHANGED_FILES" -gt 0 ]; then
+        say "installed/updated $CHANGED_FILES payload file(s)"
+    fi
+}
+
+stash_current() {
+    local rel=$1 dest post
+    dest=$(rp "/$rel")
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        post="$BACKUP_ROOT/post-upgrade/$rel"
+        mkdir -p -- "$(dirname -- "$post")"
+        rm -rf -- "$post"
+        mv -- "$dest" "$post"
+    fi
+}
+
+restore_entry() {
+    local kind=$1 rel=$2 existed=$3 brel=$4
+    local dest pre
+    dest=$(rp "/$rel")
+    pre="$BACKUP_ROOT/$brel"
+    case "$kind" in
+        file)
+            if [ "$existed" = 1 ]; then
+                if [ ! -e "$pre" ] && [ ! -L "$pre" ]; then
+                    warn "backup missing: $brel"
+                    return 1
+                fi
+                mkdir -p -- "$(dirname -- "$dest")"
+                local tmp="${dest}.u2604-rb.$$"
+                rm -f -- "$tmp"
+                cp -a -- "$pre" "$tmp"
+                mv -f -- "$tmp" "$dest"
+            else
+                stash_current "$rel"
+            fi
+            ;;
+        optdir|user_ext|legacy_opt|legacy_unit|userns_dropin)
+            stash_current "$rel"
+            if [ "$existed" = 1 ]; then
+                if [ ! -e "$pre" ] && [ ! -L "$pre" ]; then
+                    warn "backup missing: $brel"
+                    return 1
+                fi
+                mkdir -p -- "$(dirname -- "$dest")"
+                mv -- "$pre" "$dest"
+            fi
+            ;;
+        *)
+            warn "unknown manifest entry kind: $kind"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+rollback_flow() {
+    if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -ne 0 ]; then
+        die "must run as root on the live container"
+    fi
+    [ -d "$BACKUP_ROOT" ] || die "no upgrade backup found at $BACKUP_ROOT"
+    [ -f "$MANIFEST_FILE" ] || die "backup manifest missing: $MANIFEST_FILE"
+    local st
+    st=$(state_get STATE || true)
+    if [ "$st" = "rolled_back" ]; then
+        say "already rolled back (backup preserved at $BACKUP_ROOT)"
+        return 0
+    fi
+    DETECTED=$(detect_version)
+    print_summary
+    say "rolling back to pre-upgrade state from $BACKUP_ROOT ..."
+    if [ "$IS_LIVE" = 1 ]; then
+        stop_live_services
+    fi
+    local ux perf perfpre
+    ux=$(state_get UX_POLISH_RAN || true)
+    [ -n "$ux" ] || ux=0
+    perf=$(state_get PERF_TRIM_OWN || true)
+    [ -n "$perf" ] || perf=0
+    perfpre=$(state_get PERF_TRIM_PRE_BACKUP || true)
+    if [ "$perf" = 1 ] && [ "$IS_LIVE" = 1 ] && [ -f "$(rp /usr/local/bin/u2604-perf-trim.sh)" ]; then
+        say "rolling back u2604-perf-trim snapshot..."
+        bash "$(rp /usr/local/bin/u2604-perf-trim.sh)" --rollback || warn "perf-trim rollback reported errors"
+        if [ -z "$perfpre" ] && [ -d "$(rp /var/lib/u2604-perf-trim)" ]; then
+            mkdir -p -- "$BACKUP_ROOT/post-upgrade/var/lib"
+            rm -rf -- "$BACKUP_ROOT/post-upgrade/var/lib/u2604-perf-trim"
+            mv -- "$(rp /var/lib/u2604-perf-trim)" "$BACKUP_ROOT/post-upgrade/var/lib/u2604-perf-trim" || true
+        fi
+    fi
+    if [ "$ux" = 1 ] && [ -f "$(rp /usr/local/bin/u2604-tablet-ux-polish.sh)" ]; then
+        say "rolling back tablet UX polish state..."
+        bash "$(rp /usr/local/bin/u2604-tablet-ux-polish.sh)" --rollback --root "$ROOT" || warn "tablet UX rollback reported errors"
+    fi
+
+    local kind rel existed brel fails=0
+    while IFS=$'\t' read -r kind rel existed brel; do
+        [ -n "$kind" ] || continue
+        case "$kind" in
+            dir) continue ;;
+        esac
+        if ! restore_entry "$kind" "$rel" "$existed" "$brel"; then
+            fails=$((fails + 1))
+        fi
+    done < <(tac "$MANIFEST_FILE")
+    while IFS=$'\t' read -r kind rel existed brel; do
+        [ "$kind" = "dir" ] || continue
+        rmdir -- "$(rp "/$rel")" 2>/dev/null || true
+    done < <(tac "$MANIFEST_FILE")
+
+    if [ "$IS_LIVE" = 1 ]; then
+        live_refresh_after_change
+    fi
+    local from_save
+    from_save=$(state_get FROM || true)
+    [ -n "$from_save" ] || from_save="$DETECTED"
+    FROM_VERSION=$from_save
+    write_state "rolled_back" "$ux" "$perf" "$perfpre"
+    if [ "$fails" -gt 0 ]; then
+        die "rollback completed with $fails restore error(s); backup preserved at $BACKUP_ROOT"
+    fi
+    say "rollback complete: pre-upgrade state restored (backup preserved at $BACKUP_ROOT; repeat --rollback is safe)"
+}
+
+status_flow() {
+    payload_verify
+    DETECTED=$(detect_version)
+    print_summary
+    if [ -f "$STAMP" ]; then
+        say "release stamp present: $STAMP ($(awk -F= '$1=="VERSION"||$1=="UPGRADED_FROM"||$1=="UPGRADED_AT"{printf "%s=%s ", $1, $2}' "$STAMP"))"
+    else
+        say "release stamp: not present"
+    fi
+    local st="none"
+    if [ -f "$STATE_FILE" ]; then
+        st=$(state_get STATE || true)
+        [ -n "$st" ] || st="unknown"
+    fi
+    if [ -d "$BACKUP_ROOT" ]; then
+        say "backup: present at $BACKUP_ROOT (state=$st, manifest=$(wc -l < "$MANIFEST_FILE" 2>/dev/null | tr -d ' ') entries)"
+    else
+        say "backup: not present"
+    fi
+    if [ "$DETECTED" = "v1.2.1" ]; then
+        say "status: v1.2.1 installed"
+    else
+        say "status: $DETECTED detected; upgrade to v1.2.1 available"
+    fi
+    return 0
+}
+
+case "$MODE" in
+    dry-run)  dry_run_flow ;;
+    apply)    apply_flow ;;
+    rollback) rollback_flow ;;
+    status)   status_flow ;;
+esac

@@ -1,0 +1,97 @@
+# ubuntu2604 Non-Destructive In-Place Upgrade Guide (v1.1.0 / v1.2.0 → v1.2.1)
+
+> **🌐 [中文版](README-UPGRADE.md)**
+
+This package upgrades an existing Ubuntu 26.04 XRING O1 `ubuntu2604` container **in place and non-destructively** to `v1.2.1`, supporting both `v1.1.0` and `v1.2.0` as the starting version. **No rootfs reinstall, no ADB, and no changes or deletion of `/home/ubuntu` user data, account passwords, hostname, machine-id, or user-installed APT/Flatpak/Snap packages.**
+
+The upgrade takes 3 steps:
+
+1. **Host:** cover-install `u2604-host-oneclick-1.2.1.zip` in KernelSU (optional: run `u2604-v760-compat-migrate.sh` when also upgrading to Droidspaces `v7.6.0`).
+2. **Container:** copy `u2604-upgrade-v1.1.0-v1.2.0-to-v1.2.1.tar.xz` into the container, extract it, run `--dry-run`, then `--apply`.
+3. **Verify / roll back:** run `--status`; if needed, run `--rollback`.
+
+---
+
+## Step 1 — Host side (KernelSU)
+
+1. In KernelSU Manager, open **Modules → Install** and cover-install:
+   - `u2604-host-oneclick-1.2.1.zip` (`version=v1.2.1`, `versionCode=1210`)
+   - The module contains all host daemons, `post-fs-data.sh`, `sepolicy.rule`, `system.prop` and supervisor scripts. Cover-installing keeps your existing container image and data intact.
+2. **Only if you plan to upgrade Droidspaces to `v7.6.0`**, run the bundled compatibility migration from a host root shell (for example KernelSU `su`). The script is also included at the top level of this archive:
+
+```sh
+# Preview every change; writes nothing
+su -c 'sh /path/to/u2604-v760-compat-migrate.sh --dry-run'
+
+# Apply (adds explicit unprivileged=0, repairs uuid/static_nat_ip placeholders,
+# normalises bind_mounts and collapses duplicates; creates a timestamped backup)
+su -c 'sh /path/to/u2604-v760-compat-migrate.sh --apply'
+
+# Optional rollback
+su -c 'sh /path/to/u2604-v760-compat-migrate.sh --rollback'
+```
+
+- The default config path is `/data/local/Droidspaces/Containers/ubuntu2604/container.config`; override with `--config <path>`.
+- Keep `unprivileged=0` and `enable_pulseaudio=0` for the v1.2.x GPU/USB/Android-storage stack; do not convert the container to unprivileged mode.
+
+---
+
+## Step 2 — Container side (in-place upgrade)
+
+Copy `u2604-upgrade-v1.1.0-v1.2.0-to-v1.2.1.tar.xz` into `ubuntu2604` (for example, via a shared directory to `/tmp`) and run inside the container:
+
+```sh
+mkdir -p /tmp/u2604-upgrade
+tar -xJf /path/to/u2604-upgrade-v1.1.0-v1.2.0-to-v1.2.1.tar.xz -C /tmp/u2604-upgrade
+cd /tmp/u2604-upgrade/u2604-upgrade-v1.1.0-v1.2.0-to-v1.2.1
+
+# 1) Auto-detect v1.1.0 / v1.2.0 and print the complete plan; writes nothing
+sudo bash u2604-upgrade-to-v121.sh --dry-run
+
+# 2) Apply (idempotent; a second run is a safe no-op and never clobbers backups)
+sudo bash u2604-upgrade-to-v121.sh --apply
+```
+
+Optional flags:
+
+- `--skip-perf-trim`: do not run `u2604-perf-trim.sh --apply` (applied by default, animations stay ON).
+- `--skip-ux-polish`: do not run `u2604-tablet-ux-polish.sh --apply` (applied by default, `settle-ms=300`).
+- `--root <dir>`: run against an offline rootfs directory (default `/` is the live container).
+
+What the upgrader does:
+
+- Cleanly stops the desktop session and `u2604-*` services via systemd, then asserts through `/proc/[0-9]*/maps` that **no process still maps** `/opt/u2604-*` or `libmutter-18.so` (never uses `pkill -f`/`killall`, never copies over a live mapped `.so`).
+- Performs **same-filesystem `rename(2)` atomic directory swaps** for `/opt/u2604-panvk`, `/opt/u2604-panfrost-exp`, `/opt/u2604-xwayland-kbase`, and `/opt/u2604-box64-exp`: stages `<dir>.new.<pid>`, moves the old directory intact into `/var/backups/u2604-upgrade-pre-v121/opt/`, then renames the staged directory into place.
+- Installs the v1.2.1 `/usr/local/bin/*`, `/usr/local/sbin/xring-card0.sh`, systemd units and drop-ins, PipeWire 48 kHz config, font/Chromium/touchpad/keyboard/dconf/udev/polkit configs, plus the latest keyboard/touchpad bridges and UX scripts.
+- Installs the 3 u2604 GNOME Shell extensions under `/usr/share/gnome-shell/extensions/` and runs `glib-compile-schemas` + `dconf update`. If old copies of only those 3 UUIDs exist in `/home/ubuntu/.local/share/gnome-shell/extensions/`, they are backed up as `.bak-pre-v121` and the system-wide copies take over; **every other user extension is preserved untouched**.
+- **Guarded `libmutter-18.so.0.0.0` upgrade for v1.1.0:** replaces the library only when `dpkg-query` reports `mutter` `50.x` and the existing file's SONAME is `libmutter-18.so.0`; the old file is preserved as `<path>.bak-pre-v121` and in the backup root. `v1.2.0` already ships the same library bytes and is skipped. If either guard does not match, the upgrader warns and leaves the file untouched.
+- Migrates legacy v1.1.0 `/opt/mali-stack` and `u2604-mali-bridge` units into the backup root. Obsolete systemd `USER_NS` exec-directory drop-ins are removed **only when a safe runtime `PIDFD_GET_USER_NAMESPACE` probe succeeds**; otherwise they are kept for older LKMs.
+- Writes `/etc/u2604-release` (`VERSION=1.2.1`, `UPGRADED_FROM=...`, timestamp).
+- Runs `systemctl daemon-reload`, `dconf update`, `fc-cache -f`, enables updated units, and restarts `desktop-session.service` plus the `u2604-*` services.
+
+### Data-preservation guarantees
+
+- Never deletes, truncates or resets `/home/ubuntu` user files (Desktop, Documents, Downloads, Pictures, browser profiles, `.ssh`, code projects, unrelated `.config` files).
+- Never touches `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/hostname` or `/etc/machine-id`, and never removes or alters user-installed APT/Flatpak/Snap packages.
+- Every replaced system file, old `/opt` stack, old user extension and old `libmutter` is kept under `/var/backups/u2604-upgrade-pre-v121/`.
+- Both `--apply` and `--rollback` are safe to repeat.
+
+---
+
+## Step 3 — Verify and optional rollback
+
+```sh
+# Read-only status: detected version, /etc/u2604-release stamp, backup state
+sudo bash u2604-upgrade-to-v121.sh --status
+# Expected: Detected : v1.2.1; backup state=applied
+
+# Optional: restore the exact pre-upgrade state (backup retained; repeatable)
+sudo bash u2604-upgrade-to-v121.sh --rollback
+
+# Re-check status after rollback
+sudo bash u2604-upgrade-to-v121.sh --status
+```
+
+Rollback again stops services cleanly, verifies no live mapped `.so`, restores the old `/opt` stacks, files, user extensions, `libmutter` and previous `/etc/u2604-release` in reverse order, and removes files/directories newly added by the upgrade. The backup directory `/var/backups/u2604-upgrade-pre-v121/` is retained with state `rolled_back`.
+
+> `tests/test-upgrader.sh` in this release archive (A-repo copy: `container/upgrade/test-upgrader.sh`) builds realistic v1.1.0 and v1.2.0 mock rootfs trees on a PC and verifies zero-write `--status`/`--dry-run`, full `--apply`, idempotent second `--apply` without clobbering the backup, exact `--rollback`, and byte-identical sentinel user files/credentials. When running it directly from the A repo, extract the archive's `payload/` to `container/upgrade/payload/` first or point `U2604_UPGRADE_PAYLOAD=/path/to/payload` at it (`payload/` contains binary payloads and is not tracked in git).

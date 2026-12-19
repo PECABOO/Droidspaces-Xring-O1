@@ -62,7 +62,7 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 **第 2 步 · 安装宿主模块并导入容器**
 
 - 从 [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0) 下载并校验 `SHA256SUMS`；在 KernelSU 安装 `u2604-host-oneclick-1.2.1.zip` 并重启。
-- 现有 `v1.1.0` / `v1.2.0` 用户可用 `u2604-upgrade-to-v121.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置）；v1.2.0 用户也可用热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz`（解压到 `/data/local/tmp` 后先 `--dry-run` 再 `--apply`）。
+- 现有 `v1.1.0` / `v1.2.0` 用户可用 `u2604-upgrade-to-v121.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置；完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）；v1.2.0 用户也可用热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz`（解压到 `/data/local/tmp` 后先 `--dry-run` 再 `--apply`）。
 - 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz`（1.895 GiB，自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash

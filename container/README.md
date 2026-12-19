@@ -19,6 +19,7 @@ container/
 ├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim、音量同步、electron-run、gpu-diag
 ├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe / caps-lock LED）
 ├── tablet-ux/                              # 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（见其 README.md）
+├── upgrade/                                # v1.1.0 / v1.2.0 → v1.2.1 无损原地升级脚本、离线测试与双语指南（见 README-UPGRADE.md）
 ├── niri-anland/                            # legacy 对比路线：niri 构建脚本与会话包装
 ├── wine/                                   # setup-wine-dxvk.sh、BUILD-DXVK-BOX64.md、t14-polish/、bin/ 包装、dxvk_probe.c
 └── steam/                                  # 原生 ARM64 Steam 在线安装器 + PanVK 兼容层（见 steam/README.md）
@@ -27,7 +28,7 @@ container/
 ## 0. 组件速览
 
 - **GPU / Xwayland**：[`panvk/README.md`](panvk/README.md)（`main@1d45bee2` + `patches-kbase-20261218/` 3 个 MIT 补丁；`u2604-gpu-stack`）、[`xwayland/README.md`](xwayland/README.md)（`xwayland-kbase v1.2.0` + 2 个审计加固补丁 + GNOME `Xwayland` 包装）以及 [`mutter-anland/README.md`](mutter-anland/README.md)。
-- **输入 / 功耗 / 性能 / 系统配置**：[`input-bridges/README.md`](input-bridges/README.md)、[`powersave/README.md`](powersave/README.md)、[`perf-trim/README.md`](perf-trim/README.md)、[`desktop-config/README.md`](desktop-config/README.md)、[`gnome-extensions/README.md`](gnome-extensions/README.md) 与 [`tablet-ux/README.md`](tablet-ux/README.md)。
+- **输入 / 功耗 / 性能 / 系统配置 / 升级**：[`input-bridges/README.md`](input-bridges/README.md)、[`powersave/README.md`](powersave/README.md)、[`perf-trim/README.md`](perf-trim/README.md)、[`desktop-config/README.md`](desktop-config/README.md)、[`gnome-extensions/README.md`](gnome-extensions/README.md)、[`tablet-ux/README.md`](tablet-ux/README.md) 与 [`upgrade/README-UPGRADE.md`](upgrade/README-UPGRADE.md)。
 - **外设构建与 Wine**：[`kbuild-tools/README.md`](kbuild-tools/README.md)、[`wine/BUILD-DXVK-BOX64.md`](wine/BUILD-DXVK-BOX64.md) 与 [`wine/t14-polish/README.md`](wine/t14-polish/README.md)（72 项离线测试）。
 
 ## 1. Mali 图形栈与 Xwayland
