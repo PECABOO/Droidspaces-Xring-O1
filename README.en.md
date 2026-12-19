@@ -4,13 +4,19 @@
 
 **[简体中文 (README.md)](README.md)** · [Quick Start](#quick-start) · [Known Issues](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.en.md) · [Maintainer Guide](docs/MAINTAINER-GUIDE.md) · [Credits](#credits) · [License](#license)
 
+> [!CAUTION]
+> **RED LINE: NEVER flash `boot.img` on a device with a locked Bootloader (BL)!**
+>
+> - The prebuilt `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` in Releases is **STRICTLY for unlocked-BL devices running exact GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`**.
+> - **On locked-BL (including temporary-root) devices or if you do not want to touch `boot`, DO NOT flash `boot.img`** (flashing it breaks AVB verification and can cause boot failure or bricking). Keep the stock `boot` untouched and use the no-flash-`boot` LKM route from [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) instead.
+
 > **A complete, reproducible recipe for a GPU-accelerated Linux desktop container on Xiaomi Pad 7 Ultra (`jinghu`, XRING O1)**: GKI 6.18.21 kernel with zero CRC drift across 2,786 exported symbols (or the no-flash-`boot` `v1.2.6-antibrick` LKM route) + Ubuntu 26.04.1 ARM64 + GNOME 50/`mutter-anland` at 120 Hz + PanVK/Zink + 3-arch Wine/DXVK + native ARM64 Steam.
 
 > [!IMPORTANT]
 > **⚠️ Read Before You Start (the only warning in this document)**
 >
 > - **Default container account**: `ubuntu` / `ubuntu` (`root` is locked; use `sudo`, and run `passwd` immediately after first login).
-> - **Preferred locked-BL / zero-partition-flash route**: keep the stock `boot` partition untouched and load the runtime LKM from [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick` (or `stable-nouserns-v1.2.6`); all changes stay in `/data`, the container `rootfs.img`, and the existing `init_boot` KernelSU. The optional `boot.img` (`v1.2.0` Release) is **for unlocked-BL devices only**; pick exactly one kernel route, never mix them or mix LKM tiers/CI artifacts.
+> - **Preferred locked-BL / zero-partition-flash route**: keep the stock `boot` partition untouched and load the runtime LKM from [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick` (or `stable-nouserns-v1.2.6`); all changes stay in `/data`, the container `rootfs.img`, and the existing `init_boot` KernelSU. The optional `boot.img` (`v1.2.1` Release) is **for unlocked-BL devices only**; pick exactly one kernel route, never mix them or mix LKM tiers/CI artifacts.
 > - **Never mix KernelSU `android17-6.18` `kg5` and `kg6`**: XRING O1 `6.18.21` is **`kg5`**; `kg6` targets `6.18.65`. A mismatched build can panic the kernel at boot, prevent booting, or hard-brick the device. Always verify a `main`/CI artifact is `kg5` before installing.
 > - **Anland must be `anland-consumer-compat-5.19.apk`** (from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)); stock 5.23/5.24/6.x cannot be launched directly by Droidspaces and hit `stride=0` on `xring_gralloc`.
 > - **Use at your own risk**: this is an unofficial community research project, unaffiliated with Xiaomi, XRING, Google, or any upstream. Flashing, LKMs, temporary root, SELinux and GPU-stack changes can brick the device, lose data, void warranty, break OTA/DRM/anti-cheat, or weaken security; never use it on a primary device. Using any material means you accept [`DISCLAIMER.md`](DISCLAIMER.md). If a locked-BL temporary-root setup prints `exit code: 0` and bounces back to Start, fails after reboot, or only starts with `noseccomp`, check the privilege-escalation method first; see this [community post](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670) (third-party, evaluate independently).

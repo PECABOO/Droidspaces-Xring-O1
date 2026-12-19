@@ -4,13 +4,19 @@
 
 **[English Version (README.en.md)](README.en.md)** · [快速上手](#快速上手) · [已知问题](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md) · [维护指南](docs/MAINTAINER-GUIDE.md) · [致谢](#致谢) · [许可](#许可)
 
+> [!CAUTION]
+> **红线警告：未解锁 Bootloader（BL）的设备严禁刷入任何 `boot.img`！**
+>
+> - 发布页附带的 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` **仅限已解锁 BL 且原厂内核严格匹配 `6.18.21-android17-5-g284297031c53-abogki553682993-4k` 的设备**。
+> - **未解锁 BL（锁 BL / 临时 Root）或不想改动 `boot` 分区的设备，绝对不要刷入 `boot.img`**（强刷会触发 AVB 校验失败、无法开机甚至变砖）；请直接保持原厂 `boot` 不动，改用免刷 `boot` 的内核模块仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM)。
+
 > **在小米平板 7 Ultra（`jinghu`，XRING O1）上完整跑通 GPU 加速 Linux 桌面容器的可复现方案**：2,786 个导出符号 CRC 零漂移的 GKI 6.18.21 内核（或免刷 `boot` 的 `v1.2.6-antibrick` LKM 路线）+ Ubuntu 26.04.1 ARM64 + GNOME 50/`mutter-anland` 120 Hz + PanVK/Zink + 三架构 Wine/DXVK + 原生 ARM64 Steam。
 
 > [!IMPORTANT]
 > **⚠️ 开始前必读（仅此一处，全文不再重复）**
 >
 > - **默认容器账户**：`ubuntu` / `ubuntu`（`root` 已锁定，请用 `sudo`；首次登录后立即执行 `passwd`）。
-> - **锁 BL / 零分区改动优先路线**：保持原厂 `boot` 不动，通过 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（或 `stable-nouserns-v1.2.6`）在运行时加载 LKM，仅改 `/data`、容器 `rootfs.img` 与 `init_boot` 既有 KernelSU。可选 `boot.img`（`v1.2.0` Release）**仅限已解锁 BL 设备**；两条内核路线二选一，切勿混用，也不要混装两档 LKM 或不同版本的 CI 构件。
+> - **锁 BL / 零分区改动优先路线**：保持原厂 `boot` 不动，通过 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（或 `stable-nouserns-v1.2.6`）在运行时加载 LKM，仅改 `/data`、容器 `rootfs.img` 与 `init_boot` 既有 KernelSU。可选 `boot.img`（`v1.2.1` Release）**仅限已解锁 BL 设备**；两条内核路线二选一，切勿混用，也不要混装两档 LKM 或不同版本的 CI 构件。
 > - **KernelSU `android17-6.18` 严禁混用 `kg5` / `kg6`**：XRING O1 `6.18.21` 属于 `kg5`，`kg6` 面向 `6.18.65`；错刷轻则内核 panic，重则无法开机/变砖。从 `main` 或 CI 取件前必须手动确认 `kg5`。
 > - **Anland 必须使用 `anland-consumer-compat-5.19.apk`**（[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)），原版 5.23/5.24/6.x 无法由 Droidspaces 直接拉起桌面，且会在 `xring_gralloc` 触发 `stride=0`。
 > - **风险自担**：非官方社区研究项目，与小米、玄戒/XRING、Google 及各上游均无隶属或背书关系。刷机、LKM、临时 Root、SELinux 与图形栈修改可能导致变砖、数据丢失、保修/OTA/DRM/反作弊异常；严禁在主力机操作，使用即视为接受 [`DISCLAIMER.md`](DISCLAIMER.md)。锁 BL 临时 Root 若遇启动容器秒弹回 `exit code: 0`、重启后失效或必须开启 `noseccomp` 才启动，多为提权方案本身问题，可参考[社区帖子](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)（第三方，自行甄别）。
