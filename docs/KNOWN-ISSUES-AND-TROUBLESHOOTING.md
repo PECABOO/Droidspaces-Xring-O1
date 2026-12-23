@@ -149,7 +149,7 @@ grep -F '/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img' /proc/mounts
 - 4 枚 aarch64 静态守护（`u2604-brightnessd`、`u2604-gpufreq-boostd`、`u2604-kbd-grabd`、`u2604-touchpad-grabd`）与 `u2604-powersave-watch.sh`、`anland-sock-watch.sh` 均为空转修复版本；模块同时附带只读诊断脚本 `u2604-v760-host-preflight.sh`。
 - 模块根目录含 `post-fs-data.sh`（0755），用于在 KernelSU 加载完全部模块策略后重放本模块 `sepolicy.rule`；`sepolicy.rule` 仍为最小 3 条 `allow`。
 
-**现有 `v1.1.0` / `v1.2.0` 升级**：可运行 `u2604-upgrade-to-v121.sh` 就地无损升级（不重下 rootfs、不刷分区、保留现有配置）；v1.2.0 热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` 仍可用。升级后确认模块含根目录 `post-fs-data.sh`（0755），并把新的 `capslock-led@u2604` 扩展目录复制到 `/home/ubuntu/.local/share/gnome-shell/extensions/capslock-led@u2604/` 后启用（`gnome-extensions enable capslock-led@u2604`）。
+**现有 `v1.1.0` / `v1.2.0` / `v1.2.1` 升级**：可运行 `u2604-upgrade-to-v122.sh` 就地无损升级至 `v1.2.2`（不重下 rootfs、不刷分区、保留现有配置，并自动安装 `u2604-ftun-netns-guard`）；v1.2.0 热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` 仍可用。升级后确认模块含根目录 `post-fs-data.sh`（0755），并确认 `capslock-led@u2604` 已启用（`gnome-extensions enable capslock-led@u2604`）。
 
 **Caps Lock 物理 LED 与双向继承**：`u2604-kbd-grabd` 仅对 Xiaomi Keyboard（`name="Xiaomi Keyboard"` 且 sysfs HID `0006:15d9:00a3`）通过 `/dev/nanodev0` 写入 HyperOS 验证的 66 字节 Nanosic 帧（OFF `2E 01 FC 62` / ON `2E 01 FD 63`），同时保留标准 `EV_LED/LED_CAPSL`；焦点切换时在 HyperOS 与 Ubuntu 间双向继承 Caps Lock（每次转换最多读取一次 `dumpsys input` MetaState `0x00100000`，空闲不轮询；退出/进入各按需一次 `KEY_CAPSLOCK` 写入或合成按键），由 `capslock-led@u2604` 扩展 → `u2604-kbd-bridge` → 宿主闭环。
 
@@ -195,14 +195,18 @@ su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
 
 ### 零刷机双层防护
 
-1. **宿主开机早期安全卸载（`u2604-ftun-guard.sh`）**：由 `post-fs-data.sh` 与 `u2604-host-gate.sh`（兼顾锁 BL 临时 Root 启动后尚未创建动态 `netns` 的场景）调用，仅在以下 **6 项 fail-closed 安全门全部通过** 时执行 `rmmod ftun`，否则拒绝并写入 `/data/adb/u2604-mali-host/ftun-guard.log`：
-   - `/proc/modules` 中存在 `ftun`（已卸载则记录 `ALREADY_ABSENT` 并退出 `0`）；
-   - `refcnt == 0`、无依赖模块、状态严格为 `Live`（无 `[permanent]`）且 `/sys/module/ftun/holders/` 为空；
-   - `/proc/[0-9]*/ns/net` 唯一目标数严格 `== 1`（仅 `init_net`）；
-   - `/proc/slabinfo` 的专用未合并 `net_namespace` 缓存 `active_objs == 0` 且 `num_objs == 0`（证明开机后从未创建过动态 `netns`）；
-   - `/proc/net/ftun_stat` 存在且全部 7 项数值严格 `== 0`；
-   - 无运行中的 Droidspaces 容器 PID 或挂载目录。
-2. **容器条件 systemd 生成器（`u2604-ftun-netns-guard`）**：位于 `/usr/local/lib/systemd/system-generators/`。若 `/proc/net/ftun_stat` **不存在**（宿主已安全卸载 `ftun.ko`），生成器立即退出、零写入，所有服务保留完整原生 `PrivateNetwork=` 沙箱；若仍存在（如重启前或无法早期卸载的临时 Root 环境），仅在运行期生成易失 drop-in 将 `PrivateNetwork=yes/true` 临时置为 `no`（涵盖 `accounts-daemon`、`polkit`、`power-profiles-daemon`、`systemd-hostnamed`、`systemd-localed`、`polkit-agent-helper@`、`apport-coredump-hook@`、`fstrim`、`e2scrub@` 等），不修改 `/etc/systemd/system/`。
+1. **宿主安全卸载（`u2604-ftun-guard.sh`，BusyBox 兼容 + 永久 KSU / 临时 Root 双模真机已验）**：由 `post-fs-data.sh` 与 `service.sh` 顶部（**同步执行**，早于后台启动 `u2604-host-gate.sh` 与任意容器）及门控冷启动调用。已修复 KernelSU `ASH_STANDALONE=1` 下 BusyBox `readlink` 仅接受单参数导致 `unique_netns=0` 误拒的问题（改用 `ls -ld` + `awk` + `sort -u`）。仅在以下 **6 项 fail-closed 安全门全部通过** 时执行 `rmmod ftun`，否则拒绝并写入 `/data/adb/u2604-mali-host/ftun-guard.log`：
+   - **永久 KSU**：开机 `post-fs-data.sh` 阶段自动干净卸载（`UNLOADED`），后续 `service.sh` 看到 `ALREADY_ABSENT` 即无操作跳过；
+   - **锁 BL 临时 Root（完整支持）**：真机在 HyperOS 桌面就绪后（`uptime 148.64s`，1604 进程，Wi-Fi 已连接）实测仍满足 `unique_netns=1`、`slab=0/0`、`ftun_stat=all0`、`refcnt=0`、`holders=empty`。只要在启动任何容器或创建动态 `netns` **之前**激活临时 Root（触发 `service.sh` 同步运行 `--unload`），即可直接完成 Layer 1 卸载；若用户此前已打开过会创建独立 `netns` 的服务/容器，守卫会安全拒卸（`REFUSED`）并自动交由 Layer 2 接管；
+   - **6 项安全门明细**：
+     - `/proc/modules` 中存在 `ftun`（已卸载则记录 `ALREADY_ABSENT` 并退出 `0`）；
+     - `refcnt == 0`、无依赖模块、状态严格为 `Live`（无 `[permanent]`）且 `/sys/module/ftun/holders/` 为空；
+     - `/proc/[0-9]*/ns/net` 唯一目标数严格 `== 1`（仅 `init_net`）；
+     - `/proc/slabinfo` 的专用未合并 `net_namespace` 缓存 `active_objs == 0` 且 `num_objs == 0`（证明开机后从未创建过动态 `netns`）；
+     - `/proc/net/ftun_stat` 存在且全部 7 项数值严格 `== 0`；
+     - 无运行中的 Droidspaces 容器 PID 或挂载目录。
+2. **容器条件 systemd 生成器（`u2604-ftun-netns-guard`）**：位于 `/usr/local/lib/systemd/system-generators/`。若 `/proc/net/ftun_stat` **不存在**（宿主已安全卸载 `ftun.ko`），生成器立即退出、零写入，所有服务保留完整原生 `PrivateNetwork=` 沙箱；若仍存在（如重启前或无法早期卸载的临时 Root 环境），仅在运行期生成易失 drop-in 将全部 9 处 `PrivateNetwork=yes/true` 临时置为 `no`（`accounts-daemon`、`polkit`、`power-profiles-daemon`、`systemd-hostnamed`、`systemd-localed`、`polkit-agent-helper@`、`apport-coredump-hook@`、`fstrim`、`e2scrub@`），不修改 `/etc/systemd/system/`。
+3. **通用独立 KSU 模块**：发行套件另提供 `xring-o1-ftun-fix-ksu-v1.0.zip`（独立日志 `/data/adb/xring-o1-ftun-fix/ftun-guard.log`），可装在任意 XRING O1 设备与任意容器发行版上，永久 KSU 与锁 BL 临时 Root 均适用，与 `u2604_mali_host` 共存亦完全幂等。
 
 ```sh
 # 只读自检（不会调用 rmmod）

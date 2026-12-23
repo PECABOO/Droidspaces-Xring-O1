@@ -3,7 +3,7 @@
 # customize.sh — KernelSU module installer hook.
 # Copies the host payload into its persistent home (/data/adb/u2604-mali-host)
 # so it survives module updates and is reachable from the supervisors' pidfiles.
-ui_print "- u2604_mali_host v1.2.1: installing host payload"
+ui_print "- u2604_mali_host v1.2.2: installing host payload"
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"

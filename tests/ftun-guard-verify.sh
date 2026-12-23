@@ -307,6 +307,63 @@ check "generator present -> skips masked unit" "$([ ! -e "$GOUT_PRE/e2scrub_reap
 gen_pre_cnt=$(find "$GOUT_PRE" -name '99-u2604-ftun-guard.conf' | wc -l | awk '{ print $1 }')
 check "generator present -> exact count 3" "$([ "$gen_pre_cnt" -eq 3 ] && echo 1 || echo 0)"
 
+# 18. Regression: BusyBox single-arg readlink (ASH_STANDALONE=1) must not break Gate 3
+SERVICE_SH="$REPO/host/ksu-module/u2604_mali_host/service.sh"
+make_single_arg_readlink() {
+    _sar_dir=$1
+    cat > "$_sar_dir/readlink" <<'EOF'
+#!/bin/sh
+if [ $# -gt 1 ]; then
+    printf 'readlink: too many arguments\n' >&2
+    exit 1
+fi
+exec /usr/bin/readlink "$@"
+EOF
+    chmod 755 "$_sar_dir/readlink"
+}
+
+R="$TMP/busybox_readlink_clean"
+make_mock_root "$R"
+make_single_arg_readlink "$R/bin"
+out=$(PATH="$R/bin:$PATH" U2604_FTUN_RMMOD="$R/bin/mock-rmmod" \
+    sh "$GUARD" --check --root "$R" 2>&1)
+rc=$?
+check "busybox single-arg readlink --check exit 0" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)"
+check "busybox single-arg readlink SAFE_TO_UNLOAD" "$(printf '%s' "$out" | grep -q '^SAFE_TO_UNLOAD:' && echo 1 || echo 0)"
+
+out=$(PATH="$R/bin:$PATH" U2604_FTUN_RMMOD="$R/bin/mock-rmmod" \
+    sh "$GUARD" --unload --root "$R" 2>&1)
+rc=$?
+check "busybox single-arg readlink --unload exit 0" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)"
+check "busybox single-arg readlink rmmod called once" "$([ "$(rmmod_count "$R")" -eq 1 ] && echo 1 || echo 0)"
+
+R="$TMP/busybox_readlink_multi"
+make_mock_root "$R"
+make_single_arg_readlink "$R/bin"
+for i in 3 4 5 6; do
+    mkdir -p "$R/proc/$i/ns"
+    ln -s "net:[402653587$i]" "$R/proc/$i/ns/net"
+done
+out=$(PATH="$R/bin:$PATH" U2604_FTUN_RMMOD="$R/bin/mock-rmmod" \
+    sh "$GUARD" --unload --root "$R" 2>&1)
+rc=$?
+check "busybox single-arg readlink multi-netns exit nonzero" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+check "busybox single-arg readlink multi-netns unique_netns=5" "$(printf '%s' "$out" | grep -q 'unique_netns=5' && echo 1 || echo 0)"
+check "busybox single-arg readlink multi-netns no rmmod" "$([ "$(rmmod_count "$R")" -eq 0 ] && echo 1 || echo 0)"
+
+# 19. service.sh calls u2604-ftun-guard.sh --unload synchronously before gate/start-all
+_guard_line=$(awk '/^[[:space:]]*[^#].*u2604-ftun-guard\.sh.*--unload/ { print NR; exit }' "$SERVICE_SH" 2>/dev/null)
+_gate_bg_line=$(awk '/^[[:space:]]*[^#].*setsid.*u2604-host-gate\.sh/ { print NR; exit }' "$SERVICE_SH" 2>/dev/null)
+_start_all_line=$(awk '/^[[:space:]]*[^#].*u2604-host-gate\.sh.*--start-all/ { print NR; exit }' "$SERVICE_SH" 2>/dev/null)
+_guard_is_bg=0
+if [ -n "$_guard_line" ]; then
+    sed -n "${_guard_line}p" "$SERVICE_SH" | grep -Eq '(^|[[:space:]])&([[:space:]]*$)' && _guard_is_bg=1
+fi
+check "service.sh invokes ftun guard --unload" "$([ -n "$_guard_line" ] && echo 1 || echo 0)"
+check "service.sh ftun guard --unload is synchronous" "$([ -n "$_guard_line" ] && [ "$_guard_is_bg" -eq 0 ] && echo 1 || echo 0)"
+check "service.sh ftun guard precedes backgrounded host gate" "$([ -n "$_guard_line" ] && [ -n "$_gate_bg_line" ] && [ "$_guard_line" -lt "$_gate_bg_line" ] && echo 1 || echo 0)"
+check "service.sh ftun guard precedes always-on --start-all" "$([ -n "$_guard_line" ] && [ -n "$_start_all_line" ] && [ "$_guard_line" -lt "$_start_all_line" ] && echo 1 || echo 0)"
+
 printf '\n== RESULT: %s passed, %s failed ==\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then
     printf 'FAILED:%s\n' "$FAILED"

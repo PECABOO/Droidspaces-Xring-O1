@@ -149,7 +149,7 @@ Default behavior (`version=v1.2.1`, `versionCode=1210`):
 - The four aarch64 static daemons (`u2604-brightnessd`, `u2604-gpufreq-boostd`, `u2604-kbd-grabd`, `u2604-touchpad-grabd`) plus `u2604-powersave-watch.sh` and `anland-sock-watch.sh` include the idle fixes; the module also ships the read-only helper `u2604-v760-host-preflight.sh`.
 - The module root includes `post-fs-data.sh` (0755), which replays the module's `sepolicy.rule` after KernelSU has loaded every module policy; `sepolicy.rule` remains the minimal three `allow` rules.
 
-**Upgrading existing `v1.1.0` / `v1.2.0`**: run `u2604-upgrade-to-v121.sh` for a non-destructive in-place upgrade (no rootfs re-download, no partition flashing, existing configuration kept); the v1.2.0 hotfix pack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` also still works. After upgrading, confirm the module contains root-level `post-fs-data.sh` (0755), and copy the new `capslock-led@u2604` extension directory to `/home/ubuntu/.local/share/gnome-shell/extensions/capslock-led@u2604/` and enable it (`gnome-extensions enable capslock-led@u2604`).
+**Upgrading existing `v1.1.0` / `v1.2.0` / `v1.2.1`**: run `u2604-upgrade-to-v122.sh` for a non-destructive in-place upgrade to `v1.2.2` (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`); the v1.2.0 hotfix pack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` also still works. After upgrading, confirm the module contains root-level `post-fs-data.sh` (0755), and confirm `capslock-led@u2604` is enabled (`gnome-extensions enable capslock-led@u2604`).
 
 **Physical Caps Lock LED and bidirectional inheritance**: for the Xiaomi Keyboard only (`name="Xiaomi Keyboard"` and sysfs HID `0006:15d9:00a3`), `u2604-kbd-grabd` writes the HyperOS-verified 66-byte Nanosic frame to `/dev/nanodev0` (OFF `2E 01 FC 62` / ON `2E 01 FD 63`) while keeping standard `EV_LED/LED_CAPSL`; on focus transitions Caps Lock is inherited bidirectionally between HyperOS and Ubuntu (at most one `dumpsys input` MetaState `0x00100000` read per transition, zero idle polling; one on-demand `KEY_CAPSLOCK` write or synthetic key on exit/entry), closing the loop via the `capslock-led@u2604` extension → `u2604-kbd-bridge` → host daemon.
 
@@ -195,14 +195,18 @@ Under long-running `ubuntu2604` container workloads, both stock GKI and custom k
 
 ### Two-layer zero-flash mitigation
 
-1. **Early-boot fail-closed host guard (`u2604-ftun-guard.sh`)**: invoked from `post-fs-data.sh` and `u2604-host-gate.sh` (also covering locked-BL temporary-root sessions before any dynamic `netns` is created). It executes `rmmod ftun` only when ALL 6 safety gates pass; otherwise it refuses and logs the exact reasons to `/data/adb/u2604-mali-host/ftun-guard.log`:
-   - `ftun` is present in `/proc/modules` (if absent, logs `ALREADY_ABSENT` and exits `0`);
-   - `refcnt == 0`, no dependencies, state is strictly `Live` (not `[permanent]`), and `/sys/module/ftun/holders/` is empty;
-   - unique `/proc/[0-9]*/ns/net` targets count is strictly `== 1` (`init_net` only);
-   - `/proc/slabinfo` dedicated unmerged `net_namespace` cache shows `active_objs == 0` and `num_objs == 0` (proving no dynamic `netns` has been created since boot);
-   - `/proc/net/ftun_stat` exists and all 7 numeric fields are strictly `== 0`;
-   - zero active Droidspaces container PIDs or mount directories.
-2. **Conditional container systemd generator (`u2604-ftun-netns-guard`)**: installed at `/usr/local/lib/systemd/system-generators/`. When `/proc/net/ftun_stat` does **not** exist (host unloaded `ftun.ko` cleanly), it exits immediately with zero files written, preserving full native `PrivateNetwork=` sandboxing. While `/proc/net/ftun_stat` still exists (before reboot or under temporary root where early unload was refused), it emits volatile runtime drop-ins setting `PrivateNetwork=no` for units declaring `PrivateNetwork=yes/true` (`accounts-daemon`, `polkit`, `power-profiles-daemon`, `systemd-hostnamed`, `systemd-localed`, `polkit-agent-helper@`, `apport-coredump-hook@`, `fstrim`, `e2scrub@`, etc.) without editing `/etc/systemd/system/`.
+1. **Host fail-closed unload (`u2604-ftun-guard.sh`, BusyBox-verified for permanent KSU & locked-BL temp-root)**: invoked from `post-fs-data.sh`, **synchronously** at the top of `service.sh` (before backgrounding `u2604-host-gate.sh` or starting any container), and on gate cold start. Fixed for KernelSU `ASH_STANDALONE=1` where BusyBox `readlink` only accepts a single FILE argument (switched to `ls -ld` + `awk` + `sort -u` to prevent false `unique_netns=0` refusals). It executes `rmmod ftun` only when ALL 6 safety gates pass; otherwise it refuses and logs exact reasons to `/data/adb/u2604-mali-host/ftun-guard.log`:
+   - **Permanent KSU**: auto-unloaded cleanly in `post-fs-data.sh` (`UNLOADED`); subsequent `service.sh` sees `ALREADY_ABSENT` (no-op);
+   - **Locked-BL temporary root (fully supported)**: verified on-device after HyperOS reached the desktop (`uptime 148.64s`, 1,604 processes, Wi-Fi connected) with `unique_netns=1`, `slab=0/0`, `ftun_stat=all0`, `refcnt=0`, `holders=empty`. Activate temp-root (so `service.sh` runs `--unload` synchronously) **before** starting any container or dynamic `netns`; if a dynamic `netns` already existed, the guard safely refuses hot-unload (`REFUSED`) and Layer 2 takes over automatically;
+   - **The 6 safety gates**:
+     - `ftun` is present in `/proc/modules` (if absent, logs `ALREADY_ABSENT` and exits `0`);
+     - `refcnt == 0`, no dependencies, state is strictly `Live` (not `[permanent]`), and `/sys/module/ftun/holders/` is empty;
+     - unique `/proc/[0-9]*/ns/net` targets count is strictly `== 1` (`init_net` only);
+     - `/proc/slabinfo` dedicated unmerged `net_namespace` cache shows `active_objs == 0` and `num_objs == 0` (proving no dynamic `netns` has been created since boot);
+     - `/proc/net/ftun_stat` exists and all 7 numeric fields are strictly `== 0`;
+     - zero active Droidspaces container PIDs or mount directories.
+2. **Conditional container systemd generator (`u2604-ftun-netns-guard`)**: installed at `/usr/local/lib/systemd/system-generators/`. When `/proc/net/ftun_stat` does **not** exist (host unloaded `ftun.ko` cleanly), it exits immediately with zero files written, preserving full native `PrivateNetwork=` sandboxing. While `/proc/net/ftun_stat` still exists (before reboot or under temporary root where early unload was refused), it emits volatile runtime drop-ins setting `PrivateNetwork=no` for all 9 units declaring `PrivateNetwork=yes/true` (`accounts-daemon`, `polkit`, `power-profiles-daemon`, `systemd-hostnamed`, `systemd-localed`, `polkit-agent-helper@`, `apport-coredump-hook@`, `fstrim`, `e2scrub@`) without editing `/etc/systemd/system/`.
+3. **Standalone universal KSU module**: the release bundle also provides `xring-o1-ftun-fix-ksu-v1.0.zip` (separate log `/data/adb/xring-o1-ftun-fix/ftun-guard.log`) for any XRING O1 device and any container distro, compatible with both permanent KSU and locked-BL temp-root and idempotent alongside `u2604_mali_host`.
 
 ```sh
 # Read-only safety check (never calls rmmod)

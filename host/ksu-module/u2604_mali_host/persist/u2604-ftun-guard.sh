@@ -152,9 +152,14 @@ else
 fi
 
 # --- Gate 3: unique /proc/[0-9]*/ns/net targets == 1 (init_net only) --------
+# NOTE: KernelSU post-fs-data runs under BusyBox ash (ASH_STANDALONE=1), where
+# `readlink` only accepts a single FILE argument and fails with exit 1 on
+# multiple paths (causing a false `unique_netns=0` refusal). `ls -ld` accepts
+# multiple paths in one invocation in BusyBox, toybox, mksh, and GNU coreutils.
 _netns_targets=$(
-    # shellcheck disable=SC2086
-    readlink "$PROC_DIR"/[0-9]*/ns/net 2>/dev/null | sort -u
+    ls -ld "$PROC_DIR"/[0-9]*/ns/net 2>/dev/null \
+        | awk 'index($0, " -> ") { sub(/.* -> /, ""); print }' \
+        | sort -u
 )
 _netns_count=0
 if [ -n "$_netns_targets" ]; then

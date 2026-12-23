@@ -20,7 +20,7 @@ SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 # Payload lives in $PERSIST, not in the module dir, so a module update never
 # deletes a running script. If customize.sh has not run (manual install) or an
 # older payload is missing the gate, seed it from the module directory.
-if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.sh" ]; then
+if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.sh" ] || [ ! -x "$PERSIST/u2604-ftun-guard.sh" ]; then
     if [ -d "${0%/*}/persist" ]; then
         mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
         chmod 0777 "$SOCK_DIR" 2>/dev/null || true
@@ -34,6 +34,16 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.
 fi
 mkdir -p "$SOCK_DIR" 2>/dev/null || true
 chmod 0777 "$SOCK_DIR" 2>/dev/null || true
+
+# Synchronous early fail-closed ftun.ko guard for locked-BL temporary-root
+# setups: Android has already passed post-fs-data before temp-root activates,
+# so service.sh is the earliest hook that runs. Executing --unload here (BEFORE
+# spawning u2604-host-gate.sh or starting any container) catches HyperOS while
+# net_namespace slab is still 0/0 and unique_netns=1. Permanent KSU sees
+# ALREADY_ABSENT (no-op); sessions with dynamic netns safely REFUSE.
+if [ -x "$PERSIST/u2604-ftun-guard.sh" ]; then
+    "$PERSIST/u2604-ftun-guard.sh" --unload >/dev/null 2>&1 || true
+fi
 
 # Stop one process by exact pidfile + /proc/<pid>/cmdline.  Used to retire an
 # old gate when switching to always-on mode.
