@@ -23,4 +23,15 @@ RULE=/data/adb/modules/u2604_mali_host/sepolicy.rule
 if [ -x "$KSUD" ] && [ -f "$RULE" ]; then
     "$KSUD" sepolicy apply "$RULE" >/dev/null 2>&1 || true
 fi
+
+# Early-boot fail-closed unload of Xiaomi ftun.ko (pernet_operations global
+# ftun_statistics UAF + multi-double-free). Only executes `rmmod ftun` when
+# ALL 6 safety gates pass (notably unique_netns=1, slab active/num=0/0,
+# all 7 ftun_stat counters=0, refcnt=0, holders empty, zero containers).
+# Non-fatal so it can never block Android boot.
+FTUN_GUARD=/data/adb/u2604-mali-host/u2604-ftun-guard.sh
+[ -x "$FTUN_GUARD" ] || FTUN_GUARD="${0%/*}/persist/u2604-ftun-guard.sh"
+if [ -f "$FTUN_GUARD" ]; then
+    sh "$FTUN_GUARD" --unload >/dev/null 2>&1 || true
+fi
 exit 0

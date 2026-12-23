@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u2604-ftun-netns-guard — conditional systemd generator for ftun.ko safety.
+#
+# Runs before systemd loads unit files:
+#   * If /proc/net/ftun_stat does NOT exist (host unloaded ftun.ko at boot):
+#     writes NOTHING, preserving full native PrivateNetwork= sandboxing.
+#   * If /proc/net/ftun_stat STILL exists (e.g. locked-BL temp-root or before
+#     the next reboot): emits volatile runtime drop-ins setting
+#     PrivateNetwork=no for units that declare PrivateNetwork=yes/true/on/1,
+#     reducing net_namespace churn that triggers ftun.ko's ftun_statistics
+#     UAF/double-free panic.
+#
+# Zero persistent edits to /etc/systemd/system/.
+#
+# Environment overrides (for offline testing):
+#   U2604_FTUN_STAT       path to ftun_stat (default: /proc/net/ftun_stat)
+#   U2604_FTUN_UNIT_DIRS  colon-separated unit dirs
+#   U2604_FTUN_MASK_DIR   admin unit dir checked for /dev/null masks
+
+# shellcheck shell=sh
+
+NORMAL_DIR=${1:-}
+[ -n "$NORMAL_DIR" ] && [ -d "$NORMAL_DIR" ] || exit 0
+
+FTUN_STAT=${U2604_FTUN_STAT:-/proc/net/ftun_stat}
+# Host unloaded ftun.ko cleanly -> keep full native PrivateNetwork= sandboxing.
+[ -e "$FTUN_STAT" ] && [ -r "$FTUN_STAT" ] || exit 0
+
+UNIT_DIRS=${U2604_FTUN_UNIT_DIRS:-/usr/lib/systemd/system:/lib/systemd/system:/etc/systemd/system}
+MASK_DIR=${U2604_FTUN_MASK_DIR:-/etc/systemd/system}
+
+SEEN=" "
+_old_ifs=$IFS
+IFS=':'
+for _dir in $UNIT_DIRS; do
+    IFS=$_old_ifs
+    [ -d "$_dir" ] || continue
+    for _unit_path in "$_dir"/*.service; do
+        # Regular files only (skip symlinks such as dbus-org.freedesktop.*.service
+        # aliases and /dev/null masks).
+        [ -f "$_unit_path" ] && [ ! -L "$_unit_path" ] || continue
+        _unit=${_unit_path##*/}
+        case "$SEEN" in
+            *" $_unit "*) continue ;;
+        esac
+        # Skip units masked to /dev/null by admin policy.
+        if [ -L "${MASK_DIR}/${_unit}" ]; then
+            _link=$(readlink "${MASK_DIR}/${_unit}" 2>/dev/null || true)
+            [ "$_link" = "/dev/null" ] && continue
+        fi
+        if grep -qiE '^[[:space:]]*PrivateNetwork[[:space:]]*=[[:space:]]*(yes|true|on|1)[[:space:]]*$' "$_unit_path" 2>/dev/null; then
+            _dropdir="${NORMAL_DIR}/${_unit}.d"
+            mkdir -p "$_dropdir" 2>/dev/null || continue
+            cat > "${_dropdir}/99-u2604-ftun-guard.conf" <<'EOF'
+# Generated while host ftun.ko is loaded (/proc/net/ftun_stat exists).
+# Suppresses PrivateNetwork= net_namespace churn to mitigate ftun.ko's
+# ftun_statistics UAF/double-free bug. Absent once ftun.ko is unloaded.
+[Service]
+PrivateNetwork=no
+EOF
+            SEEN="${SEEN}${_unit} "
+        fi
+    done
+    IFS=':'
+done
+IFS=$_old_ifs
+exit 0

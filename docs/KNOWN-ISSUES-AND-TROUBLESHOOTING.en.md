@@ -184,7 +184,34 @@ su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
 
 > License note: the v1.2.1 host module bundles **no** undeclared-license third-party GPU bridge binary; payloads are the four self-built static daemons and GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`.
 
-## 4. Related documents
+## 4. Zero-flash mitigation for Xiaomi `ftun.ko` `pernet_operations` UAF / double-free
+
+### Symptom and root cause
+
+Under long-running `ubuntu2604` container workloads, both stock GKI and custom kernels can hit random `XR_AP_PANIC` crashes (commonly in `css_rstat_flush`, `destroy_workqueue`, or `put_css_set_locked`). Disassembly confirmed the root cause in Xiaomi's vendor module `ftun.ko` (`tcp-ulp-ftun`): its `pernet_operations` callbacks (`ftun_proc_init` / `ftun_proc_fini`) overwrite a single global `__percpu` pointer `ftun_statistics` on every `net_namespace` creation and unconditionally call `free_percpu(ftun_statistics)` without clearing it to `NULL` on every destruction. This causes repeated double-frees in `mm/percpu.c` and slot aliasing with `css->rstat_cpu`, `wq->cpu_pwq`, and similar dynamic percpu objects (affected live systems may report `4294967296` for all 7 counters in `/proc/net/ftun_stat`).
+
+> [!CAUTION]
+> **NEVER run `rmmod ftun` on a live session with multiple `net_namespace`s!** `cleanup_module()` → `unregister_pernet_subsys()` invokes `ftun_proc_fini()` → `free_percpu(ftun_statistics)` for every live `net_namespace`, immediately triggering a deterministic multi-double-free panic.
+
+### Two-layer zero-flash mitigation
+
+1. **Early-boot fail-closed host guard (`u2604-ftun-guard.sh`)**: invoked from `post-fs-data.sh` and `u2604-host-gate.sh` (also covering locked-BL temporary-root sessions before any dynamic `netns` is created). It executes `rmmod ftun` only when ALL 6 safety gates pass; otherwise it refuses and logs the exact reasons to `/data/adb/u2604-mali-host/ftun-guard.log`:
+   - `ftun` is present in `/proc/modules` (if absent, logs `ALREADY_ABSENT` and exits `0`);
+   - `refcnt == 0`, no dependencies, state is strictly `Live` (not `[permanent]`), and `/sys/module/ftun/holders/` is empty;
+   - unique `/proc/[0-9]*/ns/net` targets count is strictly `== 1` (`init_net` only);
+   - `/proc/slabinfo` dedicated unmerged `net_namespace` cache shows `active_objs == 0` and `num_objs == 0` (proving no dynamic `netns` has been created since boot);
+   - `/proc/net/ftun_stat` exists and all 7 numeric fields are strictly `== 0`;
+   - zero active Droidspaces container PIDs or mount directories.
+2. **Conditional container systemd generator (`u2604-ftun-netns-guard`)**: installed at `/usr/local/lib/systemd/system-generators/`. When `/proc/net/ftun_stat` does **not** exist (host unloaded `ftun.ko` cleanly), it exits immediately with zero files written, preserving full native `PrivateNetwork=` sandboxing. While `/proc/net/ftun_stat` still exists (before reboot or under temporary root where early unload was refused), it emits volatile runtime drop-ins setting `PrivateNetwork=no` for units declaring `PrivateNetwork=yes/true` (`accounts-daemon`, `polkit`, `power-profiles-daemon`, `systemd-hostnamed`, `systemd-localed`, `polkit-agent-helper@`, `apport-coredump-hook@`, `fstrim`, `e2scrub@`, etc.) without editing `/etc/systemd/system/`.
+
+```sh
+# Read-only safety check (never calls rmmod)
+su -c 'sh /data/adb/u2604-mali-host/u2604-ftun-guard.sh --check'
+# Verify after reboot (expect no ftun row and no /proc/net/ftun_stat)
+su -c 'grep "^ftun " /proc/modules; ls /proc/net/ftun_stat 2>&1; tail -n 10 /data/adb/u2604-mali-host/ftun-guard.log'
+```
+
+## 5. Related documents
 
 - [Repository README](../README.md) · [Maintainer Guide](MAINTAINER-GUIDE.md) · [Import Guide](README-IMPORT.md)
 - [Perf-trim kit](../container/perf-trim/README.md) · [Mesa `main@1d45bee2` patches](../container/panvk/README.md) · [Xwayland hardening](../container/xwayland/README.md)

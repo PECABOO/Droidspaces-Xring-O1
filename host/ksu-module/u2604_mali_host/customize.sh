@@ -15,7 +15,7 @@ chmod 0777 "$SOCK_DIR"
 for f in anland-sock-watch.sh brightness-supervisor.sh \
          gpufreq-boost-supervisor.sh gpufreq-boost-watchdog.sh \
          kbd-grab-supervisor.sh touchpad-grab-supervisor.sh \
-         u2604-host-gate.sh u2604-v760-host-preflight.sh \
+         u2604-host-gate.sh u2604-ftun-guard.sh u2604-v760-host-preflight.sh \
          u2604-powersave-watch.sh u2604-fps-lock.sh refresh-display.sh \
          load-usb-serial.sh \
          u2604-brightnessd u2604-kbd-grabd u2604-touchpad-grabd u2604-gpufreq-boostd; do

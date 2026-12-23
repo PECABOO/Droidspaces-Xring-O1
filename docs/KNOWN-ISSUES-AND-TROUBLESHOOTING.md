@@ -184,7 +184,34 @@ su -c 'sh /data/adb/u2604-mali-host/u2604-v760-host-preflight.sh'
 
 > 许可说明：v1.2.1 宿主模块**不包含**任何未声明许可的第三方 GPU 桥二进制；随包载荷为 4 个自编静态守护与 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`。
 
-## 4. 相关文档
+## 4. 小米 `ftun.ko` `pernet_operations` UAF / 多重 Double-Free 零刷机缓解
+
+### 现象与根因
+
+长期运行 `ubuntu2604` 容器时，原厂 GKI 与自编内核均可能随机爆发 `XR_AP_PANIC`（多见于 `css_rstat_flush`、`destroy_workqueue`、`put_css_set_locked`）。反汇编审计证实根因为小米厂商模块 `ftun.ko`（`tcp-ulp-ftun`）：其 `pernet_operations`（`ftun_proc_init` / `ftun_proc_fini`）每次创建 `net_namespace` 都会覆盖唯一的全局 `__percpu` 指针 `ftun_statistics`，每次销毁 `net_namespace` 又无条件 `free_percpu(ftun_statistics)` 且不置 `NULL`，导致 `mm/percpu.c` 动态槽位被反复 double-free 并与 `css->rstat_cpu` / `wq->cpu_pwq` 等产生别名踩踏（异常活机上 `/proc/net/ftun_stat` 7 项会变为 `4294967296`）。
+
+> [!CAUTION]
+> **严禁在已创建多个 `net_namespace` 的活机上直接执行 `rmmod ftun`！** `cleanup_module()` → `unregister_pernet_subsys()` 会对每个存活的 `net_namespace` 逐一调用 `ftun_proc_fini()` → `free_percpu(ftun_statistics)`，立即触发确定性的多重 double-free 崩机。
+
+### 零刷机双层防护
+
+1. **宿主开机早期安全卸载（`u2604-ftun-guard.sh`）**：由 `post-fs-data.sh` 与 `u2604-host-gate.sh`（兼顾锁 BL 临时 Root 启动后尚未创建动态 `netns` 的场景）调用，仅在以下 **6 项 fail-closed 安全门全部通过** 时执行 `rmmod ftun`，否则拒绝并写入 `/data/adb/u2604-mali-host/ftun-guard.log`：
+   - `/proc/modules` 中存在 `ftun`（已卸载则记录 `ALREADY_ABSENT` 并退出 `0`）；
+   - `refcnt == 0`、无依赖模块、状态严格为 `Live`（无 `[permanent]`）且 `/sys/module/ftun/holders/` 为空；
+   - `/proc/[0-9]*/ns/net` 唯一目标数严格 `== 1`（仅 `init_net`）；
+   - `/proc/slabinfo` 的专用未合并 `net_namespace` 缓存 `active_objs == 0` 且 `num_objs == 0`（证明开机后从未创建过动态 `netns`）；
+   - `/proc/net/ftun_stat` 存在且全部 7 项数值严格 `== 0`；
+   - 无运行中的 Droidspaces 容器 PID 或挂载目录。
+2. **容器条件 systemd 生成器（`u2604-ftun-netns-guard`）**：位于 `/usr/local/lib/systemd/system-generators/`。若 `/proc/net/ftun_stat` **不存在**（宿主已安全卸载 `ftun.ko`），生成器立即退出、零写入，所有服务保留完整原生 `PrivateNetwork=` 沙箱；若仍存在（如重启前或无法早期卸载的临时 Root 环境），仅在运行期生成易失 drop-in 将 `PrivateNetwork=yes/true` 临时置为 `no`（涵盖 `accounts-daemon`、`polkit`、`power-profiles-daemon`、`systemd-hostnamed`、`systemd-localed`、`polkit-agent-helper@`、`apport-coredump-hook@`、`fstrim`、`e2scrub@` 等），不修改 `/etc/systemd/system/`。
+
+```sh
+# 只读自检（不会调用 rmmod）
+su -c 'sh /data/adb/u2604-mali-host/u2604-ftun-guard.sh --check'
+# 查看重启后是否已彻底卸载（期望无输出且 ftun_stat 不存在）
+su -c 'grep "^ftun " /proc/modules; ls /proc/net/ftun_stat 2>&1; tail -n 10 /data/adb/u2604-mali-host/ftun-guard.log'
+```
+
+## 5. 相关文档
 
 - [项目根 README](../README.md) · [Maintainer Guide](MAINTAINER-GUIDE.md) · [导入指南](README-IMPORT.md)
 - [性能裁剪套件](../container/perf-trim/README.md) · [Mesa `main@1d45bee2` 补丁说明](../container/panvk/README.md) · [Xwayland 加固](../container/xwayland/README.md)

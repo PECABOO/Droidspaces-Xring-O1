@@ -233,6 +233,14 @@ start_all() {
     fi
 }
 
+# Best-effort early ftun.ko guard for locked-BL temporary-root setups where
+# post-fs-data.sh did not run at boot. Always fail-closed (refuses if any
+# dynamic net_namespace was ever created or any container is active).
+run_ftun_guard() {
+    [ -x "$PERSIST/u2604-ftun-guard.sh" ] || return 0
+    sh "$PERSIST/u2604-ftun-guard.sh" --unload >/dev/null 2>&1 || true
+}
+
 case "${1:-}" in
     --stop-all)
         stop_all
@@ -274,6 +282,7 @@ while [ "$STOP" = "0" ]; do
         _down_count=0
         if [ "$_was_up" = "0" ]; then
             log "container up -> starting host daemons"
+            run_ftun_guard
             start_all
             _was_up=1
             _cleaned=1
@@ -289,6 +298,7 @@ while [ "$STOP" = "0" ]; do
             fi
         elif [ "$_cleaned" = "0" ]; then
             # Cold boot / live upgrade with leftover daemons: clean once.
+            run_ftun_guard
             stop_all
             _cleaned=1
         fi
