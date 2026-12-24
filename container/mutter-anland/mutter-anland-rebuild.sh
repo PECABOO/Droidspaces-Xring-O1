@@ -25,7 +25,7 @@
 # Upstream attribution:
 #   - Anland backend + mutter.patch : SuperTurtleDev/anland (GPL-3.0)
 #   - mutter 50.1-0ubuntu2.5 source : Ubuntu archive (GPL-2.0-or-later)
-#   - u2604-* patches                : this repository (GPL-3.0)
+#   - u2604-* patches                : this repository (GPL-2.0-or-later)
 # =============================================================================
 set -uo pipefail
 
@@ -56,15 +56,15 @@ MESON_OPTS=(
 )
 
 # String markers that MUST be present in the freshly built library. Each one
-# corresponds to one of the four u2604 patches shipped in this directory.
-# NOTE: u2604-kbd-mutter.sock is intentionally not listed until the 5th patch
-# (keyboard-bridge) is added to the repo; see README.md "已知缺口".
+# corresponds to one of the five u2604 patches shipped in this directory.
 MARKERS=(
   ANLAND_ON_DEMAND_PRESENT      # u2604-anland-ondemand-present.patch
   ANLAND_IDLE_KEEPALIVE_MS      # u2604-anland-ondemand-present.patch
   anland-rotating-target        # u2604-anland-ondemand-present.patch
   ANLAND_INVERT_HSCROLL         # u2604-anland-scroll-invert.patch
   u2604-touchpad-mutter.sock    # u2604-touchpad-bridge-client.patch
+  u2604-kbd-mutter.sock         # u2604-kbd-bridge-client.patch
+  ANLAND_DISABLE_KBD_BRIDGE     # u2604-kbd-bridge-client.patch
 )
 
 exec >>"$LOG" 2>&1

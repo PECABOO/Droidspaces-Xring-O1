@@ -10,7 +10,7 @@ container/
 ├── u2604-v760-preflight.sh                 # 容器内只读 v7.4.0/v7.6.0 预检
 ├── libgbm-shim/shim.c                      # 38 个 gbm 符号转发垫片（可重编）
 ├── panvk/                                  # 新基线 patches-kbase-20261218/ + 历史 20261208/patches（见 panvk/README.md）
-├── mutter-anland/                          # GNOME 50 主线：4 个干净源码补丁 + 重建脚本（见 mutter-anland/README.md）
+├── mutter-anland/                          # GNOME 50 主线：5 个干净源码补丁 + 重建脚本（见 mutter-anland/README.md）
 ├── xwayland/                               # GNOME 包装 + xwayland-kbase v1.2.0 包装 + patches-hardening/（见 xwayland/README.md）
 ├── input-bridges/                          # 触控板/磁吸键盘桥接守护、CLI、systemd unit 与单测（见其 README.md）
 ├── powersave/                              # T22 亮熄屏省电闭环守护、CLI、devfreq 钩子与单测（见 powersave/README.md）
@@ -65,7 +65,7 @@ adb shell su -c "$DS -n ubuntu2604 run -- u2604-gpu-stack status"
 
 ## 2. 桌面（GNOME 50 主线 / legacy niri-anland）
 
-**主线 GNOME 50 + `mutter-anland` 50.1** 已内建于 `v1.2.0` rootfs，开箱即用：Ubuntu `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 本仓库 4 个 `u2604-*` 干净补丁（按需呈帧 v2、水平滚动反向、触控板 seat 包装与 bridge client），`apt-mark hold` 防升级覆盖；重建步骤与 `--prefix=/usr` 要点见 [`mutter-anland/README.md`](mutter-anland/README.md)。
+**主线 GNOME 50 + `mutter-anland` 50.1** 已内建于 `v1.2.0` rootfs，开箱即用：Ubuntu `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 本仓库 5 个 `u2604-*` 干净补丁（按需呈帧 v2、水平滚动反向、触控板 seat 包装与 bridge client、键盘 bridge client），`apt-mark hold` 防升级覆盖；重建步骤与 `--prefix=/usr` 要点见 [`mutter-anland/README.md`](mutter-anland/README.md)。
 
 legacy `niri-anland` 对比路线（可选）：以桌面用户（非 root）运行 [`niri-anland/build-niri-ubuntu2604.sh`](niri-anland/build-niri-ubuntu2604.sh) 产出 3 个 `.deb`（`niri-anland 26.4.0`、`xwayland-satellite 0.8.3`、`xwayland 24.1.10`）。脚本已处理 `sd-notify 0.5` 的 API 变更（0.4 的 `notify(true, &[...])` → 单参数 `notify(&[...])`）并断言 O3 的 touch-seat / AFBC linear-size 补丁存在；会话环境见 [`niri-anland/ubuntu2604-desktop-session`](niri-anland/ubuntu2604-desktop-session)（`kopper` 的 `LD_LIBRARY_PATH` 必须排最前，否则 Zink 静默退化 llvmpipe）。
 

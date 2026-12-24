@@ -11,12 +11,12 @@
 | `mutter 50.1-0ubuntu2.5` 源码 | Ubuntu archive（`ports.ubuntu.com`） | GPL-2.0-or-later |
 | `mutter.patch`（27 文件，Anland 选项/symbols/后端胶水） | [`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland) `producers/gnome/Ubuntu2604_v5/` | GPL-3.0 |
 | `anland_backend/mutter` overlay（`backends/anland/**` + `libdisplay_producer`） | 同上 | GPL-3.0 |
-| `u2604-*.patch`（本目录 4 个；第 5 个 keyboard-bridge 补丁尚未入库，见下） | 本仓库 | GPL-3.0 |
+| `u2604-*.patch`（本目录 5 个） | 本仓库 | GPL-2.0-or-later |
 
 Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**其源码，只在
 `prepare-source.sh` 里从上游 clone 并叠加 overlay。
 
-## 二、四个 u2604 补丁（按此顺序应用）
+## 二、五个 u2604 补丁（按此顺序应用）
 
 | # | 补丁 | 落地文件 | 作用 |
 |---|---|---|---|
@@ -24,32 +24,16 @@ Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**
 | 2 | `u2604-touchpad-seat-wrappers.patch` | `src/backends/native/meta-seat-impl.{c,h}`、`src/backends/native/meta-input-settings-native.c` | 导出 `meta_seat_impl_notify_touchpad_{swipe,pinch,hold}_in_impl()` 三个包装（`NULL` 设备回落虚拟 source pointer），并给 7 处 `libinput_device_config_*()` 加 `NULL` 守卫（虚拟设备无 libinput 句柄） |
 | 3 | `u2604-touchpad-bridge-client.patch` | `src/backends/anland/meta-anland-input.c`、新增 `src/backends/anland/u2604_tp_proto.h` | 非阻塞 `AF_UNIX`/`SOCK_STREAM` 客户端连 `/run/u2604-touchpad-mutter.sock`；32 条残余缓冲整帧对齐；`ev->time_us` ±2s 守卫时间戳保真（保住 125Hz 帧间隔，SwipeTracker 速度/惯性才不塌）；`TP_EV_RELEASE_ALL` 直调 `release_all_touchpad_state()`；虚拟 touchpad 设备 + `device-added` 回调 |
 | 4 | `u2604-anland-ondemand-present.patch` | `src/backends/meta-stage-impl.c`、`src/backends/anland/meta-backend-anland.c` | 按需呈帧 `ANLAND_ON_DEMAND_PRESENT`（默认开，`0` 一键回退）、空闲保活 `ANLAND_IDLE_KEEPALIVE_MS=2000`（100–3500 钳位，低于 consumer 5s 断连超时）、`anland-rotating-target` 局部重绘升级全屏、**v2 的 2 帧 8ms 尾随释放**（`trailing_release_ticks=2`） |
+| 5 | `u2604-kbd-bridge-client.patch` | `src/backends/anland/meta-anland-input.c`、新增 `src/backends/anland/u2604_kbd_proto.h` / `u2604_kbd_map.h` / `u2604_kbd_remap.h` / `u2604_kbd_state.h` | 非阻塞 `AF_UNIX`/`SOCK_STREAM` 客户端连 `$XDG_RUNTIME_DIR/u2604-kbd-mutter.sock`（回落 `/run/u2604-kbd-mutter.sock`）；64 条残余缓冲整帧对齐；在独立虚拟键盘设备上注入按键（与 text-input 路径的按下计数隔离，`KBD_EV_RELEASE_ALL` 只释放本通道按下的键）；`ANLAND_DISABLE_KBD_BRIDGE` 可一键禁用；2s 自动重连 |
 
-顺序不可调换：#1 与 #3 改同一个文件，#3 依赖 #1 的 `anland_env_flag_enabled()`
-前向声明；#2 必须先于 #3（#3 调用 #2 导出的三个包装）。
+顺序不可调换：#1、#3 与 #5 改同一个文件，#3 依赖 #1 的 `anland_env_flag_enabled()`
+前向声明；#2 必须先于 #3（#3 调用 #2 导出的三个包装）；#5 的 diff 上下文建立在
+#1/#3 之后（`u2604_tp_proto.h` include 与 `touchpad_bridge_*` 函数），因此必须排在
+#3 之后（当前为最后）；#4 独立文件，顺序不依赖其他补丁。
 
 **可复现性验证**：在「Ubuntu 源码 + Debian quilt series + Anland patch + Anland
-overlay」的干净基线上按 1→2→3→4 应用，`diff -rq src <验证通过的编译树>` 结果为
-**完全一致**；四个补丁的 `patch -p1 -R --dry-run` 也全部通过。
-
-## 二·补、⚠️ 已知缺口：第 5 个 keyboard-bridge 补丁**不在本仓库**
-
-已部署的 `libmutter-18.so.0.0.0`（`v1.2.0`~`v1.2.2` 随升级包发布，SHA-256 前缀 `8f3df504`）还包含一个 **Mutter 侧 keyboard-bridge 补丁**：
-让 mutter 作为客户端连 `/run/u2604-kbd-mutter.sock`，接收容器内 `u2604-kbd-bridge`
-（见 [`../input-bridges/`](../input-bridges/)）投递的键盘事件（磁吸键盘 / 消费键 / Caps Lock 闭环）。
-
-**该补丁的源码 diff 没有保存在任何 PC 端仓库或暂存目录**（已搜索本机全部构建 / 暂存 / 仓库目录中的
-`*.patch` / `*.diff` / `*.c`，只有 `u2604-kbd-bridge` 这一侧的代码命中 `u2604-kbd-mutter.sock`；
-Mutter 侧实现只存在于平板容器内的构建目录）。因此：
-
-- 仅用本目录的 4 个补丁 + `prepare-source.sh` + `mutter-anland-rebuild.sh` 重建出的
-  `libmutter-18.so.0.0.0` 是 **pre-keyboard-bridge** 构建，**不能**复现 `8f3df504…` 产物；
-  用它替换线上库会让 `u2604-kbd-bridge` 无法向 mutter 投递键盘事件。
-- `mutter-anland-rebuild.sh` 的 `MARKERS` 目前**故意不含** `u2604-kbd-mutter.sock`（否则重建必然报
-  `markers missing` 并拒绝部署）。待补丁入库后再把它加入 `MARKERS` 与 `prepare-source.sh` 的
-  `U2604_PATCHES`（建议文件名 `u2604-kbd-bridge-client.patch`，顺序在 #3 之后）。
-- **待办**：从平板容器的 mutter 构建目录（`git diff` / `diff -ru` 相对干净的 #1–#4 基线）导出该补丁，
-  审计隐私与 SPDX 头后入库；在此之前**不要用本目录脚本重建并覆盖**已部署的 `libmutter-18.so.0.0.0`。
+overlay」的干净基线上按 1→2→3→4→5 应用，`diff -rq src <验证通过的编译树>` 结果为
+**完全一致**；五个补丁按逆序 `patch -p1 -R` 回放也全部通过。
 
 ## 三、⚠️ 必读：`--prefix=/usr` 不可省略
 
@@ -79,7 +63,7 @@ meson setup <build> . \
 
 | 脚本 | 在哪跑 | 作用 |
 |---|---|---|
-| `prepare-source.sh` | 任意 Linux（需 `dpkg-dev` / `quilt` / `patch` / `git`） | 拉 Ubuntu 源码 → quilt series → Anland patch + overlay → 依次打 4 个 u2604 补丁 → 校验 marker → 打包 `mutter-anland-src.tar.gz` |
+| `prepare-source.sh` | 任意 Linux（需 `dpkg-dev` / `quilt` / `patch` / `git`） | 拉 Ubuntu 源码 → quilt series → Anland patch + overlay → 依次打 5 个 u2604 补丁 → 校验 marker → 打包 `mutter-anland-src.tar.gz` |
 | `mutter-anland-rebuild.sh` | 容器内 root | 装编译依赖 → `meson setup --prefix=/usr` → `ninja` → libexecdir 门禁 → marker 门禁 → 备份 + `strip`/`chmod`/`mv -f` 原子替换 → 重启 bridge 与桌面 → 崩溃扫描 / 扩展列表 / 15s 静置 CPU 验收 |
 
 两个脚本都**不使用** `pkill -f` / `killall`，重启只走 `systemctl restart` /
@@ -122,12 +106,13 @@ systemctl restart desktop-session.service
 | `ANLAND_IDLE_KEEPALIVE_MS` | `2000` | 空闲保活间隔，钳位 `100–3500` |
 | `ANLAND_INVERT_HSCROLL` | 未设 | 双指水平滚动反向 |
 | `ANLAND_INVERT_VSCROLL` | 未设 | 双指垂直滚动反向 |
+| `ANLAND_DISABLE_KBD_BRIDGE` | 未设 | 设为 `1` 时禁用键盘桥客户端（不连接 `u2604-kbd-mutter.sock`） |
 
 ## 五、实测验收（本套补丁编译部署后）
 
 | 项 | 结果 |
 |---|---|
-| 五个 marker `strings` 检出 | 全部命中 |
+| 七个 marker `strings` 检出 | 全部命中 |
 | 部署产物 | `libmutter-18.so.0.0.0` 3,316,584 B，`ELF 64-bit aarch64, stripped` |
 | 静置 15s `gnome-shell` CPU | **2.73%**（补丁前 54.0%） |
 | 静置宿主 `com.anland.consumer` CPU | **1.60%**（补丁前 25.7%） |

@@ -1,0 +1,1037 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+--- a/src/backends/anland/meta-anland-input.c
++++ b/src/backends/anland/meta-anland-input.c
+@@ -6,6 +6,7 @@
+ #include "backends/anland/meta-anland-keyboard.h"
+ #include "backends/anland/libdisplay_producer/anland_tablet.h"
+ #include "backends/anland/u2604_tp_proto.h"
++#include "backends/anland/u2604_kbd_proto.h"
+ 
+ #include "backends/meta-backend-private.h"
+ #if defined(ANLAND_MUTTER_51) || defined(ANLAND_MUTTER_50) || defined(ANLAND_MUTTER_49)
+@@ -47,6 +48,10 @@
+ #define ANLAND_TP_RECONNECT_SECONDS 2
+ #define ANLAND_TP_RX_EVENTS 32
+ 
++/* u2604-kbd-bridge integration (Xiaomi keyboard exclusive grab + remap). */
++#define ANLAND_KBD_RECONNECT_SECONDS 2
++#define ANLAND_KBD_RX_EVENTS 64
++
+ typedef struct
+ {
+   char *text;
+@@ -99,6 +104,27 @@
+   uint32_t tp_active_swipe_fingers;
+   uint32_t tp_active_pinch_fingers;
+   uint32_t tp_active_hold_fingers;
++
++  /* u2604-kbd-bridge Unix stream client. */
++  int kbd_fd;
++  GSource *kbd_source;
++  guint kbd_reconnect_id;
++  /*
++   * Dedicated virtual keyboard for the bridged keys. Kept separate from
++   * input->keyboard (which carries the Anland text-input path) so its press
++   * count, and therefore its RELEASE_ALL, can never disturb the other one.
++   */
++  ClutterVirtualInputDevice *kbd_virtual;
++
++  uint8_t kbd_rx_buf[sizeof (struct u2604_kbd_event) * ANLAND_KBD_RX_EVENTS];
++  size_t kbd_rx_len;
++  /*
++   * Keys this channel has announced as pressed. Only these are released on
++   * teardown: releasing everything would emit a release for keys another
++   * device (or a real Xwayland client) is holding, which is exactly how a
++   * stuck modifier is created.
++   */
++  gboolean kbd_pressed_keys[KEY_CNT];
+ };
+ 
+ typedef struct _MetaAnlandTabletTool MetaAnlandTabletTool;
+@@ -1170,6 +1196,312 @@
+   touchpad_bridge_teardown (input, FALSE);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* u2604-kbd-bridge native integration                                 */
++/* ------------------------------------------------------------------ */
++
++/*
++ * Keys arrive from u2604-kbd-bridge over a dedicated Unix stream socket and are
++ * injected with clutter_virtual_input_device_notify_key() on a DEDICATED virtual
++ * keyboard device.
++ *
++ * Why a dedicated device and not the existing input->keyboard
++ * -----------------------------------------------------------
++ * MetaVirtualInputDeviceNative keeps its own per-code press count and refuses a
++ * second press of a code it already believes is held ("Received multiple virtual
++ * 0x%x key presses"). input->keyboard also carries the Anland text-input path, so
++ * sharing it would let one path reject the other's presses and, worse, let one
++ * path's RELEASE_ALL clear the other's held keys. A dedicated device makes the
++ * two independent by construction.
++ *
++ * Why clutter_virtual_input_device_notify_key() and not a hand-rolled
++ * meta_seat_impl_notify_key_in_impl() call
++ * -----------------------------------------
++ * This is the same API the Anland backend already uses for every other key
++ * (handle_key()), so it is the proven path. It also preserves ordering: every
++ * call is posted to the seat's input thread as a G_PRIORITY_HIGH idle source, and
++ * because both physical keyboard collections are EVIOCGRAB'd no real evdev key
++ * for them can interleave. The result is strict FIFO delivery, which is what
++ * keeps Super+Space / Alt+F4 / Ctrl+F5 intact.
++ *
++ * Note the release bookkeeping: only codes THIS channel pressed are released.
++ * Releasing everything would emit a release for a key another device holds,
++ * which is exactly how a stuck modifier is created.
++ */
++
++static void
++release_all_key_state (MetaAnlandInput *input)
++{
++  uint32_t code;
++  gboolean any = FALSE;
++
++  if (!input->kbd_virtual)
++    return;
++
++  for (code = 0; code < G_N_ELEMENTS (input->kbd_pressed_keys); code++)
++    {
++      if (!input->kbd_pressed_keys[code])
++        continue;
++
++      any = TRUE;
++      clutter_virtual_input_device_notify_key (input->kbd_virtual,
++                                               g_get_monotonic_time (),
++                                               code,
++                                               CLUTTER_KEY_STATE_RELEASED);
++      input->kbd_pressed_keys[code] = FALSE;
++    }
++
++  if (any)
++    g_message ("Anland kbd bridge released every held key");
++}
++
++static void
++kbd_bridge_handle_event (MetaAnlandInput             *input,
++                         const struct u2604_kbd_event *ev)
++{
++  if (ev->magic != U2604_KBD_MAGIC)
++    {
++      g_warning ("Anland kbd bridge dropped an event with bad magic 0x%08x",
++                 ev->magic);
++      return;
++    }
++
++  if (!input->kbd_virtual)
++    {
++      /* The virtual keyboard is registered asynchronously by MetaSeatImpl.
++       * Dropping is correct: the host only streams while this process is
++       * connected, and a re-grab replays the full held state. */
++      g_warning ("Anland kbd bridge has no virtual keyboard yet");
++      return;
++    }
++
++  switch (ev->type)
++    {
++    case KBD_EV_KEY:
++      if (ev->code >= KEY_CNT)
++        {
++          g_warning ("Anland kbd bridge dropped out-of-range key %u", ev->code);
++          return;
++        }
++
++      /* The bridge already de-duplicates; this only guards against a malformed
++       * peer, which would otherwise trip the virtual device's multiple-press
++       * guard and desynchronise its press count. */
++      if ((ev->value != 0) == !!input->kbd_pressed_keys[ev->code])
++        return;
++
++      input->kbd_pressed_keys[ev->code] = ev->value != 0;
++      clutter_virtual_input_device_notify_key (input->kbd_virtual,
++                                               g_get_monotonic_time (),
++                                               ev->code,
++                                               ev->value != 0 ?
++                                               CLUTTER_KEY_STATE_PRESSED :
++                                               CLUTTER_KEY_STATE_RELEASED);
++      break;
++
++    case KBD_EV_RELEASE_ALL:
++      release_all_key_state (input);
++      break;
++
++    default:
++      g_warning ("Anland kbd bridge ignored unknown event type %u", ev->type);
++      break;
++    }
++}
++
++static void kbd_bridge_schedule_reconnect (MetaAnlandInput *input);
++
++static void
++kbd_bridge_teardown (MetaAnlandInput *input,
++                     gboolean         log_disconnect)
++{
++  if (input->kbd_source)
++    {
++      g_source_destroy (input->kbd_source);
++      g_clear_pointer (&input->kbd_source, g_source_unref);
++    }
++
++  if (input->kbd_fd >= 0)
++    {
++      close (input->kbd_fd);
++      input->kbd_fd = -1;
++    }
++
++  input->kbd_rx_len = 0;
++
++  release_all_key_state (input);
++
++  if (log_disconnect)
++    g_message ("Anland kbd bridge disconnected; will retry");
++}
++
++static gboolean
++on_kbd_bridge_readable (gint         fd,
++                        GIOCondition condition,
++                        gpointer     user_data)
++{
++  MetaAnlandInput *input = user_data;
++  gboolean hangup = (condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) != 0;
++
++  while (!hangup)
++    {
++      ssize_t n;
++
++      if (input->kbd_rx_len == sizeof (input->kbd_rx_buf))
++        {
++          g_warning ("Anland kbd bridge receive buffer overflow; dropping");
++          input->kbd_rx_len = 0;
++        }
++
++      n = read (fd,
++                input->kbd_rx_buf + input->kbd_rx_len,
++                sizeof (input->kbd_rx_buf) - input->kbd_rx_len);
++      if (n > 0)
++        {
++          size_t offset = 0;
++
++          input->kbd_rx_len += (size_t) n;
++
++          /* Fixed-size records, no framing header: only dispatch whole
++           * records and keep the remainder for the next readable callback so
++           * that partial or coalesced stream reads never misalign framing. */
++          while (input->kbd_rx_len - offset >= sizeof (struct u2604_kbd_event))
++            {
++              struct u2604_kbd_event ev;
++
++              memcpy (&ev, input->kbd_rx_buf + offset,
++                      sizeof (struct u2604_kbd_event));
++              offset += sizeof (struct u2604_kbd_event);
++              kbd_bridge_handle_event (input, &ev);
++            }
++
++          if (offset > 0)
++            {
++              memmove (input->kbd_rx_buf, input->kbd_rx_buf + offset,
++                       input->kbd_rx_len - offset);
++              input->kbd_rx_len -= offset;
++            }
++
++          continue;
++        }
++
++      if (n == 0)
++        {
++          hangup = TRUE;
++          break;
++        }
++
++      if (errno == EINTR)
++        continue;
++
++      /* Non-blocking socket: EAGAIN means the kernel buffer is drained. */
++      if (errno != EAGAIN && errno != EWOULDBLOCK)
++        hangup = TRUE;
++
++      break;
++    }
++
++  if (hangup)
++    {
++      kbd_bridge_teardown (input, TRUE);
++      kbd_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  return G_SOURCE_CONTINUE;
++}
++
++static gboolean
++kbd_bridge_connect (MetaAnlandInput *input)
++{
++  char sock_path_buf[256];
++  const char *sock_path;
++  struct sockaddr_un addr;
++  int fd;
++
++  input->kbd_reconnect_id = 0;
++
++  /* Same resolver the bridge uses ($U2604_KBD_MUTTER_SOCK, then
++   * $XDG_RUNTIME_DIR/u2604-kbd-mutter.sock, then /run/...). Mutter inherits the
++   * session's XDG_RUNTIME_DIR, so both sides land on the same path. */
++  sock_path = u2604_kbd_mutter_sock_path (sock_path_buf,
++                                          sizeof (sock_path_buf));
++
++  fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (fd < 0)
++    {
++      g_warning ("Anland kbd bridge could not create a socket: %s",
++                 g_strerror (errno));
++      kbd_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  memset (&addr, 0, sizeof (addr));
++  addr.sun_family = AF_UNIX;
++  g_strlcpy (addr.sun_path, sock_path, sizeof (addr.sun_path));
++
++  if (connect (fd, (struct sockaddr *) &addr, sizeof (addr)) < 0)
++    {
++      close (fd);
++      kbd_bridge_schedule_reconnect (input);
++      return G_SOURCE_REMOVE;
++    }
++
++  if (!g_unix_set_fd_nonblocking (fd, TRUE, NULL))
++    g_warning ("Anland kbd bridge could not make the socket non-blocking");
++
++  input->kbd_fd = fd;
++  input->kbd_rx_len = 0;
++
++  input->kbd_source = g_unix_fd_source_new (fd,
++                                            G_IO_IN | G_IO_HUP |
++                                            G_IO_ERR | G_IO_NVAL);
++  g_source_set_callback (input->kbd_source,
++                         G_SOURCE_FUNC (on_kbd_bridge_readable),
++                         input, NULL);
++  g_source_attach (input->kbd_source, NULL);
++
++  g_message ("Anland kbd bridge connected: %s", sock_path);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++kbd_bridge_schedule_reconnect (MetaAnlandInput *input)
++{
++  if (input->kbd_reconnect_id)
++    return;
++
++  input->kbd_reconnect_id =
++    g_timeout_add_seconds (ANLAND_KBD_RECONNECT_SECONDS,
++                           (GSourceFunc) kbd_bridge_connect,
++                           input);
++}
++
++static void
++kbd_bridge_start (MetaAnlandInput *input)
++{
++  if (anland_env_flag_enabled ("ANLAND_DISABLE_KBD_BRIDGE"))
++    {
++      g_message ("Anland kbd bridge disabled via ANLAND_DISABLE_KBD_BRIDGE");
++      return;
++    }
++
++  kbd_bridge_connect (input);
++}
++
++static void
++kbd_bridge_stop (MetaAnlandInput *input)
++{
++  if (input->kbd_reconnect_id)
++    {
++      g_source_remove (input->kbd_reconnect_id);
++      input->kbd_reconnect_id = 0;
++    }
++
++  kbd_bridge_teardown (input, FALSE);
++}
++
+ static void
+ clear_touch_slot (MetaAnlandInput *input,
+                   int              slot)
+@@ -1523,6 +1855,7 @@
+   /* Set before any early-out path can reach meta_anland_input_free(), which
+    * would otherwise close file descriptor 0. */
+   input->tp_fd = -1;
++  input->kbd_fd = -1;
+   input->touch_slots = g_hash_table_new (g_direct_hash, g_direct_equal);
+   input->touch_batch = g_array_new (FALSE, FALSE, sizeof (MetaVirtualTouchEvent));
+   input->tablet_tools = g_hash_table_new (g_direct_hash, g_direct_equal);
+@@ -1558,8 +1891,12 @@
+    * seat device that advertises CLUTTER_INPUT_CAPABILITY_TOUCHPAD. */
+   input->touchpad = clutter_seat_create_virtual_device (seat,
+                                                          CLUTTER_TOUCHPAD_DEVICE);
++  /* A second keyboard, reserved for the u2604-kbd-bridge. See the comment above
++   * release_all_key_state() for why it must not be input->keyboard. */
++  input->kbd_virtual = clutter_seat_create_virtual_device (seat,
++                                                           CLUTTER_KEYBOARD_DEVICE);
+   if (!input->pointer || !input->keyboard || !input->touchscreen ||
+-      !input->tablet || !input->touchpad)
++      !input->tablet || !input->touchpad || !input->kbd_virtual)
+     {
+       g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "Failed to create Anland virtual input devices");
+@@ -1579,6 +1916,7 @@
+   input->refresh_user_data = user_data;
+ 
+   touchpad_bridge_start (input);
++  kbd_bridge_start (input);
+ 
+   return input;
+ }
+@@ -1600,6 +1938,7 @@
+   if (input->touchpad_device_added_id)
+     g_signal_handler_disconnect (input->seat, input->touchpad_device_added_id);
+   touchpad_bridge_stop (input);
++  kbd_bridge_stop (input);
+   g_clear_object (&input->pointer);
+   g_clear_object (&input->keyboard);
+   g_clear_object (&input->touchscreen);
+@@ -1607,6 +1946,7 @@
+   g_clear_object (&input->tablet);
+   g_clear_object (&input->touchpad_device);
+   g_clear_object (&input->touchpad);
++  g_clear_object (&input->kbd_virtual);
+   g_clear_pointer (&input->touch_slots, g_hash_table_unref);
+   g_clear_pointer (&input->touch_batch, g_array_unref);
+   g_clear_pointer (&input->tablet_tools, g_hash_table_unref);
+@@ -2066,6 +2406,11 @@
+    * a gesture half-open: the shell would keep the grab forever. */
+   release_all_touchpad_state (input, get_touchpad_device (input));
+ 
++  /* Same rule for the bridged keyboard: a held Ctrl or WIN across a session
++   * reset would otherwise never be released, and every later key would arrive
++   * as a shortcut. */
++  release_all_key_state (input);
++
+   if (get_tablet_device (input))
+     flush_tablet_frames (input);
+   else
+--- /dev/null
++++ b/src/backends/anland/u2604_kbd_proto.h
+@@ -0,0 +1,174 @@
++/*
++ * u2604_kbd_proto.h - shared protocol for the u2604 Xiaomi-keyboard exclusive
++ * grab + WIN/F1-F12 bidirectional remap stack.
++ *
++ * Three parties:
++ *
++ *   host      /data/adb/u2604-mali-host/u2604-kbd-grabd
++ *             owns EVIOCGRAB on "Xiaomi Keyboard" + "Xiaomi Consumer", owns the
++ *             /dev/uinput passthrough device used to hand KEY_F24 / KEY_F23
++ *             back to HyperOS.
++ *
++ *   container /usr/local/bin/u2604-kbd-bridge
++ *             reads the grabbed evdev fds, applies the 13-group remap table and
++ *             streams KEY / RELEASE_ALL records to mutter.
++ *
++ *   mutter    libmutter-18.so.0.0.0 (anland backend)
++ *             injects the records into the Clutter seat as real key events.
++ *
++ * Two wire formats:
++ *
++ *  1. host <-> container, AF_UNIX SOCK_SEQPACKET on
++ *     /data/local/tmp/mb-sock-ubuntu2604/kbd.sock
++ *       (bind-mounted into the container as /opt/mb-sock/kbd.sock)
++ *     One fixed-size `struct u2604_kbd_msg` per datagram.
++ *       GRAB        host -> container, carries exactly one evdev fd (SCM_RIGHTS)
++ *       UNGRAB      host -> container, no fd
++ *       RELEASE_ALL host -> container, no fd (belt-and-braces unstuck)
++ *       HOST_KEY    container -> host, ask the daemon to inject code/value
++ *                   on its uinput device so HyperOS sees the original key
++ *
++ *  2. container -> mutter, AF_UNIX SOCK_STREAM on /run/u2604-kbd-mutter.sock
++ *     Fixed-size `struct u2604_kbd_event` records, no framing header.
++ */
++
++#ifndef U2604_KBD_PROTO_H
++#define U2604_KBD_PROTO_H
++
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++
++/* ------------------------------------------------------------------ */
++/* Paths                                                               */
++/* ------------------------------------------------------------------ */
++
++/* Container-side paths. */
++/*
++ * The mutter-facing socket lives in the session runtime directory, not /run:
++ * the bridge is a systemd *user* service (it must run as the same user as
++ * gnome-shell), and a user service cannot create sockets in /run. Both sides
++ * resolve this identically - see u2604_kbd_mutter_sock_path().
++ */
++#define U2604_KBD_MUTTER_SOCK   "/run/u2604-kbd-mutter.sock"
++#define U2604_KBD_MUTTER_SOCK_NAME "u2604-kbd-mutter.sock"
++#define U2604_KBD_HOST_SOCK     "/opt/mb-sock/kbd.sock"
++#define U2604_KBD_CTL_SOCK      "/opt/mb-sock/kbd-ctl.sock"
++
++/* Host-side equivalents (same directory, bind-mounted). */
++#define U2604_KBD_HOST_SOCK_HOST "/data/local/tmp/mb-sock-ubuntu2604/kbd.sock"
++#define U2604_KBD_CTL_SOCK_HOST  "/data/local/tmp/mb-sock-ubuntu2604/kbd-ctl.sock"
++#define U2604_KBD_SOCK_DIR_HOST  "/data/local/tmp/mb-sock-ubuntu2604"
++
++/* ------------------------------------------------------------------ */
++/* The only two devices this stack is ever allowed to grab             */
++/* ------------------------------------------------------------------ */
++
++#define U2604_KBD_DEV_KBD   "Xiaomi Keyboard"   /* 15d9:00a3, currently event8  */
++#define U2604_KBD_DEV_CONS  "Xiaomi Consumer"   /* 15d9:00a4, currently event11 */
++#define U2604_KBD_DEVS_MAX  2
++
++/* Slots (also the index used in status output). */
++#define U2604_KBD_SLOT_KBD   0
++#define U2604_KBD_SLOT_CONS  1
++
++/*
++ * Hard veto list: names that must never be opened for grabbing, even if a
++ * future firmware made one of them look like a keyboard. Matched as a prefix
++ * so "goodix_ts,PenM80p" is covered by "goodix_ts".
++ */
++static const char *const u2604_kbd_forbidden_names[] = {
++	"pwrkey",
++	"volumeup",
++	"volumedown",
++	"goodix_ts",
++	"Xiaomi Touch",
++	"Xiaomi Mouse",
++	"Focus Pen",
++	"Xiaomi Focus Pen",
++	"uinput-xiaomi",
++	"uinput_nav",
++	"fshaptic",
++	"Headset",
++	"xiaomi-hall",
++};
++
++/* ------------------------------------------------------------------ */
++/* 1. Host <-> container control messages                              */
++/* ------------------------------------------------------------------ */
++
++#define U2604_KBD_MSG_GRAB        1u /* host -> container, + 1 fd via SCM_RIGHTS */
++#define U2604_KBD_MSG_UNGRAB      2u /* host -> container, no fd */
++#define U2604_KBD_MSG_RELEASE_ALL 3u /* host -> container, no fd */
++#define U2604_KBD_MSG_HOST_KEY    4u /* container -> host, code/value to inject */
++
++struct u2604_kbd_msg {
++	uint32_t type;              /* U2604_KBD_MSG_* */
++	uint32_t slot;              /* U2604_KBD_SLOT_* */
++	uint32_t major;             /* st_rdev major of the evdev node */
++	uint32_t minor;             /* st_rdev minor of the evdev node */
++	uint32_t code;              /* HOST_KEY: linux key code */
++	uint32_t value;             /* HOST_KEY: 1 = down, 0 = up */
++	char     dev_path[64];      /* e.g. "/dev/input/event8" (host view) */
++	char     dev_name[64];      /* e.g. "Xiaomi Keyboard" */
++};
++
++/* ------------------------------------------------------------------ */
++/* 2. Container -> mutter events                                       */
++/* ------------------------------------------------------------------ */
++
++#define U2604_KBD_MAGIC 0x554b4244u /* "UKBD" */
++
++enum u2604_kbd_ev_type {
++	KBD_EV_KEY         = 1, /* code = linux key code, value = 1 down / 0 up */
++	KBD_EV_RELEASE_ALL = 2, /* release every key this channel still holds */
++};
++
++struct u2604_kbd_event {
++	uint32_t magic;       /* U2604_KBD_MAGIC */
++	uint32_t type;        /* enum u2604_kbd_ev_type */
++	uint64_t time_us;     /* informational; mutter re-stamps with its own clock */
++	uint32_t code;        /* linux key code */
++	uint32_t value;       /* 1 = pressed, 0 = released */
++};
++
++/*
++ * Resolve the mutter-facing socket path.
++ *
++ * The bridge runs as a systemd user service so that it is the same user as
++ * gnome-shell, which means it cannot create sockets in /run. Both the bridge
++ * and mutter therefore resolve the path the same way, in this order:
++ *
++ *   1. $U2604_KBD_MUTTER_SOCK, if set (explicit override, used by the tests)
++ *   2. $XDG_RUNTIME_DIR/u2604-kbd-mutter.sock  (the normal case: /run/user/1000)
++ *   3. /run/u2604-kbd-mutter.sock              (last resort, e.g. root shell)
++ *
++ * Mutter resolves the same value because the session exports
++ * XDG_RUNTIME_DIR into the environment it inherits. Returns a pointer to
++ * `buf`, which the caller owns.
++ */
++static inline const char *
++u2604_kbd_mutter_sock_path (char *buf, size_t len)
++{
++	const char *env;
++
++	env = getenv ("U2604_KBD_MUTTER_SOCK");
++	if (env && *env)
++		{
++			snprintf (buf, len, "%s", env);
++			return buf;
++		}
++
++	env = getenv ("XDG_RUNTIME_DIR");
++	if (env && *env)
++		{
++			snprintf (buf, len, "%s/%s", env, U2604_KBD_MUTTER_SOCK_NAME);
++			return buf;
++		}
++
++	snprintf (buf, len, "%s", U2604_KBD_MUTTER_SOCK);
++	return buf;
++}
++
++#endif /* U2604_KBD_PROTO_H */
+--- /dev/null
++++ b/src/backends/anland/u2604_kbd_map.h
+@@ -0,0 +1,113 @@
++/*
++ * u2604_kbd_map.h - the ONE authoritative WIN / F1-F12 remap table.
++ *
++ * Semantics are frozen by the hardware measurements taken on this exact
++ * Xiaomi Pad 7 Ultra magnetic keyboard. Nothing in this file may be changed
++ * without re-measuring the hardware: the whole point of the table is that the
++ * physical key codes do not line up with the labels printed on the keycaps.
++ *
++ * Two independent halves, because the firmware reports two different code sets
++ * depending on whether Fn is held:
++ *
++ *   A. "bare F-row": Fn NOT held. The firmware reports *system shortcut* codes
++ *      (brightness, media transport, volume). These are translated back to the
++ *      plain KEY_F1..KEY_F12 that the user is looking at.
++ *
++ *   B. "Fn+F-row": Fn held. The firmware reports plain KEY_F1..KEY_F12. These
++ *      are translated to the *function* the user is asking for. Two of them
++ *      (F5, F6) are not functions of Ubuntu at all - they belong to HyperOS -
++ *      so they are routed to the host daemon's uinput device instead.
++ *
++ * Everything not in either table is forwarded verbatim.
++ */
++
++#ifndef U2604_KBD_MAP_H
++#define U2604_KBD_MAP_H
++
++#include <linux/input.h>
++#include <stdint.h>
++
++/* Where a translated key goes. */
++typedef enum {
++	/* Send the translated code into Ubuntu (mutter) as a normal key. */
++	KBD_ROUTE_UBUNTU = 0,
++	/* Do not send to Ubuntu at all; inject the translated code back into
++	 * HyperOS through the host daemon's /dev/uinput device. */
++	KBD_ROUTE_HYPEROS = 1,
++} u2604_kbd_route;
++
++typedef struct {
++	uint16_t in_code;     /* code the hardware actually reports */
++	uint16_t out_code;    /* code we emit */
++	uint8_t  route;       /* u2604_kbd_route */
++	const char *label;    /* for --dump / logs / tests */
++} u2604_kbd_rule;
++
++/*
++ * A. Bare F1..F12 (hardware system-shortcut codes -> plain KEY_F1..F12).
++ *    Fn NOT held.
++ */
++static const u2604_kbd_rule u2604_kbd_rules_bare[] = {
++	{ KEY_BRIGHTNESSDOWN, KEY_F1,  KBD_ROUTE_UBUNTU, "brightness-down -> F1" },
++	{ KEY_BRIGHTNESSUP,   KEY_F2,  KBD_ROUTE_UBUNTU, "brightness-up   -> F2" },
++	{ KEY_F20,            KEY_F3,  KBD_ROUTE_UBUNTU, "F20(micmute)    -> F3" },
++	{ KEY_SYSRQ,          KEY_F4,  KBD_ROUTE_UBUNTU, "SYSRQ           -> F4" },
++	{ KEY_F24,            KEY_F5,  KBD_ROUTE_UBUNTU, "F24             -> F5" },
++	{ KEY_F23,            KEY_F6,  KBD_ROUTE_UBUNTU, "F23             -> F6" },
++	{ KEY_PREVIOUSSONG,   KEY_F7,  KBD_ROUTE_UBUNTU, "prev-song       -> F7" },
++	{ KEY_PLAYPAUSE,      KEY_F8,  KBD_ROUTE_UBUNTU, "play/pause      -> F8" },
++	{ KEY_NEXTSONG,       KEY_F9,  KBD_ROUTE_UBUNTU, "next-song       -> F9" },
++	{ KEY_MUTE,           KEY_F10, KBD_ROUTE_UBUNTU, "mute            -> F10" },
++	{ KEY_VOLUMEDOWN,     KEY_F11, KBD_ROUTE_UBUNTU, "volume-down     -> F11" },
++	{ KEY_VOLUMEUP,       KEY_F12, KBD_ROUTE_UBUNTU, "volume-up       -> F12" },
++};
++
++/*
++ * B. Fn+F1..F12 (plain KEY_F1..F12 -> the actual function).
++ *    Fn HELD.
++ */
++static const u2604_kbd_rule u2604_kbd_rules_fn[] = {
++	{ KEY_F1,  KEY_BRIGHTNESSDOWN, KBD_ROUTE_UBUNTU,  "Fn+F1  -> brightness down" },
++	{ KEY_F2,  KEY_BRIGHTNESSUP,   KBD_ROUTE_UBUNTU,  "Fn+F2  -> brightness up" },
++	{ KEY_F3,  KEY_F20,            KBD_ROUTE_UBUNTU,  "Fn+F3  -> mic mute (F20/XF86AudioMicMute)" },
++	{ KEY_F4,  KEY_SYSRQ,          KBD_ROUTE_UBUNTU,  "Fn+F4  -> screenshot (SYSRQ)" },
++	{ KEY_F5,  KEY_F24,            KBD_ROUTE_HYPEROS, "Fn+F5  -> HyperOS XiaoAi (F24)" },
++	{ KEY_F6,  KEY_F23,            KBD_ROUTE_HYPEROS, "Fn+F6  -> HyperOS DND (F23)" },
++	{ KEY_F7,  KEY_PREVIOUSSONG,   KBD_ROUTE_UBUNTU,  "Fn+F7  -> previous track" },
++	{ KEY_F8,  KEY_PLAYPAUSE,      KBD_ROUTE_UBUNTU,  "Fn+F8  -> play/pause" },
++	{ KEY_F9,  KEY_NEXTSONG,       KBD_ROUTE_UBUNTU,  "Fn+F9  -> next track" },
++	{ KEY_F10, KEY_MUTE,           KBD_ROUTE_UBUNTU,  "Fn+F10 -> mute" },
++	{ KEY_F11, KEY_VOLUMEDOWN,     KBD_ROUTE_UBUNTU,  "Fn+F11 -> volume down" },
++	{ KEY_F12, KEY_VOLUMEUP,       KBD_ROUTE_UBUNTU,  "Fn+F12 -> volume up" },
++};
++
++#define U2604_KBD_N_BARE (sizeof (u2604_kbd_rules_bare) / sizeof (u2604_kbd_rules_bare[0]))
++#define U2604_KBD_N_FN   (sizeof (u2604_kbd_rules_fn) / sizeof (u2604_kbd_rules_fn[0]))
++
++/*
++ * Decide whether the Fn layer is active for a freshly pressed key.
++ *
++ * The firmware sends the bare (system-shortcut) set when Fn is up and the plain
++ * F-row set when Fn is down, and the two sets are disjoint, so the *code itself*
++ * is enough. Resolving per-code instead of tracking an Fn modifier bit keeps the
++ * mapping stateless and therefore immune to a dropped Fn press/release, which is
++ * exactly the failure mode that would otherwise leave the F-row stuck on the
++ * wrong layer.
++ */
++static inline const u2604_kbd_rule *
++u2604_kbd_lookup (uint16_t code)
++{
++	unsigned i;
++
++	for (i = 0; i < U2604_KBD_N_FN; i++) {
++		if (u2604_kbd_rules_fn[i].in_code == code)
++			return &u2604_kbd_rules_fn[i];
++	}
++	for (i = 0; i < U2604_KBD_N_BARE; i++) {
++		if (u2604_kbd_rules_bare[i].in_code == code)
++			return &u2604_kbd_rules_bare[i];
++	}
++	return NULL;
++}
++
++#endif /* U2604_KBD_MAP_H */
+--- /dev/null
++++ b/src/backends/anland/u2604_kbd_remap.h
+@@ -0,0 +1,48 @@
++/*
++ * u2604_kbd_remap.h - the pure, side-effect-free remap decision.
++ *
++ * Deliberately separated from u2604-kbd-bridge.c so the exact same function can
++ * be linked into the self-test binary. If the test passes, the shipping bridge
++ * is using the table that was tested - not a copy of it.
++ */
++
++#ifndef U2604_KBD_REMAP_H
++#define U2604_KBD_REMAP_H
++
++#include <stdint.h>
++
++#include "u2604_kbd_map.h"
++
++typedef struct {
++	uint16_t out_code;   /* code to emit */
++	uint8_t  route;      /* u2604_kbd_route */
++	uint8_t  mapped;     /* 1 = a rule matched, 0 = passthrough */
++} u2604_kbd_result;
++
++/*
++ * Remap one evdev KEY code.
++ *
++ * `value` is the raw evdev value (0 release, 1 press, 2 autorepeat). It does not
++ * change *which* code is produced - both edges of a key must map identically or
++ * the release would land on a different key and stick - but the caller needs it
++ * to decide whether a HyperOS tap should fire, so it is passed through here for
++ * clarity and for the test to assert edge-independence.
++ */
++static inline void
++u2604_kbd_remap (uint16_t in_code, uint32_t value, u2604_kbd_result *out)
++{
++	const u2604_kbd_rule *rule = u2604_kbd_lookup (in_code);
++
++	(void) value;
++
++	out->mapped = rule != NULL;
++	if (rule) {
++		out->out_code = rule->out_code;
++		out->route = rule->route;
++	} else {
++		out->out_code = in_code;
++		out->route = KBD_ROUTE_UBUNTU;
++	}
++}
++
++#endif /* U2604_KBD_REMAP_H */
+--- /dev/null
++++ b/src/backends/anland/u2604_kbd_state.h
+@@ -0,0 +1,267 @@
++/*
++ * u2604_kbd_state.h - the key state machine, isolated from sockets and fds.
++ *
++ * This is the part that can silently break a keyboard: which code a press
++ * produces, which code its release must undo, what happens when Fn changes
++ * layer between the two edges, and what RELEASE_ALL has to clean up. Keeping it
++ * in a header with no I/O lets u2604-kbd-selftest link and exercise *the same
++ * code* the shipping bridge runs, so a green test is evidence about production
++ * behaviour rather than about a re-implementation.
++ *
++ * The caller supplies two sinks:
++ *   ubuntu_sink(code, value)  deliver a key edge to mutter
++ *   hyperos_sink(code, value) deliver a key edge to the host's uinput device
++ */
++
++#ifndef U2604_KBD_STATE_H
++#define U2604_KBD_STATE_H
++
++#include <stdint.h>
++#include <string.h>
++
++#include "u2604_kbd_remap.h"
++
++typedef void (*u2604_kbd_sink_fn) (void *user, uint16_t code, uint32_t value);
++
++typedef struct {
++	uint8_t  active;
++	uint16_t out_code;
++	uint8_t  route;
++} u2604_kbd_press_rec;
++
++typedef struct {
++	/* What mutter currently believes is held, by the code we SENT. */
++	uint8_t sent_down[KEY_CNT];
++	/* What HyperOS currently believes is held, by the code we SENT. */
++	uint8_t hyperos_down[KEY_CNT];
++	/* Press-edge decision per input code, so a release can reuse it. */
++	u2604_kbd_press_rec press[KEY_CNT];
++
++	u2604_kbd_sink_fn ubuntu_sink;
++	u2604_kbd_sink_fn hyperos_sink;
++	void *user;
++
++	/* Statistics (also asserted by the self-test). */
++	unsigned long n_ubuntu_edges;
++	unsigned long n_hyperos_taps;
++	unsigned long n_release_all;
++	unsigned long n_unmapped_presses;
++	unsigned long n_counterpart_adopts;
++	unsigned long n_ignored_autorepeat;
++} u2604_kbd_state;
++
++static inline void
++u2604_kbd_state_init (u2604_kbd_state     *st,
++                      u2604_kbd_sink_fn   ubuntu_sink,
++                      u2604_kbd_sink_fn   hyperos_sink,
++                      void               *user)
++{
++	memset (st, 0, sizeof (*st));
++	st->ubuntu_sink = ubuntu_sink;
++	st->hyperos_sink = hyperos_sink;
++	st->user = user;
++}
++
++/*
++ * Counterpart of a code in the opposite Fn layer.
++ *
++ * The two halves of the table are exact inverses (bare[i].out == fn[i].in and
++ * fn[i].out == bare[i].in), so if the user releases Fn *before* the F key the
++ * firmware reports the other layer's code on the release edge. Without this
++ * lookup that release would land on a different key and stick it down.
++ */
++static inline int
++u2604_kbd_counterpart (uint16_t code, uint16_t *out)
++{
++	unsigned i;
++
++	for (i = 0; i < U2604_KBD_N_BARE; i++)
++		{
++			if (u2604_kbd_rules_bare[i].in_code == code)
++				{
++					*out = u2604_kbd_rules_bare[i].out_code;
++					return 1;
++				}
++		}
++	for (i = 0; i < U2604_KBD_N_FN; i++)
++		{
++			if (u2604_kbd_rules_fn[i].in_code == code)
++				{
++					*out = u2604_kbd_rules_fn[i].out_code;
++					return 1;
++				}
++		}
++	return 0;
++}
++
++static inline void
++u2604_kbd_state_release_ubuntu (u2604_kbd_state *st, const char *why)
++{
++	uint32_t code;
++	int any = 0;
++
++	(void) why;
++
++	for (code = 0; code < KEY_CNT; code++)
++		{
++			if (!st->sent_down[code])
++				continue;
++			st->sent_down[code] = 0;
++			any = 1;
++			if (st->ubuntu_sink)
++				st->ubuntu_sink (st->user, (uint16_t) code, 0);
++			st->n_ubuntu_edges++;
++		}
++
++	/* Always signal the release-all record, even when nothing was held, so
++	 * mutter also cancels any autorepeat it is running for this channel. */
++	if (st->ubuntu_sink)
++		st->ubuntu_sink (st->user, 0xFFFFu, 0);   /* sentinel: RELEASE_ALL */
++	st->n_release_all++;
++
++	(void) any;
++}
++
++static inline void
++u2604_kbd_state_release_hyperos (u2604_kbd_state *st)
++{
++	uint32_t code;
++
++	for (code = 0; code < KEY_CNT; code++)
++		{
++			if (!st->hyperos_down[code])
++				continue;
++			st->hyperos_down[code] = 0;
++			if (st->hyperos_sink)
++				st->hyperos_sink (st->user, (uint16_t) code, 0);
++		}
++}
++
++static inline void
++u2604_kbd_state_release_all (u2604_kbd_state *st, const char *why)
++{
++	u2604_kbd_state_release_hyperos (st);
++	u2604_kbd_state_release_ubuntu (st, why);
++	memset (st->press, 0, sizeof (st->press));
++}
++
++/*
++ * Feed one evdev KEY event.
++ *
++ * `value` is the raw evdev value: 0 release, 1 press, 2 autorepeat.
++ */
++static inline void
++u2604_kbd_state_feed (u2604_kbd_state *st, uint16_t in_code, uint32_t value)
++{
++	u2604_kbd_result r;
++	uint16_t out_code;
++	uint8_t route;
++
++	if (in_code >= KEY_CNT)
++		return;
++
++	/*
++	 * Autorepeat is generated by mutter itself from the initial press (the
++	 * keymap decides which keys repeat), so forwarding value==2 would inject
++	 * a second press edge and trip the seat's "multiple presses" guard. The
++	 * only case worth honouring is a repeat that arrives with no press
++	 * record at all - i.e. we joined mid-hold - which is promoted to a press.
++	 */
++	if (value == 2)
++		{
++			if (!st->press[in_code].active)
++				value = 1;
++			else
++				{
++					st->n_ignored_autorepeat++;
++					return;
++				}
++		}
++
++	if (value == 0)
++		{
++			/* Release: reuse the press-edge decision. */
++			if (st->press[in_code].active)
++				{
++					out_code = st->press[in_code].out_code;
++					route = st->press[in_code].route;
++					st->press[in_code].active = 0;
++				}
++			else
++				{
++					uint16_t alt;
++
++					/* Fn changed layer between press and release:
++					 * adopt the counterpart's decision. */
++					if (u2604_kbd_counterpart (in_code, &alt) &&
++					    alt < KEY_CNT && st->press[alt].active)
++						{
++							out_code = st->press[alt].out_code;
++							route = st->press[alt].route;
++							st->press[alt].active = 0;
++							st->n_counterpart_adopts++;
++						}
++					else
++						{
++							u2604_kbd_remap (in_code, 0, &r);
++							out_code = r.out_code;
++							route = r.route;
++						}
++				}
++
++			if (route == KBD_ROUTE_HYPEROS)
++				{
++					if (st->hyperos_down[out_code])
++						{
++							st->hyperos_down[out_code] = 0;
++							if (st->hyperos_sink)
++								st->hyperos_sink (st->user, out_code, 0);
++						}
++				}
++			else
++				{
++					if (out_code < KEY_CNT && st->sent_down[out_code])
++						{
++							st->sent_down[out_code] = 0;
++							if (st->ubuntu_sink)
++								st->ubuntu_sink (st->user, out_code, 0);
++							st->n_ubuntu_edges++;
++						}
++				}
++			return;
++		}
++
++	/* Press. */
++	u2604_kbd_remap (in_code, value, &r);
++	out_code = r.out_code;
++	route = r.route;
++	st->press[in_code].active = 1;
++	st->press[in_code].out_code = out_code;
++	st->press[in_code].route = route;
++	if (!r.mapped)
++		st->n_unmapped_presses++;
++
++	if (route == KBD_ROUTE_HYPEROS)
++		{
++			/* A HyperOS action is a tap: down now, up on the release edge. */
++			if (!st->hyperos_down[out_code])
++				{
++					st->hyperos_down[out_code] = 1;
++					if (st->hyperos_sink)
++						st->hyperos_sink (st->user, out_code, 1);
++					st->n_hyperos_taps++;
++				}
++		}
++	else
++		{
++			if (out_code < KEY_CNT)
++				{
++					st->sent_down[out_code] = 1;
++					if (st->ubuntu_sink)
++						st->ubuntu_sink (st->user, out_code, 1);
++					st->n_ubuntu_edges++;
++				}
++		}
++}
++
++#endif /* U2604_KBD_STATE_H */

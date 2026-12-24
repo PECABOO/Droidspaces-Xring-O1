@@ -235,7 +235,7 @@ The project's own scripts and patches are released under **GPL-3.0** (third-part
 | [PECABOO/XringO1-Droidspaces-LKM](https://github.com/PECABOO/XringO1-Droidspaces-LKM) & [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-2.0 / GPL-3.0 | No-flash-`boot` `v1.2.6-antibrick` LKM & KernelSU |
 | [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) / [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT | Mesa `kbase-20261208` promoted PanVK (`git-ecf822a960`) / Native Panfrost + P0/P1 patches |
 | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT / X11 | `xwayland-kbase 1.2.0-b8025da` hardened build |
-| [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) & [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-2.0-or-later / GPL-3.0 | GNOME 50 `mutter-anland` 50.1 + 4 `u2604-*` patches + Anland display pipe |
+| [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) & [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-2.0-or-later / GPL-3.0 | GNOME 50 `mutter-anland` 50.1 + 5 `u2604-*` patches + Anland display pipe |
 | [AndreRH/hangover](https://github.com/AndreRH/hangover), [doitsujin/dxvk](https://github.com/doitsujin/dxvk), [ptitSeb/box64](https://github.com/ptitSeb/box64) | LGPL-2.1 / Zlib / MIT | Wine Hangover 11.16, DXVK 2.7.1 / 3.2.1 `arm64ec`, Box64 `v0.4.5 c1e220fd6` |
 | `container/steam/*` (`u2604-install-steam`, `steam-panvk`, `compat-hangover`) | GPL-3.0-or-later | Original online installer scripts; zero Valve binaries bundled |
 | `kbd-grab`, `touchpad-bridge`, `gpufreq-boost`, `powersave`, `fps-lock`, `wine-polish` | GPL-3.0 | Original host/container daemons & scripts (`PECABOO/Droidspaces-Xring-O1`) |

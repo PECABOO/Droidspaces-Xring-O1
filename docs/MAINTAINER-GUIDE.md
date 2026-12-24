@@ -98,7 +98,7 @@ XringO1-Droidspaces-LKM/
   - 安装于独立前缀 `/opt/u2604-panvk/`（默认主力）与 `/opt/u2604-panfrost-exp/`（实验可切换），不覆盖系统 Mesa；`u2604-gpu-stack panvk|panfrost|bridge` 切换。
   - **日常默认必须是 `GPU_STACK=panvk`**：`panfrost` 在 120Hz 桌面压测中 SurfaceFlinger `missedFrames` 比 `panvk` 差 **11.2×**（67.3 vs 6.0），直连 kbase 存在低频 CSF 上下文回收 `EIO → noop → SIGSEGV`，原厂 kbase 1.30 拒绝 `KCPU_QUEUE_ENQUEUE nr_commands=2`，且竖屏 `2136×3200`（`stride=8544`）不满足 64B 对齐；`panfrost` 仅在纯 OpenGL 吞吐/较低 gnome-shell RSS 上有优势，对 Vulkan（Steam/DXVK/Chromium）无增益。
   - **已知 Android 侧现象（HyperOS `MI-SF` 刷新率投票死锁）**：Anland 前台静止几乎不出帧时 `MI-SF` 的 `setIdleFps`(→60Hz) 与 `isTpIdleScene`(→120Hz) 约 1.0 s 周期互斥切换，肉眼周期性轻度抽搐；已排除渲染错序/撕裂，`min_refresh_rate`/`is_smart_fps` 无效。不允许改 SurfaceFlinger，未来只能从用户态（Anland/mutter 微量心跳帧）缓解。相关高刷/EDID/HWC watchdog 调研参考 `zhentouzz/Xring-144Hz-Unlock`（MIT）与 `liang1228/Midex`（MIT）。
-- **`mutter-anland 50.1`**：基于 Ubuntu 26.04 `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 4 个 `u2604-*` 补丁（`apt-mark hold` 锁定）；已审计上游 `SuperTurtleDev/anland@legacy` 的 `producers/gnome/` 与 `mutter.patch` 逐字节未变，无需跟升。补丁/重建见 [`../container/mutter-anland/README.md`](../container/mutter-anland/README.md)。
+- **`mutter-anland 50.1`**：基于 Ubuntu 26.04 `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 5 个 `u2604-*` 补丁（`apt-mark hold` 锁定）；已审计上游 `SuperTurtleDev/anland@legacy` 的 `producers/gnome/` 与 `mutter.patch` 逐字节未变，无需跟升。补丁/重建见 [`../container/mutter-anland/README.md`](../container/mutter-anland/README.md)。
 - **`xwayland-kbase v1.2.0`（`5be94cc4`）+ 加固**：隔离部署于 `/opt/u2604-xwayland-kbase/`（不覆写系统 `/usr/bin/Xwayland`），配套 `libxshmfence.so.1`，默认开启 flip、7 个 AFBC 修饰符，修复 `FenceFromFD` / Issue #5。v1.2.1 的 `patches-hardening/` 两个 MIT 补丁修复 `CloseScreen` 资源释放、AFBC `devKind` pitch 越界与 `wl_registry_bind` 空指针保护，并将默认 Present 路径改为 copy（`XWL_KBASE_NO_FLIP=1`，`XWL_KBASE_ALLOW_FLIP=1` 可显式测试 flip）。详见 [`../container/xwayland/README.md`](../container/xwayland/README.md)。
 
 ### 3.3 宿主守护、键鼠、音频与功耗（全部驻留 `/data`，零系统分区改动）
@@ -220,7 +220,7 @@ u2604-install-steam --check
    - **`Alhkxsj/mesa`**：继续保持 `main@1d45bee2` + 3 补丁基线，关注 Native Panfrost 直连 kbase 的 CSF 上下文回收 `EIO → noop → SIGSEGV` 修复与 120Hz 帧调度改进，并跟踪 `kbase` 新提交是否需要继续减少补丁数量；
    - **Xwayland 加固**：跟踪 `eMoonT/xwayland-kbase` 上游与 `patches-hardening/` 是否可合入；
    - **Mali kbase 内核驱动**：观察后续 OTA 是否放开 `KCPU_QUEUE_ENQUEUE nr_commands=2`（当前 `-EINVAL` 自动降级，无副作用）。
-4. **跟踪 Ubuntu 26.04 `mutter` 升级**：`mutter 50.1` 升级到更高 `50.x` 时，在 `container/mutter-anland/` 重放 4 个 `u2604-*` 补丁并复核 `apt-mark hold`。
+4. **跟踪 Ubuntu 26.04 `mutter` 升级**：`mutter 50.1` 升级到更高 `50.x` 时，在 `container/mutter-anland/` 重放 5 个 `u2604-*` 补丁并复核 `apt-mark hold`。
 5. **跟踪 Droidspaces 上游**：v7.6.0 兼容层（`unprivileged=0`、Issue #438、`refuse_mounted_image`、`idmapped_binds`）随上游修复收敛；已提交的 PR #432（无 render node 时镜像 card 节点）与 PR #433（seccomp 精确拦截 `mknod/mknodat`）待上游审阅合入。
 6. **可选体验增强（纯用户态 / LKM 范围）**：
    - **HyperOS `MI-SF` 空闲 60Hz↔120Hz 翻转缓解**：已由 `u2604-fps-lock.sh` + `u2604-powersave-watch.sh`（仅亮屏且 Anland 前台时经可逆 SF 事务 1035 锁 120Hz，切后台/熄屏/停止立即解锁恢复 LTPO）在真机验证消除周期性抽搐；Anland/mutter 侧极低开销心跳帧可作为后续备选，高刷/EDID/热/OPP 调研参考 `zhentouzz/Xring-144Hz-Unlock`、`liang1228/Midex` 与 `liang1228/UniXNU-xring-o1-common`；

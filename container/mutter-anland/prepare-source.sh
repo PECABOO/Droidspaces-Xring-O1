@@ -13,6 +13,7 @@
 #   3. u2604-touchpad-seat-wrappers.patch
 #   4. u2604-touchpad-bridge-client.patch
 #   5. u2604-anland-ondemand-present.patch
+#   6. u2604-kbd-bridge-client.patch
 #
 # Run on any Linux aarch64/x86_64 box with dpkg-dev + quilt + patch.
 # The resulting tree is then handed to mutter-anland-rebuild.sh inside the
@@ -23,7 +24,7 @@
 # Upstream attribution:
 #   - mutter 50.1-0ubuntu2.5        : Ubuntu archive, GPL-2.0-or-later
 #   - mutter.patch / anland_backend : SuperTurtleDev/anland, GPL-3.0
-#   - u2604-*.patch                 : this repository, GPL-3.0
+#   - u2604-*.patch                 : this repository, GPL-2.0-or-later
 # =============================================================================
 set -euo pipefail
 
@@ -101,17 +102,16 @@ ANLAND_OVERLAY="$ANLAND_GNOME/anland_backend/mutter"
 # plain -a would stage dangling links instead of the shared sources.
 ( cd "$TREE" && cp -aL "$ANLAND_OVERLAY/." . ) || die "anland overlay merge failed"
 
-# ---- 4. apply the four u2604 patches, in this exact order ------------------
-# Order matters: the scroll-invert patch touches the same file as the touchpad
-# bridge client patch, and the bridge client adds the protocol header.
-log "4. applying the u2604 patches"
-# NOTE: the 5th (keyboard-bridge) patch is NOT in the repo yet; see README.md
-# "已知缺口". A rebuild from this list is pre-keyboard-bridge.
+# ---- 4. apply the five u2604 patches, in this exact order -----------------
+# Order matters: the scroll-invert, touchpad-bridge and keyboard-bridge patches
+# touch the same file, and the bridge clients add their protocol headers.
+log "4. applying the five u2604 patches"
 U2604_PATCHES=(
   u2604-anland-scroll-invert.patch
   u2604-touchpad-seat-wrappers.patch
   u2604-touchpad-bridge-client.patch
   u2604-anland-ondemand-present.patch
+  u2604-kbd-bridge-client.patch
 )
 for p in "${U2604_PATCHES[@]}"; do
   [ -f "$PATCH_DIR/$p" ] || die "missing patch: $PATCH_DIR/$p"
@@ -124,7 +124,8 @@ done
 log "5. verifying patch markers in the source tree"
 for s in ANLAND_ON_DEMAND_PRESENT ANLAND_IDLE_KEEPALIVE_MS anland-rotating-target \
          ANLAND_INVERT_HSCROLL u2604-touchpad-mutter.sock TP_EV_RELEASE_ALL \
-         trailing_release_ticks; do
+         trailing_release_ticks u2604-kbd-mutter.sock \
+         ANLAND_DISABLE_KBD_BRIDGE; do
   n=$(grep -rl -- "$s" "$TREE/src" 2>/dev/null | wc -l)
   printf '   %-32s -> %s file(s)\n' "$s" "$n"
   [ "$n" -gt 0 ] || die "marker not found in source: $s"

@@ -159,7 +159,7 @@ PackageKit[...]: uid 1000 failed to obtain auth
 
 ## 四、`mutter-anland 50.1-0ubuntu2.5` 全套补丁重建
 
-### 4.1 四个补丁（全部编入并落盘）
+### 4.1 五个补丁（全部编入并落盘）
 
 | # | 补丁 | 落地文件 | 关键实现 |
 |---|---|---|---|
@@ -167,13 +167,14 @@ PackageKit[...]: uid 1000 failed to obtain auth
 | 2 | `u2604-touchpad-seat-wrappers.patch` | `native/meta-seat-impl.{c,h}`、`native/meta-input-settings-native.c` | 导出 `meta_seat_impl_notify_touchpad_{swipe,pinch,hold}_in_impl()` 三个包装（`NULL` 设备回落虚拟 source pointer）+ 7 处 `libinput_device_config_*()` 的 `NULL` 守卫 |
 | 3 | `u2604-touchpad-bridge-client.patch` | `anland/meta-anland-input.c`、新增 `anland/u2604_tp_proto.h` | 非阻塞 `AF_UNIX`/`SOCK_STREAM` 客户端连 `/run/u2604-touchpad-mutter.sock`、32 条残余缓冲整帧对齐、`ev->time_us` ±2s 守卫**时间戳保真**（保住 125Hz 帧间隔，SwipeTracker 速度/惯性才不塌）、`TP_EV_RELEASE_ALL` 直调 `release_all_touchpad_state()`、虚拟 touchpad 设备 + `device-added` 回调 |
 | 4 | `u2604-anland-ondemand-present.patch` | `meta-stage-impl.c`、`anland/meta-backend-anland.c` | `ANLAND_ON_DEMAND_PRESENT`（默认开，`0` 回退）、`ANLAND_IDLE_KEEPALIVE_MS=2000`（`100–3500` 钳位，低于 consumer 5s 断连超时）、`anland-rotating-target` 局部重绘升级全屏、**v2 的 2 帧 8ms 尾随释放**（`trailing_release_ticks=2`） |
+| 5 | `u2604-kbd-bridge-client.patch` | `anland/meta-anland-input.c`、新增 `anland/u2604_kbd_{proto,map,remap,state}.h` | 非阻塞 `AF_UNIX`/`SOCK_STREAM` 客户端连 `$XDG_RUNTIME_DIR/u2604-kbd-mutter.sock`（回落 `/run/u2604-kbd-mutter.sock`）、64 条残余缓冲整帧对齐、独立虚拟键盘设备 + 只释放本通道按下的键、`KBD_EV_RELEASE_ALL` 直调 `release_all_key_state()`、`ANLAND_DISABLE_KBD_BRIDGE` 一键禁用 |
 
 补丁文件：[`container/mutter-anland/`](../../container/mutter-anland/)。
 
 **可复现性已机器验证**：在「Ubuntu 源码 + Debian quilt series + Anland
-`mutter.patch` + Anland overlay」的干净基线上按 1→2→3→4 应用后，
-`diff -rq src <验证通过的编译树>` 结果为**完全一致**；四个补丁的
-`patch -p1 -R --dry-run` 也全部通过。
+`mutter.patch` + Anland overlay」的干净基线上按 1→2→3→4→5 应用后，
+`diff -rq src <验证通过的编译树>` 结果为**完全一致**；五个补丁的
+`patch -p1 -R` 逆序回放也全部通过。
 
 ### 4.2 ⚠️ 根因：`--prefix=/usr` 缺失导致 `mutter-x11-frames` `signal 11`
 
