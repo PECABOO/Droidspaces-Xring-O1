@@ -16,7 +16,7 @@ import {QuickSlider, SystemIndicator} from 'resource:///org/gnome/shell/ui/quick
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const SOCKET_PATH = '/opt/mb-sock/brightness.sock';
-const SOCKET_TIMEOUT_MS = 2000;
+const SOCKET_TIMEOUT_SEC = 2; // Gio.SocketClient timeout is in seconds
 const DEBOUNCE_MS = 60;
 const REFRESH_SECONDS = 2;
 const WRITE_COOLDOWN_MS = 1200;
@@ -60,7 +60,7 @@ class BrightnessClient {
         const job = this._queue.shift();
         this._inflight = true;
 
-        const client = new Gio.SocketClient({timeout: SOCKET_TIMEOUT_MS});
+        const client = new Gio.SocketClient({timeout: SOCKET_TIMEOUT_SEC});
         let connection = null;
 
         const finish = (reply, error) => {

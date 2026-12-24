@@ -18,7 +18,7 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const RETRY_MS = 1000;
-const SOCKET_TIMEOUT_MS = 2000;
+const SOCKET_TIMEOUT_SEC = 2; // Gio.SocketClient timeout is in seconds
 
 function capsSocketPath() {
     const env = GLib.getenv('U2604_KBD_CAPS_SOCK');
@@ -94,7 +94,7 @@ export default class CapsLockLedExtension extends Extension {
         this._connecting = true;
 
         const address = Gio.UnixSocketAddress.new(this._path);
-        const client = new Gio.SocketClient({timeout: SOCKET_TIMEOUT_MS});
+        const client = new Gio.SocketClient({timeout: SOCKET_TIMEOUT_SEC});
 
         client.connect_async(address, this._cancellable, (source, res) => {
             this._connecting = false;

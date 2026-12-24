@@ -34,8 +34,6 @@ ExecStart=/usr/local/bin/u2604-volume-sync
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
-StandardOutput=append:/var/log/u2604-volume-sync.log
-StandardError=append:/var/log/u2604-volume-sync.log
 Nice=5
 
 [Install]

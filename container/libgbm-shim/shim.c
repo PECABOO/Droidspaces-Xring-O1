@@ -263,8 +263,9 @@ GBM_FWD_VOID(gbm_surface_release_buffer,
 /* misc                                                                       */
 /* ------------------------------------------------------------------------- */
 
-GBM_FWD(const char *, gbm_format_get_name,
-        (uint32_t gbm_format, uint32_t drm_format), (gbm_format, drm_format))
+struct gbm_format_name_desc;
+GBM_FWD(char *, gbm_format_get_name,
+        (uint32_t gbm_format, struct gbm_format_name_desc *desc), (gbm_format, desc))
 
 /*
  * Optional diagnostic: set GBM_SHIM_VERBOSE=1 to log the resolved real path on

@@ -236,6 +236,7 @@ cleanup() {
         if [ "$CUR" = "saver" ]; then
             restore_profile
             rm -f "$IDLE_MARK" 2>/dev/null
+            run_hooks active
         fi
         write_agent_state "agent_stop"
     fi
