@@ -413,10 +413,25 @@ topapp_apply_pids() {
         fi
     done
     if [ -n "$_ap_gs" ]; then
-        if [ -n "$RENICE_CMD" ]; then
-            "$RENICE_CMD" -n -5 "$_ap_gs" >/dev/null 2>&1 || true
-        else
-            renice -n -5 "$_ap_gs" >/dev/null 2>&1 || true
+        # Android toybox `renice -n N` adds N to the current nice instead of
+        # setting it, so applying -5 on every foreground transition would
+        # drive gnome-shell to -10, -15, ...  Read the current nice and only
+        # apply the difference needed to reach exactly -5.
+        _ap_nice=""
+        if [ -r "$PROC/$_ap_gs/stat" ]; then
+            _ap_nice=$(awk '{print $19}' "$PROC/$_ap_gs/stat" 2>/dev/null)
+        fi
+        case "$_ap_nice" in
+            ''|-) _ap_nice=0 ;;
+            *[!0-9-]*) _ap_nice=0 ;;
+        esac
+        _ap_delta=$(( -5 - _ap_nice ))
+        if [ "$_ap_delta" -ne 0 ]; then
+            if [ -n "$RENICE_CMD" ]; then
+                "$RENICE_CMD" -n "$_ap_delta" "$_ap_gs" >/dev/null 2>&1 || true
+            else
+                renice -n "$_ap_delta" "$_ap_gs" >/dev/null 2>&1 || true
+            fi
         fi
         if [ -w "$MALI_PRIO_ADD" ]; then
             echo "$_ap_gs" >> "$MALI_PRIO_ADD" 2>/dev/null || true

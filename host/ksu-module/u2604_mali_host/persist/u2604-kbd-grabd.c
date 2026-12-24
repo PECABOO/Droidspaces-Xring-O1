@@ -1933,6 +1933,40 @@ static int allow_nonroot_test(void)
 	return e && strcmp(e, "1") == 0;
 }
 
+/*
+ * Rejection log throttle: a misbehaving local client that keeps reconnecting
+ * must never be able to flood the log file (the pre-fix daemon wrote 575k
+ * lines / 37 MB in two minutes).  At most one line every 5 s, plus a short
+ * accept backoff so the listener cannot be spun at full speed either.
+ */
+#define PEER_REJECT_LOG_INTERVAL_MS 5000
+#define PEER_REJECT_BACKOFF_US      50000
+static int64_t g_last_peer_reject_log_ms = -1;
+
+static int should_log_peer_reject(int64_t now_ms, int64_t last_ms)
+{
+	if (last_ms < 0)
+		return 1;
+	return now_ms - last_ms >= PEER_REJECT_LOG_INTERVAL_MS;
+}
+
+static void reject_peer(const char *what, uid_t uid)
+{
+	int64_t now = mono_ms();
+
+	if (should_log_peer_reject(now, g_last_peer_reject_log_ms)) {
+		g_last_peer_reject_log_ms = now;
+		logmsg("rejected %s connection from uid %u", what, (unsigned)uid);
+	}
+	usleep(PEER_REJECT_BACKOFF_US);
+}
+
+/*
+ * Container-side consumers: mutter and the GNOME extension run as uid 1000;
+ * root is also allowed.  Android third-party apps (uid >= 10000) and the adb
+ * shell (uid 2000) are rejected.  A SO_PEERCRED pid <= 0 means the peer is
+ * already gone or the credential is unusable, so it is rejected too.
+ */
 static int peer_uid_allowed(int fd, uid_t *uid_out)
 {
 	struct ucred cred;
@@ -1942,9 +1976,11 @@ static int peer_uid_allowed(int fd, uid_t *uid_out)
 		return 0;
 	if (uid_out)
 		*uid_out = cred.uid;
+	if (cred.pid <= 0)
+		return 0;
 	if (allow_nonroot_test())
 		return 1;
-	return cred.uid == 0;
+	return cred.uid == 0 || cred.uid == 1000;
 }
 
 static void fill_dev_fields(struct u2604_kbd_msg *m, int s)
@@ -2715,8 +2751,7 @@ int main(int argc, char **argv)
 				uid_t peer_uid = (uid_t)-1;
 
 				if (!peer_uid_allowed(fd, &peer_uid)) {
-					logmsg("rejected container client from uid %u",
-					       (unsigned)peer_uid);
+					reject_peer("container client", peer_uid);
 					close(fd);
 					goto skip_data_accept;
 				}
@@ -2751,8 +2786,7 @@ skip_data_accept:
 				int slot = -1;
 
 				if (!peer_uid_allowed(fd, &peer_uid)) {
-					logmsg("rejected ctl connection from uid %u",
-					       (unsigned)peer_uid);
+					reject_peer("ctl", peer_uid);
 					close(fd);
 					goto skip_ctl_accept;
 				}

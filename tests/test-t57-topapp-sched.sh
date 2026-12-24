@@ -66,12 +66,18 @@ state_field() {
     sed -n "s/^$1=//p" "$U2604_PS_SOCK_DIR/powersave.state" 2>/dev/null | head -n 1
 }
 
+set_proc_nice() {
+    printf '%d (%s) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %s\n' \
+        "$1" "$2" "$3" > "$T/proc/$1/stat"
+}
+
 make_proc() {
     _mp_pid=$1
     _mp_comm=$2
     _mp_root=$3
     mkdir -p "$T/proc/$_mp_pid"
     printf '%s\n' "$_mp_comm" > "$T/proc/$_mp_pid/comm"
+    set_proc_nice "$_mp_pid" "$_mp_comm" 0
     ln -sfn "$_mp_root" "$T/proc/$_mp_pid/root"
 }
 
@@ -434,6 +440,23 @@ check "H: cmdline fallback matches container Xwayland 201" \
       "$(has_line "$U2604_PS_CPUSET_TOPAPP" "201" && echo 1 || echo 0)"
 check "H: cmdline fallback ignores unrelated container daemon 230" \
       "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "230" && echo 1 || echo 0)"
+teardown
+
+# I. Idempotent renice: toybox `renice -n` is an increment, not an absolute
+#    priority, so the watcher must read the current nice and only apply the
+#    remaining delta to reach exactly -5.
+setup
+set_proc_nice 200 gnome-shell -5
+start_watch || bad "I: watcher never started"
+check "I: gnome-shell already at nice -5 is not reniced" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 0 ] && echo 1 || echo 0)"
+teardown
+
+setup
+set_proc_nice 200 gnome-shell -10
+start_watch || bad "I: watcher never started"
+check "I: gnome-shell at nice -10 is nudged back by +5" \
+      "$(has_line "$RENICE_LOG" "-n 5 200" && echo 1 || echo 0)"
 teardown
 
 printf '\n== T60 perf-trim config verification ==\n'

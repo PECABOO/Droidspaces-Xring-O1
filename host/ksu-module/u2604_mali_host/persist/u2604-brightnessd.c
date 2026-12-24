@@ -111,6 +111,19 @@ static int allow_nonroot_test(void)
     return e && strcmp(e, "1") == 0;
 }
 
+/* Rejection log throttle + accept backoff (same policy as kbd-grabd). */
+#define PEER_REJECT_LOG_INTERVAL_MS 5000
+#define PEER_REJECT_BACKOFF_US      50000
+static int64_t g_last_peer_reject_log_ms = -1;
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static int peer_uid_allowed(int fd, uid_t *uid_out)
 {
     struct ucred cred;
@@ -120,6 +133,8 @@ static int peer_uid_allowed(int fd, uid_t *uid_out)
         return 0;
     if (uid_out)
         *uid_out = cred.uid;
+    if (cred.pid <= 0)
+        return 0;
     if (allow_nonroot_test())
         return 1;
     return cred.uid == 0 || cred.uid == 1000;
@@ -1101,8 +1116,16 @@ int main(int argc, char **argv)
                 uid_t peer_uid = (uid_t)-1;
 
                 if (!peer_uid_allowed(cfd, &peer_uid)) {
-                    logmsg("rejected connection from uid %u",
-                           (unsigned)peer_uid);
+                    int64_t now = mono_ms();
+
+                    if (g_last_peer_reject_log_ms < 0 ||
+                        now - g_last_peer_reject_log_ms >=
+                            PEER_REJECT_LOG_INTERVAL_MS) {
+                        g_last_peer_reject_log_ms = now;
+                        logmsg("rejected connection from uid %u",
+                               (unsigned)peer_uid);
+                    }
+                    usleep(PEER_REJECT_BACKOFF_US);
                     close(cfd);
                     continue;
                 }

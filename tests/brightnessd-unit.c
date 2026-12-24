@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 static uid_t g_fake_uid;
+static pid_t g_fake_pid = 1234;
 static int g_fake_fail;
 static int g_exec_dispatch;
 static const char *g_raw_output;
@@ -49,7 +50,7 @@ static int fake_getsockopt(int fd, int level, int optname, void *optval,
 		errno = EINVAL;
 		return -1;
 	}
-	c->pid = 1234;
+	c->pid = g_fake_pid;
 	c->uid = g_fake_uid;
 	c->gid = g_fake_uid;
 	*optlen = (socklen_t)sizeof(*c);
@@ -291,14 +292,26 @@ static void test_peer_policy(void)
 	printf("== SO_PEERCRED policy ==\n");
 	unsetenv("U2604_ALLOW_NONROOT_TEST");
 	g_fake_fail = 0;
+	g_fake_pid = 1234;
 	g_fake_uid = 10000;
 	check("uid 10000 (Android app) rejected",
 	      peer_uid_allowed(0, &seen) == 0 && seen == 10000);
+	g_fake_uid = 10256;
+	check("uid 10256 (Android app) rejected",
+	      peer_uid_allowed(0, &seen) == 0 && seen == 10256);
+	g_fake_uid = 2000;
+	check("uid 2000 (adb shell) rejected",
+	      peer_uid_allowed(0, &seen) == 0 && seen == 2000);
 	g_fake_uid = 1000;
 	check("uid 1000 (container desktop) allowed",
 	      peer_uid_allowed(0, &seen) == 1 && seen == 1000);
 	g_fake_uid = 0;
 	check("uid 0 (root) allowed", peer_uid_allowed(0, &seen) == 1);
+	g_fake_uid = 1000;
+	g_fake_pid = 0;
+	check("pid 0 credential rejected",
+	      peer_uid_allowed(0, &seen) == 0 && seen == 1000);
+	g_fake_pid = 1234;
 	g_fake_uid = 10000;
 	setenv("U2604_ALLOW_NONROOT_TEST", "1", 1);
 	check("U2604_ALLOW_NONROOT_TEST=1 opt-in allowed",
@@ -306,6 +319,7 @@ static void test_peer_policy(void)
 	unsetenv("U2604_ALLOW_NONROOT_TEST");
 	g_fake_fail = 1;
 	check("getsockopt failure rejected", peer_uid_allowed(0, &seen) == 0);
+	g_fake_fail = 0;
 }
 
 int main(void)

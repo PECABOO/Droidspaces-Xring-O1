@@ -191,7 +191,9 @@ clean_stale_sockets() {
 mm_tune_read_thp() {
     _mm_val=""
     [ -r "$1" ] || return 1
-    IFS= read -r _mm_line < "$1" 2>/dev/null || return 1
+    # Use cat, not `read`: Android mksh's `read` truncates procfs/sysfs files
+    # that report st_size 0 (it returns only the first byte and status 1).
+    _mm_line=$(cat "$1" 2>/dev/null) || return 1
     _mm_val=$(printf '%s\n' "$_mm_line" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
     [ -n "$_mm_val" ] || return 1
     return 0
@@ -201,7 +203,9 @@ mm_tune_read_thp() {
 mm_tune_read_int() {
     _mm_val=""
     [ -r "$1" ] || return 1
-    IFS= read -r _mm_val < "$1" 2>/dev/null || return 1
+    # Same mksh procfs caveat as mm_tune_read_thp: `read` would see only the
+    # first digit (e.g. "125" -> "1"), silently corrupting the saved original.
+    _mm_val=$(cat "$1" 2>/dev/null) || return 1
     [ -n "$_mm_val" ] || return 1
     case "$_mm_val" in
         *[!0-9]*) _mm_val=""; return 1 ;;
