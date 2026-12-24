@@ -68,8 +68,8 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **第 2 步 · 安装宿主模块并导入容器**
 
-- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.2` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.2) 下载最新宿主模块 `u2604-host-oneclick-1.2.2.zip`（含 `ftun.ko` 防护），在 KernelSU 安装并重启（仓库当前 `module.prop` 为 `v1.2.3` / `versionCode=1230`）。
-- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` 用户**：运行 `u2604-upgrade-to-v122.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并安装 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 见 `v1.2.2` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
+- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.3` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.3) 下载最新宿主模块 `u2604-host-oneclick-1.2.3.zip`（含 `ftun.ko` 防护与 v1.2.3 加固），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.3` / `versionCode=1230`）。
+- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` 用户**：运行 `u2604-upgrade-to-v123.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并安装 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` 见 `v1.2.3` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
 - 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash

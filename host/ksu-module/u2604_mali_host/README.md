@@ -1,4 +1,4 @@
-# `u2604_mali_host` — KernelSU 宿主一键模块（v1.2.1）
+# `u2604_mali_host` — KernelSU 宿主一键模块（v1.2.3）
 
 把 Droidspaces `ubuntu2604` 容器依赖的宿主常驻守护进程按容器生命周期启停，
 并维护 Anland 显示 socket 别名、presenter（`com.anland.consumer`）挂载状态、
@@ -9,7 +9,7 @@ T19/T19-FS 前台焦点与全屏门控、T15 磁吸键盘独占与按键分流�
 
 ```
 u2604_mali_host/
-├── module.prop                 # KernelSU 模块元数据（v1.2.1 / versionCode=1210）
+├── module.prop                 # KernelSU 模块元数据（v1.2.3 / versionCode=1230）
 ├── customize.sh                # 安装钩子：把 persist/ 载荷复制到 /data/adb/u2604-mali-host
 ├── service.sh                  # late_start：默认只拉起容器生命周期门控 u2604-host-gate.sh（+ 幂等加载 g284 原生 usbserial/ftdi_sio）；存在 always-on 哨兵时回退旧版全量常驻
 ├── post-fs-data.sh             # 0755：所有模块策略加载后重放 u2604_mali_host/sepolicy.rule（消除 KSU 规则顺序导致的 Anland fence 黑闪）
@@ -61,13 +61,13 @@ u2604_mali_host/
 | `ko/{ch341,cp210x,pl2303}.ko`（可选） | **不随源码仓库提交**；基于 Linux 6.18.21 GKI GPL-2.0 源码通过容器内 `container/kbuild-tools/` 现编，安装到 `/data/adb/u2604-mali-host/ko/` 后由 `load-usb-serial.sh` 手动加载 |
 
 开箱即用的预编译载荷在 **GitHub Release** 的
-`u2604-host-oneclick-1.2.1.zip` 里（标准 KernelSU 模块 zip，含 4 个自编静态二进制以及为 `6.18.21-android17-5-g284297031c53-abogki553682993-4k` 编译的 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`）。
+`u2604-host-oneclick-1.2.3.zip` 里（标准 KernelSU 模块 zip，含 4 个自编静态二进制以及为 `6.18.21-android17-5-g284297031c53-abogki553682993-4k` 编译的 GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko`）。
 
 ## 2. 安装
 
 **方式 A — KernelSU 管理器（推荐）**
 
-1. 下载 Release 里的 `u2604-host-oneclick-1.2.1.zip`；
+1. 下载 Release 里的 `u2604-host-oneclick-1.2.3.zip`；
 2. KernelSU → 模块 → 从存储安装 → 选该 zip → 重启。
 
 **方式 B — 源码 + 自行编译**
@@ -76,7 +76,7 @@ u2604_mali_host/
 # 1) 按 §4 编译 4 个守护进程放进 persist/（可选再按 container/kbuild-tools/ 编译 persist/ko/*.ko）
 # 2) 打包成 KernelSU 模块 zip（根目录须有 module.prop / service.sh）
 cd host/ksu-module/u2604_mali_host
-zip -r -X /tmp/u2604-host-oneclick-1.2.1.zip \
+zip -r -X /tmp/u2604-host-oneclick-1.2.3.zip \
     module.prop service.sh customize.sh post-fs-data.sh sepolicy.rule system.prop persist/
 # 3) 安装同上
 ```

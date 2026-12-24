@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# u2604-upgrade-to-v122.sh — non-destructive in-place upgrader that upgrades
-# an existing Ubuntu 26.04 XRING O1 ubuntu2604 container from v1.1.0, v1.2.0, or v1.2.1
-# directly to v1.2.2 without touching /home/ubuntu user data, credentials,
+# u2604-upgrade-to-v123.sh — non-destructive in-place upgrader that upgrades
+# an existing Ubuntu 26.04 XRING O1 ubuntu2604 container from v1.1.0, v1.2.0,
+# v1.2.1, or v1.2.2 directly to v1.2.3 without touching /home/ubuntu user data,
+# credentials,
 # hostname/machine-id, or user-installed packages.
 #
 # Usage:
-#   sudo bash u2604-upgrade-to-v122.sh [--dry-run | --apply | --rollback | --status]
+#   sudo bash u2604-upgrade-to-v123.sh [--dry-run | --apply | --rollback | --status]
 #                                      [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
 #
 # Modes:
@@ -19,20 +20,20 @@
 # Safety:
 #   * /opt/u2604-* stacks are swapped with same-filesystem rename(2) after
 #     staging a sibling <dir>.new.<pid>; old directories move intact into
-#     /var/backups/u2604-upgrade-pre-v122/opt/.
+#     /var/backups/u2604-upgrade-pre-v123/opt/.
 #   * The live container stops systemd units only (no pkill -f / killall) and
 #     refuses to touch stacks or libmutter while /proc/[0-9]*/maps still shows
 #     a mapped /opt/u2604-* or libmutter-18.so object.
 #   * libmutter-18.so.0.0.0 is replaced only when mutter dpkg version is 50.x
 #     and the existing file's SONAME is libmutter-18.so.0 (v1.1.0 shipped the
 #     pre-keyboard-bridge build; v1.2.0/v1.2.1/v1.2.2 already have 8f3df504...);
-#     the old file is kept as <path>.bak-pre-v122 and in the backup root.
+#     the old file is kept as <path>.bak-pre-v123 and in the backup root.
 #   * Existing user extensions other than the three u2604 UUIDs shipped in
 #     payload/rootfs/usr/share/gnome-shell/extensions/ are never touched.
 #   * Legacy v1.1.0 /opt/mali-stack and u2604-mali-bridge units are moved to
 #     the backup root. Legacy systemd USER_NS drop-ins are removed only when
 #     a safe PIDFD_GET_USER_NAMESPACE probe succeeds.
-#   * Backups live under <root>/var/backups/u2604-upgrade-pre-v122/ and are
+#   * Backups live under <root>/var/backups/u2604-upgrade-pre-v123/ and are
 #     never clobbered by an idempotent second --apply.
 set -euo pipefail
 
@@ -67,10 +68,10 @@ MUTTER_REL="usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0"
 
 usage() {
     cat <<'EOF'
-u2604-upgrade-to-v122.sh — non-destructive in-place upgrader (v1.1.0 / v1.2.0 / v1.2.1 -> v1.2.2)
+u2604-upgrade-to-v123.sh — non-destructive in-place upgrader (v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 -> v1.2.3)
 
 Usage:
-  sudo bash u2604-upgrade-to-v122.sh [--dry-run | --apply | --rollback | --status]
+  sudo bash u2604-upgrade-to-v123.sh [--dry-run | --apply | --rollback | --status]
                                      [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
 
 Modes (choose one):
@@ -148,7 +149,7 @@ rel_of() {
     fi
 }
 
-BACKUP_ROOT=$(rp "/var/backups/u2604-upgrade-pre-v122")
+BACKUP_ROOT=$(rp "/var/backups/u2604-upgrade-pre-v123")
 STATE_FILE="$BACKUP_ROOT/state"
 MANIFEST_FILE="$BACKUP_ROOT/manifest.tsv"
 STAMP=$(rp "/etc/u2604-release")
@@ -195,6 +196,7 @@ detect_version() {
         1.2.0) printf 'v1.2.0'; return 0 ;;
         1.2.1) printf 'v1.2.1'; return 0 ;;
         1.2.2) printf 'v1.2.2'; return 0 ;;
+        1.2.3) printf 'v1.2.3'; return 0 ;;
     esac
     if [ -x "$(rp /usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard)" ] && [ -f "$(rp /usr/local/bin/u2604-electron-run)" ] && [ -d "$(rp /opt/u2604-box64-exp)" ]; then
         printf 'v1.2.2'
@@ -216,14 +218,14 @@ detect_version() {
 }
 
 print_summary() {
-    printf '=== u2604 in-place upgrader -> v1.2.2 ===\n'
+    printf '=== u2604 in-place upgrader -> v1.2.3 ===\n'
     if [ "$IS_LIVE" = 1 ]; then
         printf 'Root           : / (live container)\n'
     else
         printf 'Root           : %s (offline target)\n' "$ROOT"
     fi
     printf 'Detected       : %s\n' "$DETECTED"
-    printf 'Target         : v1.2.2\n'
+    printf 'Target         : v1.2.3\n'
     printf 'Payload        : %s\n' "$PAYLOAD_SRC"
     printf 'Backup root    : %s\n' "$BACKUP_ROOT"
 }
@@ -517,26 +519,26 @@ apply_libmutter() {
         return 0
     fi
     if [ "$DRY_RUN" = 1 ]; then
-        plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; backup .bak-pre-v122)"
+        plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; backup .bak-pre-v123)"
         return 0
     fi
     ensure_dir_rel "$(dirname -- "$MUTTER_REL")"
     backup_existing_file "$MUTTER_REL"
-    local bak="${dest}.bak-pre-v122"
+    local bak="${dest}.bak-pre-v123"
     if [ ! -e "$bak" ] && [ ! -L "$bak" ]; then
         local btmp="${bak}.tmp.$$"
         rm -f -- "$btmp"
         cp -a -- "$dest" "$btmp"
-        fix_target_owner "${MUTTER_REL}.bak-pre-v122" "$btmp"
+        fix_target_owner "${MUTTER_REL}.bak-pre-v123" "$btmp"
         mv -f -- "$btmp" "$bak"
-        record file "${MUTTER_REL}.bak-pre-v122" 0 "-"
+        record file "${MUTTER_REL}.bak-pre-v123" 0 "-"
     fi
     local tmp="${dest}.u2604-new.$$"
     rm -f -- "$tmp"
     cp -a -- "$src" "$tmp"
     fix_target_owner "$MUTTER_REL" "$tmp"
     mv -f -- "$tmp" "$dest"
-    say "upgraded libmutter-18.so.0.0.0 (guarded; mutter ${MUTTER_VERSION_DETECTED}; backup .bak-pre-v122)"
+    say "upgraded libmutter-18.so.0.0.0 (guarded; mutter ${MUTTER_VERSION_DETECTED}; backup .bak-pre-v123)"
 }
 
 # ---------------------------------------------------------------------------
@@ -562,10 +564,10 @@ apply_user_extension_cleanup() {
                 continue
             fi
             if [ "$DRY_RUN" = 1 ]; then
-                plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v122"
+                plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v123"
                 continue
             fi
-            brel="user-extensions/${uuid}.bak-pre-v122"
+            brel="user-extensions/${uuid}.bak-pre-v123"
             ensure_backup_subdir "user-extensions"
             rm -rf -- "${BACKUP_ROOT:?}/$brel"
             mv -- "$uabs" "$BACKUP_ROOT/$brel"
@@ -931,7 +933,7 @@ init_backup_or_resume() {
 write_state() {
     local st=$1 ux=${2:-0} perf=${3:-0} perfpre=${4:-}
     local tmp="${STATE_FILE}.tmp.$$"
-    printf 'STATE=%s\nFROM=%s\nTO=v1.2.2\nTIMESTAMP=%s\nUX_POLISH_RAN=%s\nPERF_TRIM_OWN=%s\nPERF_TRIM_PRE_BACKUP=%s\n' \
+    printf 'STATE=%s\nFROM=%s\nTO=v1.2.3\nTIMESTAMP=%s\nUX_POLISH_RAN=%s\nPERF_TRIM_OWN=%s\nPERF_TRIM_PRE_BACKUP=%s\n' \
         "$st" "$FROM_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ux" "$perf" "$perfpre" > "$tmp"
     mv -f -- "$tmp" "$STATE_FILE"
     chmod 600 "$STATE_FILE" 2>/dev/null || true
@@ -941,8 +943,8 @@ write_stamp() {
     local tmp="${STAMP}.tmp.$$"
     mkdir -p -- "$(dirname -- "$STAMP")"
     {
-        printf '# u2604 container release stamp (written by u2604-upgrade-to-v122.sh)\n'
-        printf 'VERSION=1.2.2\n'
+        printf '# u2604 container release stamp (written by u2604-upgrade-to-v123.sh)\n'
+        printf 'VERSION=1.2.3\n'
         printf 'UPGRADED_FROM=%s\n' "$FROM_VERSION"
         printf 'UPGRADED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$tmp"
@@ -958,8 +960,8 @@ dry_run_flow() {
     payload_verify
     DETECTED=$(detect_version)
     print_summary
-    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.2" ]; then
-        say "already upgraded to v1.2.2; no changes planned"
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.3" ]; then
+        say "already upgraded to v1.2.3; no changes planned"
         return 0
     fi
     [ "$DETECTED" != "unknown" ] || warn "unknown container version; --apply will refuse until it is recognized"
@@ -968,7 +970,7 @@ dry_run_flow() {
         src="$PAYLOAD_ROOT/opt/$name"
         dest=$(rp "/opt/$name")
         if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -d "$src" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
-            plan_line "keep /opt/$name (already matches v1.2.2)"
+            plan_line "keep /opt/$name (already matches v1.2.3)"
         else
             plan_line "atomic rename swap /opt/$name"
         fi
@@ -997,10 +999,10 @@ dry_run_flow() {
 
     dest=$(rp "/$MUTTER_REL")
     if [ -f "$dest" ] && cmp -s -- "$PAYLOAD_ROOT/$MUTTER_REL" "$dest"; then
-        plan_line "libmutter-18.so.0.0.0 already matches v1.2.2"
+        plan_line "libmutter-18.so.0.0.0 already matches v1.2.3"
     elif [ -f "$dest" ]; then
         if mutter_guard_check "$dest"; then
-            plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; .bak-pre-v122)"
+            plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; .bak-pre-v123)"
         else
             plan_line "skip libmutter replace: $MUTTER_GUARD_REASON"
         fi
@@ -1014,12 +1016,12 @@ dry_run_flow() {
         urel="home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
         uabs=$(rp "/$urel")
         if [ -e "$uabs" ] || [ -L "$uabs" ]; then
-            plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v122 (system copy loads)"
+            plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v123 (system copy loads)"
         fi
     done < <(payload_extension_uuids)
     plan_line "install 3 system-wide u2604 GNOME extensions + glib-compile-schemas"
     plan_line "install /usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard (0755, Layer 2 ftun.ko guard)"
-    plan_line "write /etc/u2604-release (VERSION=1.2.2, UPGRADED_FROM=$DETECTED)"
+    plan_line "write /etc/u2604-release (VERSION=1.2.3, UPGRADED_FROM=$DETECTED)"
     apply_legacy
     if [ "$SKIP_UX_POLISH" = 0 ]; then
         if [ "$IS_LIVE" = 1 ]; then
@@ -1056,8 +1058,8 @@ apply_flow() {
     if [ "$DETECTED" = "unknown" ]; then
         die "unknown container version; refusing --apply"
     fi
-    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.2" ]; then
-        say "container is already upgraded to v1.2.2 (backup preserved at $BACKUP_ROOT); nothing to do"
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.3" ]; then
+        say "container is already upgraded to v1.2.3 (backup preserved at $BACKUP_ROOT); nothing to do"
         return 0
     fi
     FROM_VERSION="$DETECTED"
@@ -1116,7 +1118,7 @@ apply_flow() {
         live_refresh_after_change
     fi
     write_state "applied" "$UX_POLISH_RAN" "$PERF_TRIM_OWN" "$PERF_TRIM_PRE_BACKUP"
-    say "upgrade complete: v1.2.2 (from $FROM_VERSION); backup at $BACKUP_ROOT"
+    say "upgrade complete: v1.2.3 (from $FROM_VERSION); backup at $BACKUP_ROOT"
     if [ "$CHANGED_FILES" -gt 0 ]; then
         say "installed/updated $CHANGED_FILES payload file(s)"
     fi
@@ -1259,10 +1261,10 @@ status_flow() {
     else
         say "backup: not present"
     fi
-    if [ "$DETECTED" = "v1.2.2" ]; then
-        say "status: v1.2.2 installed"
+    if [ "$DETECTED" = "v1.2.3" ]; then
+        say "status: v1.2.3 installed"
     else
-        say "status: $DETECTED detected; upgrade to v1.2.2 available"
+        say "status: $DETECTED detected; upgrade to v1.2.3 available"
     fi
     return 0
 }

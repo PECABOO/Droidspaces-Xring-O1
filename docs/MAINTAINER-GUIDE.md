@@ -1,7 +1,7 @@
 # Droidspaces-Xring-O1 项目维护者接手文档（公开通用版 · 未解锁 BL 约束）
 
 > **适用对象**：准备接手维护、二次开发或适配新机型/新内核的社区开发者。
-> **基准快照**：2026-12-24（`v1.2.2` 起；含 v1.2.1 增量：`u2604-host-gate`、`u2604-perf-trim`、Mesa `main@1d45bee2` 3 补丁、Droidspaces v7.6.0 兼容、`u2604-electron-run` 与 Xwayland 加固）。
+> **基准快照**：2026-12-24（`v1.2.3` 起；含 v1.2.1/v1.2.2 增量：`u2604-host-gate`、`u2604-perf-trim`、Mesa `main@1d45bee2` 3 补丁、Droidspaces v7.6.0 兼容、`u2604-electron-run`、Xwayland 加固、`ftun.ko` 双层防护与 v1.2.3 安全/输入桥接修复）。
 > **说明**：本文档仅包含客观技术架构、已验证的工程事实、构建测试命令、安全规范与开放待办事项，不含任何私人环境路径、设备序列号或个人工具工作流约定。
 
 > [!CAUTION]
@@ -19,7 +19,7 @@
 
 | 仓库 | 地址 | 定位 | 当前 `main` | 最新 Release | 许可 |
 |---|---|---|---|---|---|
-| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.2` 基线（`d4ea00b`）及其后修复 | [`v1.2.2`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.2)：`u2604-host-oneclick-1.2.2.zip` + `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 GPL-3.0（按目录遵循上游 MIT / GPL-2.0，见 [`../LICENSES.md`](../LICENSES.md)） |
+| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.3` 基线（`fd6a42b`）及其后修复 | [`v1.2.3`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.3)：`u2604-host-oneclick-1.2.3.zip` + `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 GPL-3.0（按目录遵循上游 MIT / GPL-2.0，见 [`../LICENSES.md`](../LICENSES.md)） |
 | **内核模块仓（免刷 `boot` LKM · 锁 BL 主路线）** | `https://github.com/PECABOO/XringO1-Droidspaces-LKM` | 面向原厂 `boot` 的防砖运行时内核模块（增强档 `USER_NS` + 稳定档无 `USER_NS`）、完整 C 源码、补丁与预检工具 | `384797d` | [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)（6 个资产） | GPL-2.0（`src/droid_lkm/webui/` 为 MIT） |
 
 ### 1.1 主仓核心目录地图（`Droidspaces-Xring-O1`）
@@ -234,4 +234,4 @@ u2604-install-steam --check
 - **Layer 1（宿主）**：`persist/u2604-ftun-guard.sh`。永久 KSU 由 `post-fs-data.sh` 在 Android 启动前安全卸载；锁 BL 临时 Root 由 `service.sh` 顶部同步运行（`--unload`，6 道安全门，BusyBox `ASH_STANDALONE=1` 验证，任一门不满足即 fail-closed `REFUSED`）。通用独立模块：`xring-o1-ftun-fix-ksu-v1.0.zip`。
 - **Layer 2（容器）**：`u2604-ftun-netns-guard` systemd generator。宿主已安全卸载 `ftun.ko` 且 `/proc/net/ftun_stat` 不存在时零写入；否则临时生成 9 个 `PrivateNetwork=no` 易失 drop-in。
 - **红线**：严禁在存在多个动态 `netns` 的活机上 `rmmod ftun`（热卸载会直接触发 UAF）；锁 BL 临时 Root 须在启动任何容器**之前**激活 Root。仍然遵守：默认未解锁 BL，不修改任何系统/启动分区。
-- **版本**：`v1.2.1`（全量 rootfs 基线）→ `v1.2.2`（ftun 防护 + 就地升级脚本 `u2604-upgrade-to-v122.sh`）→ 仓库当前 `module.prop` `v1.2.3` / `versionCode=1230`。
+- **版本**：`v1.2.1`（全量 rootfs 基线）→ `v1.2.2`（ftun 防护）→ `v1.2.3`（安全加固 + 输入桥接修复 + 就地升级脚本 `u2604-upgrade-to-v123.sh`）；仓库 `module.prop` 为 `v1.2.3` / `versionCode=1230`。

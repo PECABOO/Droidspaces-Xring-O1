@@ -1,15 +1,20 @@
-# ubuntu2604 无损原地升级指南（v1.1.0 / v1.2.0 / v1.2.1 → v1.2.2）
+# ubuntu2604 无损原地升级指南（v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 → v1.2.3）
 
 > **🌐 [English Version](README-UPGRADE.en.md)**
 
-本升级包用于把已安装的 Ubuntu 26.04 XRING O1 `ubuntu2604` 容器**原地、无损**升级到 `v1.2.2`，同时兼容 `v1.1.0`、`v1.2.0` 与 `v1.2.1` 三种旧版本。**无需重装 rootfs、无需 ADB、不会触碰 `/home/ubuntu` 用户数据、账户密码、主机名、machine-id 或用户自行安装的 APT/Flatpak/Snap 应用。**
+本升级包用于把已安装的 Ubuntu 26.04 XRING O1 `ubuntu2604` 容器**原地、无损**升级到 `v1.2.3`，同时兼容 `v1.1.0`、`v1.2.0`、`v1.2.1` 与 `v1.2.2` 四种旧版本。**无需重装 rootfs、无需 ADB、不会触碰 `/home/ubuntu` 用户数据、账户密码、主机名、machine-id 或用户自行安装的 APT/Flatpak/Snap 应用。**
 
-`v1.2.2` 核心新增：**小米 `ftun.ko`（`XR_AP_PANIC`）零刷机双层防护**（宿主 BusyBox 兼容 6 门 fail-closed 卸载 + `service.sh` 同步适配锁 BL 临时 Root，以及容器内条件 systemd 生成器 `u2604-ftun-netns-guard`）。
+`v1.2.3` 核心更新：**宿主与容器安全加固 + 输入桥接/守护进程 P0/P1 修复 + 升级器健壮性修复 + 文档与发布整理**（宿主 `u2604-host-oneclick-1.2.3.zip` 与容器 payload 同步）：
+
+- 宿主门控/守护进程加固（精确 PID 校验、陈旧 socket 保护、日志目录权限收紧、`ftun.ko` 双层防护保持）；
+- 键盘/触控板桥接与宿主守护修复（`SO_PEERCRED` 校验、断线重连、Caps Lock LED 同步、触控板 Stop→Start 与私有探针 fd）；
+- `u2604-upgrade-to-v123.sh` 增加 EXIT 兜底恢复桌面、`/opt` 原子切换失败回滚与中断恢复、严格数值校验；
+- `ubuntu2604-desktop-session` 显示栈回退顺序修复、`u2604-perf-trim.sh` 参数数值校验、`u2604-powersave-agent.sh` `cleanup()` 恢复 active hooks、`u2604-volume-sync.service` 改由 journal 记录日志、Caps Lock 扩展 `SocketClient` 超时改为 2 秒、`wine-mali`/`panvk-run` PanVK ICD 修复、Steam ARM64/TLS 修复、`enable-ext.sh` 去 shell 拼接、Mutter 第 5 个键盘桥接补丁补齐。
 
 升级流程共 3 步：
 
-1. **宿主侧**：在 KernelSU 中覆盖安装 `u2604-host-oneclick-1.2.2.zip`（若不使用 `u2604_mali_host` 或用于其他 XRING O1 发行版，也可单独安装通用模块 `xring-o1-ftun-fix-ksu-v1.0.zip`；可选：同时升级 Droidspaces 到 `v7.6.0` 时运行 `u2604-v760-compat-migrate.sh`）。
-2. **容器侧**：把本归档 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 传入 `ubuntu2604` 容器内解压，先 `--dry-run` 再 `--apply`。
+1. **宿主侧**：在 KernelSU 中覆盖安装 `u2604-host-oneclick-1.2.3.zip`（若不使用 `u2604_mali_host` 或用于其他 XRING O1 发行版，也可单独安装通用模块 `xring-o1-ftun-fix-ksu-v1.0.zip`；可选：同时升级 Droidspaces 到 `v7.6.0` 时运行 `u2604-v760-compat-migrate.sh`）。
+2. **容器侧**：把本归档 `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` 传入 `ubuntu2604` 容器内解压，先 `--dry-run` 再 `--apply`。
 3. **验证 / 回滚**：运行 `--status` 确认版本；如需还原可执行 `--rollback`。
 
 ---
@@ -17,8 +22,8 @@
 ## 第 1 步：宿主侧（Host / KernelSU）
 
 1. 在平板的 KernelSU 管理器中选择 **模块 → 安装**，选中并覆盖安装：
-   - `u2604-host-oneclick-1.2.2.zip`（Release 包内 `version=1.2.2`；仓库当前 `module.prop` 为 `version=v1.2.3`、`versionCode=1230`，`versionCode` 必须单调递增）
-   - 该模块已包含全部宿主守护进程、`post-fs-data.sh`、`service.sh`（顶部同步运行 `u2604-ftun-guard.sh --unload`）、`persist/u2604-ftun-guard.sh`（已修复 BusyBox `ASH_STANDALONE=1` 单参数 `readlink` 兼容）、`sepolicy.rule`、`system.prop` 以及相关 supervisor 脚本，覆盖安装不会清除现有容器镜像或数据。
+   - `u2604-host-oneclick-1.2.3.zip`（Release 包内 `version=v1.2.3`、`versionCode=1230`；仓库 `module.prop` 同步为 `version=v1.2.3`、`versionCode=1230`，`versionCode` 必须单调递增）
+   - 该模块已包含全部宿主守护进程、`post-fs-data.sh`、`service.sh`（顶部同步运行 `u2604-ftun-guard.sh --unload`）、`persist/u2604-ftun-guard.sh`（已修复 BusyBox `ASH_STANDALONE=1` 单参数 `readlink` 兼容）、`sepolicy.rule`、`system.prop`、`persist/u2604-v760-host-preflight.sh`、`persist/u2604-v760-compat-migrate.sh` 以及相关 supervisor 脚本，覆盖安装不会清除现有容器镜像或数据。
    - **适用模式（真机已验）**：
      - **永久 KSU**：重启后 `post-fs-data.sh` 在 Android 启动前自动安全卸载 `ftun.ko`，`service.sh` 看到 `ALREADY_ABSENT` 自动跳过。
      - **锁 BL 临时 Root（完整支持）**：真机在 HyperOS 桌面就绪后（`uptime 148.64s`）仍满足 `unique_netns=1`、`net_namespace` slab `0/0`、`ftun_stat=all0`。请在启动任何容器或动态 `netns` **之前**激活临时 Root（让 `service.sh` 同步完成卸载）；若此前已产生动态 `netns`，6 道安全门会安全拒卸（`REFUSED`）并自动交由容器内 Layer 2（`u2604-ftun-netns-guard`）接管。
@@ -43,18 +48,18 @@ su -c 'sh /path/to/u2604-v760-compat-migrate.sh --rollback'
 
 ## 第 2 步：容器侧（Container / 原地升级）
 
-将 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 传入 `ubuntu2604` 容器内（例如通过共享目录复制到 `/tmp`），在容器终端执行：
+将 `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` 传入 `ubuntu2604` 容器内（例如通过共享目录复制到 `/tmp`），在容器终端执行：
 
 ```sh
 mkdir -p /tmp/u2604-upgrade
-tar -xJf /path/to/u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz -C /tmp/u2604-upgrade
-cd /tmp/u2604-upgrade/u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2
+tar -xJf /path/to/u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz -C /tmp/u2604-upgrade
+cd /tmp/u2604-upgrade/u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3
 
-# 1) 自动识别 v1.1.0 / v1.2.0 / v1.2.1，完整打印计划；不写任何文件
-sudo bash u2604-upgrade-to-v122.sh --dry-run
+# 1) 自动识别 v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2，完整打印计划；不写任何文件
+sudo bash u2604-upgrade-to-v123.sh --dry-run
 
 # 2) 执行升级（幂等；第二次执行会安全跳过且不会覆盖已有备份）
-sudo bash u2604-upgrade-to-v122.sh --apply
+sudo bash u2604-upgrade-to-v123.sh --apply
 ```
 
 可选参数：
@@ -65,20 +70,20 @@ sudo bash u2604-upgrade-to-v122.sh --apply
 
 升级器会执行以下操作：
 
-- 通过 systemd 干净停止桌面会话与 `u2604-*` 服务，并通过 `/proc/[0-9]*/maps` 断言没有进程仍映射 `/opt/u2604-*` 或 `libmutter-18.so`（绝不使用 `pkill -f`/`killall`，绝不覆盖正在映射的 `.so`）。
-- 对 `/opt/u2604-panvk`、`/opt/u2604-panfrost-exp`、`/opt/u2604-xwayland-kbase`、`/opt/u2604-box64-exp` 执行**同分区 `rename(2)` 原子目录切换**：先把新目录暂存在同级 `<目录>.new.<pid>`，再把旧目录整体移入 `/var/backups/u2604-upgrade-pre-v122/opt/`，最后原子换入新目录。
+- 通过 systemd 干净停止桌面会话与 `u2604-*` 服务，并通过 `/proc/[0-9]*/maps` 断言没有进程仍映射 `/opt/u2604-*` 或 `libmutter-18.so`（绝不使用 `pkill -f`/`killall`，绝不覆盖正在映射的 `.so`）；异常退出时由 EXIT trap 自动拉起桌面会话，避免黑屏。
+- 对 `/opt/u2604-panvk`、`/opt/u2604-panfrost-exp`、`/opt/u2604-xwayland-kbase`、`/opt/u2604-box64-exp` 执行**同分区 `rename(2)` 原子目录切换**：先把新目录暂存在同级 `<目录>.new.<pid>`，再把旧目录整体移入 `/var/backups/u2604-upgrade-pre-v123/opt/`，最后原子换入新目录；切换失败或中断可自动恢复原目录。
 - 安装 `/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard`（`0755`，Layer 2 条件生成器：当宿主已安全卸载 `ftun.ko` 且 `/proc/net/ftun_stat` 不存在时零写入、保留原生沙箱；若仍存在则临时生成 9 个 `PrivateNetwork=no` 易失 drop-in）。
-- 安装 `v1.2.2` 的 `/usr/local/bin/*`、`/usr/local/sbin/xring-card0.sh`、systemd 单元与 drop-in、PipeWire 48 kHz 配置、字体/Chromium/触控板/键盘/dconf/udev/polkit 配置，并叠加最新键盘/触控板桥接与 UX 脚本。
-- 把发布包 payload 内的 u2604 GNOME Shell 扩展（升级脚本动态遍历 payload；核心为 `android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604` 3 个，仓库 `container/gnome-extensions/` 共 4 个，另含 `capslock-led@u2604`）安装到 `/usr/share/gnome-shell/extensions/`，执行 `glib-compile-schemas` 与 `dconf update`；若 `/home/ubuntu/.local/share/gnome-shell/extensions/` 中存在这些 UUID 的旧副本，会将其备份为 `.bak-pre-v122` 并让系统级新版本生效，**其他所有用户扩展原样保留**。
-- **v1.1.0 的 `libmutter-18.so.0.0.0` 受保护升级**：仅当 `dpkg-query` 显示 `mutter` 为 `50.x` 且现有文件 SONAME 为 `libmutter-18.so.0` 时，才替换为新版，并把旧文件保留为 `<路径>.bak-pre-v122` 与备份副本；`v1.2.0` 与 `v1.2.1` 已有同版本库，自动跳过。条件不满足时只告警、不替换。
+- 安装 `v1.2.3` 的 `/usr/local/bin/*`、`/usr/local/sbin/xring-card0.sh`、systemd 单元与 drop-in、PipeWire 48 kHz 配置、字体/Chromium/触控板/键盘/dconf/udev/polkit 配置，并叠加最新键盘/触控板桥接（`SO_PEERCRED` 校验、断线重连）与 UX 脚本、更新后的桌面会话回退顺序、`wine-mali`/`panvk-run` PanVK ICD、`u2604-perf-trim.sh` 严格数值校验、`u2604-powersave-agent.sh` active hooks 清理恢复与 `u2604-volume-sync.service` journal 日志配置。
+- 把发布包 payload 内的 u2604 GNOME Shell 扩展（升级脚本动态遍历 payload；核心为 `clock-left@u2604`、`snappy-swipe@u2604` 与 `capslock-led@u2604`，后者 `SocketClient` 超时修复为 2 秒）安装到 `/usr/share/gnome-shell/extensions/`，执行 `glib-compile-schemas` 与 `dconf update`；若 `/home/ubuntu/.local/share/gnome-shell/extensions/` 中存在这些 UUID 的旧副本，会将其备份为 `.bak-pre-v123` 并让系统级新版本生效，**其他所有用户扩展原样保留**。
+- **v1.1.0 的 `libmutter-18.so.0.0.0` 受保护升级**：仅当 `dpkg-query` 显示 `mutter` 为 `50.x` 且现有文件 SONAME 为 `libmutter-18.so` 时，才替换为新版，并把旧文件保留为 `<路径>.bak-pre-v123` 与备份副本；`v1.2.0`、`v1.2.1` 与 `v1.2.2` 已有同版本库，自动跳过。条件不满足时只告警、不替换。
 - 清理 `v1.1.0` 遗留的 `/opt/mali-stack` 与 `u2604-mali-bridge` 服务（移动到备份目录）；旧版 systemd `USER_NS` 执行目录 drop-in **仅在内核 `PIDFD_GET_USER_NAMESPACE` 探测成功时**才移除，否则原样保留以兼容旧 LKM。
-- 写入 `/etc/u2604-release`（`VERSION=1.2.2`、`UPGRADED_FROM=...` 与时间戳）。
+- 写入 `/etc/u2604-release`（`VERSION=1.2.3`、`UPGRADED_FROM=...` 与时间戳）。
 - 重新加载 systemd（同时触发 `u2604-ftun-netns-guard`）、`dconf update`、`fc-cache -f`，启用并重启 `desktop-session.service` 及相关 `u2604-*` 服务。
 
 ### 数据安全承诺
 
 - 不删除、不截断、不重置 `/home/ubuntu` 下的文档、图片、下载、浏览器配置、`.ssh`、代码工程、无关 `.config` 文件；不修改 `/etc/passwd`、`/etc/shadow`、`/etc/group`、`/etc/hostname`、`/etc/machine-id`；不卸载或改动用户自行安装的 APT/Flatpak/Snap 包。
-- 全部被替换的系统文件、旧 `/opt` 目录、旧扩展与旧 `libmutter` 都保存在 `/var/backups/u2604-upgrade-pre-v122/` 中。
+- 全部被替换的系统文件、旧 `/opt` 目录、旧扩展与旧 `libmutter` 都保存在 `/var/backups/u2604-upgrade-pre-v123/` 中。
 - 升级为可逆操作；反复执行 `--apply` 或 `--rollback` 均安全。
 
 ---
@@ -87,16 +92,16 @@ sudo bash u2604-upgrade-to-v122.sh --apply
 
 ```sh
 # 查看当前识别版本、/etc/u2604-release 戳记与备份状态（只读）
-sudo bash u2604-upgrade-to-v122.sh --status
-# 正常输出应包含：Detected : v1.2.2；备份 state=applied
+sudo bash u2604-upgrade-to-v123.sh --status
+# 正常输出应包含：Detected : v1.2.3；备份 state=applied
 
 # 可选：回滚到升级前的精确状态（保留备份，可重复执行）
-sudo bash u2604-upgrade-to-v122.sh --rollback
+sudo bash u2604-upgrade-to-v123.sh --rollback
 
 # 回滚后可再次检查
-sudo bash u2604-upgrade-to-v122.sh --status
+sudo bash u2604-upgrade-to-v123.sh --status
 ```
 
-回滚会再次干净停止桌面与服务、校验无活动映射 `.so`，按逆序把备份目录中的旧 `/opt` 栈、旧文件、旧用户扩展、旧 `libmutter` 与旧 `/etc/u2604-release` 恢复原位，并移除升级时新增的文件/目录（含 `u2604-ftun-netns-guard`）；备份目录 `/var/backups/u2604-upgrade-pre-v122/` 仍然保留（状态标记为 `rolled_back`）。
+回滚会再次干净停止桌面与服务、校验无活动映射 `.so`，按逆序把备份目录中的旧 `/opt` 栈、旧文件、旧用户扩展、旧 `libmutter` 与旧 `/etc/u2604-release` 恢复原位，并移除升级时新增的文件/目录（含 `u2604-ftun-netns-guard`）；备份目录 `/var/backups/u2604-upgrade-pre-v123/` 仍然保留（状态标记为 `rolled_back`）。
 
-> 说明：发布归档内的 `tests/test-upgrader.sh`（A 仓副本：`container/upgrade/test-upgrader.sh`）可在 PC 上离线构造 `v1.1.0` / `v1.2.0` / `v1.2.1` 模拟 rootfs，自动验证 `--status`、`--dry-run` 零写入、`--apply` 全量安装（含 `u2604-ftun-netns-guard` `0755`）、幂等二次 `--apply` 备份不被覆盖、`--rollback` 精确还原以及用户数据/凭据逐字节不变。在 A 仓直接运行时，请先把归档内的 `payload/` 解压到 `container/upgrade/payload/`，或通过 `U2604_UPGRADE_PAYLOAD=/path/to/payload` 指定（`payload/` 含二进制载荷，不纳入仓库跟踪）。
+> 说明：发布归档内的 `tests/test-upgrader.sh`（A 仓副本：`container/upgrade/test-upgrader.sh`）可在 PC 上离线构造 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` 模拟 rootfs，自动验证 `--status`、`--dry-run` 零写入、`--apply` 全量安装（含 `u2604-ftun-netns-guard` `0755`）、幂等二次 `--apply` 备份不被覆盖、`--rollback` 精确还原以及用户数据/凭据逐字节不变。在 A 仓直接运行时，请先把归档内的 `payload/` 解压到 `container/upgrade/payload/`，或通过 `U2604_UPGRADE_PAYLOAD=/path/to/payload` 指定（`payload/` 含二进制载荷，不纳入仓库跟踪）。

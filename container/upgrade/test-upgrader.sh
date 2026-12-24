@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline simulation test suite for u2604-upgrade-to-v122.sh
-# Builds realistic v1.1.0, v1.2.0, and v1.2.1 mock rootfs trees, verifies dry-run/status
+# Offline simulation test suite for u2604-upgrade-to-v123.sh
+# Builds realistic v1.1.0, v1.2.0, v1.2.1, and v1.2.2 mock rootfs trees, verifies dry-run/status
 # make zero mutations, apply upgrades every managed path, idempotent re-apply
 # preserves the backup, rollback restores exact pre-upgrade state, and all
 # sentinel user files / credentials stay byte-identical.
@@ -10,10 +10,10 @@ SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 STAGE_DIR=$(CDPATH='' cd -- "$SELF_DIR/.." && pwd)
 if [ -n "${U2604_UPGRADE_SCRIPT:-}" ]; then
     UPGRADER=$U2604_UPGRADE_SCRIPT
-elif [ -x "$SELF_DIR/u2604-upgrade-to-v122.sh" ]; then
-    UPGRADER="$SELF_DIR/u2604-upgrade-to-v122.sh"
+elif [ -x "$SELF_DIR/u2604-upgrade-to-v123.sh" ]; then
+    UPGRADER="$SELF_DIR/u2604-upgrade-to-v123.sh"
 else
-    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v122.sh"
+    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v123.sh"
 fi
 
 if [ -n "${U2604_UPGRADE_PAYLOAD:-}" ]; then
@@ -237,10 +237,20 @@ EOF
         printf 'Serilog config\n' > "$root/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf"
         printf 'DEBUG=1\n' > "$root/etc/ubuntu2604-kbd.conf"
         printf '[Sleep]\nAllowSuspend=yes\n' > "$root/etc/systemd/sleep.conf.d/99-container.conf"
-        if [ "$version" = "v1.2.1" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ]; then
             printf '#!/bin/sh\necho old-electron-run\n' > "$root/usr/local/bin/u2604-electron-run"
             chmod 0755 "$root/usr/local/bin/u2604-electron-run"
+        fi
+        if [ "$version" = "v1.2.1" ]; then
             printf 'VERSION=1.2.1\nUPGRADED_FROM=v1.2.0\nUPGRADED_AT=2026-12-19T00:00:00Z\n' > "$root/etc/u2604-release"
+            chmod 0644 "$root/etc/u2604-release"
+        fi
+        if [ "$version" = "v1.2.2" ]; then
+            mkdir -p "$root/usr/local/lib/systemd/system-generators"
+            cp -a -- "$P_ROOT/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard" \
+                "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
+            chmod 0755 "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
+            printf 'VERSION=1.2.2\nUPGRADED_FROM=v1.2.1\nUPGRADED_AT=2026-12-24T00:00:00Z\n' > "$root/etc/u2604-release"
             chmod 0644 "$root/etc/u2604-release"
         fi
     fi
@@ -260,13 +270,13 @@ verify_full_apply() {
     local root=$1 version=$2
     local pre_dir=$3
     local manifest="$P_MANIFEST"
-    local payload_only="$root/var/backups/u2604-upgrade-pre-v122"
+    local payload_only="$root/var/backups/u2604-upgrade-pre-v123"
     local rel typ src dst
 
     # Stacks exact
     local name
     for name in u2604-panvk u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp; do
-        check_tree_equal "/opt/$name exact v1.2.2 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
+        check_tree_equal "/opt/$name exact v1.2.3 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
     done
 
     # Every non-stack, non-mutter manifest entry installed
@@ -298,19 +308,19 @@ verify_full_apply() {
 
     # libmutter guarded upgrade
     if [ "$version" = "v1.1.0" ]; then
-        check "libmutter upgraded to v1.2.2 bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
-        check "libmutter .bak-pre-v122 sibling created" test -f "$root/$MUTTER_REL.bak-pre-v122"
-        check "libmutter .bak-pre-v122 matches old pre-upgrade file" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL.bak-pre-v122"
+        check "libmutter upgraded to v1.2.3 bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
+        check "libmutter .bak-pre-v123 sibling created" test -f "$root/$MUTTER_REL.bak-pre-v123"
+        check "libmutter .bak-pre-v123 matches old pre-upgrade file" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL.bak-pre-v123"
     else
         check "libmutter unchanged $version bytes" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL"
-        check "libmutter no .bak-pre-v122 needed on $version" test ! -e "$root/$MUTTER_REL.bak-pre-v122"
+        check "libmutter no .bak-pre-v123 needed on $version" test ! -e "$root/$MUTTER_REL.bak-pre-v123"
     fi
 
     # Desktop conf preserved
     check "existing /etc/ubuntu2604-desktop.conf preserved" cmp -s "$pre_dir/etc/ubuntu2604-desktop.conf" "$root/etc/ubuntu2604-desktop.conf"
 
     # Stamp
-    check_contains "stamp VERSION=1.2.2" "$root/etc/u2604-release" "VERSION=1.2.2"
+    check_contains "stamp VERSION=1.2.3" "$root/etc/u2604-release" "VERSION=1.2.3"
     check_contains "stamp UPGRADED_FROM=$version" "$root/etc/u2604-release" "UPGRADED_FROM=$version"
     check_contains "stamp has timestamp" "$root/etc/u2604-release" "UPGRADED_AT="
 
@@ -330,8 +340,8 @@ verify_full_apply() {
     # User extensions
     for uuid in "clock-left@u2604" "snappy-swipe@u2604"; do
         check "old user extension $uuid removed from user dir" test ! -e "$root/home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
-        check "old user extension $uuid backed up as .bak-pre-v122" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v122"
-        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v122/extension.js"
+        check "old user extension $uuid backed up as .bak-pre-v123" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v123"
+        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v123/extension.js"
         check "system extension $uuid installed with latest extension.js" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/$uuid/extension.js" "$root/usr/share/gnome-shell/extensions/$uuid/extension.js"
     done
     check "system extension capslock-led@u2604 installed" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js" "$root/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js"
@@ -381,7 +391,7 @@ test_version() {
     # --status
     check "status exits 0" run_upgrader "$out" --status --root "$root"
     check_contains "status detects $version" "$out" "Detected       : $version"
-    check_contains "status reports target v1.2.2" "$out" "Target         : v1.2.2"
+    check_contains "status reports target v1.2.3" "$out" "Target         : v1.2.3"
 
     # --dry-run
     check "dry-run exits 0" run_upgrader "$out" --dry-run --root "$root"
@@ -393,7 +403,7 @@ test_version() {
     check_contains "dry-run --skip-perf-trim honored" "$out2" "skip u2604-perf-trim.sh"
     snapshot_tree "$root" "$snap_after" "" 1
     check "status + dry-run caused 0 rootfs mutations" cmp -s "$snap_before" "$snap_after"
-    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v122"
+    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v123"
 
     # --apply
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
@@ -401,16 +411,16 @@ test_version() {
 
     # --status after upgrade
     check "status after apply exits 0" run_upgrader "$out" --status --root "$root"
-    check_contains "status detects v1.2.2 after apply" "$out" "Detected       : v1.2.2"
+    check_contains "status detects v1.2.3 after apply" "$out" "Detected       : v1.2.3"
     check_contains "status reports backup applied" "$out" "state=applied"
 
     # idempotent second apply -> backup not clobbered
-    local backup="$root/var/backups/u2604-upgrade-pre-v122"
+    local backup="$root/var/backups/u2604-upgrade-pre-v123"
     local backup_snap1="$TMP_ROOT/backup-snap1-$version"
     local backup_snap2="$TMP_ROOT/backup-snap2-$version"
     snapshot_tree "$backup" "$backup_snap1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.2"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.3"
     snapshot_tree "$backup" "$backup_snap2" "" 0
     check "second apply preserved backup untouched" cmp -s "$backup_snap1" "$backup_snap2"
     check "second apply preserved sentinel shadow" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
@@ -423,10 +433,16 @@ test_version() {
     check "rollback restores exact pre-upgrade tree (excluding backup)" cmp -s "$pre" "$post_rb"
     if [ "$version" = "v1.2.1" ]; then
         check "rollback restored v1.2.1 release stamp" grep -q '^VERSION=1.2.1$' "$root/etc/u2604-release"
+    elif [ "$version" = "v1.2.2" ]; then
+        check "rollback restored v1.2.2 release stamp" grep -q '^VERSION=1.2.2$' "$root/etc/u2604-release"
     else
         check "rollback removed release stamp" test ! -e "$root/etc/u2604-release"
     fi
-    check "rollback removed ftun netns systemd generator" test ! -e "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
+    if [ "$version" = "v1.2.2" ]; then
+        check "rollback kept pre-existing ftun netns systemd generator" test -x "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
+    else
+        check "rollback removed ftun netns systemd generator" test ! -e "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
+    fi
     check "rollback restored shadow bytes" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
     check "rollback restored user extensions" cmp -s "$ref/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js" "$root/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js"
     check "rollback backup state=rolled_back" grep -q '^STATE=rolled_back$' "$backup/state"
@@ -459,11 +475,11 @@ test_guard_and_userns() {
     check_eq "apply with 51.x mutter + probe override exits 0" "0" "$guard_rc"
     check_contains "guard warning printed for mutter 51.x" "$out" "skipping guarded libmutter upgrade"
     check "libmutter target untouched when guard fails" test "$old_mutter_sha" = "$(sha_of "$root/$MUTTER_REL")"
-    check "no .bak-pre-v122 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v122"
+    check "no .bak-pre-v123 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v123"
     check "userns drop-in removed when probe OK" test ! -e "$root/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
-    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v122/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
+    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v123/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
     check "userns tmpfiles removed when probe OK" test ! -e "$root/etc/tmpfiles.d/droidspaces-exec-directories.conf"
-    check_contains "stamp still v1.2.2 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.2"
+    check_contains "stamp still v1.2.3 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.3"
 
     check "rollback after guard/probe test exits 0" bash "$UPGRADER" --rollback --root "$root" >"$out" 2>&1
     local post="$TMP_ROOT/post-guard"
@@ -483,6 +499,7 @@ main() {
     test_version "v1.1.0"
     test_version "v1.2.0"
     test_version "v1.2.1"
+    test_version "v1.2.2"
     test_guard_and_userns
     printf '\n================ SUMMARY ================\n'
     printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
