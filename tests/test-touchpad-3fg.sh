@@ -316,6 +316,7 @@ if gcc -O2 -Wall -Wextra -Werror -I"$HOST" -I"$CONT" -o "$WORK/grabd" \
     done
     if echo 101 > "/proc/$ANLAND_PID/oom_score_adj" 2>/dev/null; then
         U2604_BACKLIGHT_PATH="$WORK/backlight" \
+        U2604_ALLOW_NONROOT_TEST=1 \
             "$WORK/grabd" --socket "$WORK/tp.sock" --ctl "$WORK/tp-ctl.sock" \
             --log "$WORK/grabd.log" --pidfile "$WORK/grabd.pid" \
             >/dev/null 2>&1 &

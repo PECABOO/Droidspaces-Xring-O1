@@ -42,8 +42,9 @@ echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
-OUT="$SOCK_DIR/gpufreq-boost.out"
-LOG="$SOCK_DIR/gpufreq-boost-supervisor.log"
+RUN_DIR=${U2604_GPUFREQ_WD_RUN_DIR:-$PERSIST/run}
+OUT="$RUN_DIR/gpufreq-boost.out"
+LOG="$RUN_DIR/gpufreq-boost-supervisor.log"
 WDLOCK="$PERSIST/gpufreq-boost-watchdog.lock"
 WDPID="$PERSIST/gpufreq-boost-wd.pid"
 SUPLOCK="$PERSIST/gpufreq-boost.lock"
@@ -51,7 +52,9 @@ STOPMARK="$PERSIST/gpufreq-boost.stopping"
 SUP="$PERSIST/gpufreq-boost-supervisor.sh"
 SELF=gpufreq-boost-watchdog.sh
 
-mkdir -p "$SOCK_DIR" 2>/dev/null
+mkdir -p "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
+chmod 0700 "$RUN_DIR" 2>/dev/null
+chmod 1777 "$SOCK_DIR" 2>/dev/null
 
 log() {
     if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then

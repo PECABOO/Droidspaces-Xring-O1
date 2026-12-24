@@ -15,13 +15,16 @@ echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
+RUN_DIR=${U2604_KBD_SUP_RUN_DIR:-$PERSIST/run}
 SOCK="$SOCK_DIR/kbd.sock"
 CTL="$SOCK_DIR/kbd-ctl.sock"
 BIN="$PERSIST/u2604-kbd-grabd"
-LOG="$SOCK_DIR/kbdd.log"
+LOG="$RUN_DIR/kbdd.log"
+OUT="$RUN_DIR/kbdd.out"
 
-mkdir -p "$SOCK_DIR"
-chmod 0777 "$SOCK_DIR"
+mkdir -p "$SOCK_DIR" "$RUN_DIR"
+chmod 0700 "$RUN_DIR"
+chmod 1777 "$SOCK_DIR"
 
 echo $$ > "$PERSIST/kbd-sup.pid"
 
@@ -53,7 +56,7 @@ while [ "$STOP" = "0" ]; do
 
     "$BIN" --socket "$SOCK" --ctl "$CTL" --log "$LOG" \
         --pidfile "$PERSIST/kbd.pid" --enabled 1 \
-        </dev/null >>"$SOCK_DIR/kbdd.out" 2>&1 &
+        </dev/null >>"$OUT" 2>&1 &
     P=$!
 
     echo "$P" > "$PERSIST/kbd.pid"
@@ -64,8 +67,8 @@ while [ "$STOP" = "0" ]; do
     _i=0
     while [ $_i -lt 20 ]; do
         if [ -S "$SOCK" ] && [ -S "$CTL" ]; then
-            chmod 0666 "$SOCK" 2>/dev/null
-            chmod 0666 "$CTL" 2>/dev/null
+            chmod 0600 "$SOCK" 2>/dev/null
+            chmod 0600 "$CTL" 2>/dev/null
             break
         fi
         sleep 0.2

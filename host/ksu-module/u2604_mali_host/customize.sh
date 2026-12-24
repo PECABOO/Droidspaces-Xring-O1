@@ -7,7 +7,7 @@ ui_print "- u2604_mali_host v1.2.2: installing host payload"
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
-chmod 0777 "$SOCK_DIR"
+chmod 1777 "$SOCK_DIR"
 # gpufreq-boost-watchdog.sh is the level-2 guard and must be present: service.sh
 # prefers it over the bare supervisor, and the supervisor re-spawns it whenever it
 # finds no live guard. Omitting it here silently degrades the three-layer chain

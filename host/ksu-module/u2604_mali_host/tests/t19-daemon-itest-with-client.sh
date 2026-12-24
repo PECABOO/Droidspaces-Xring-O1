@@ -33,6 +33,9 @@ BIN_DIR=${BIN_DIR:?set BIN_DIR to the directory holding the x86 daemon binaries}
 KBD_BIN=${KBD_BIN:-$BIN_DIR/u2604-kbd-grabd}
 TP_BIN=${TP_BIN:-$BIN_DIR/u2604-touchpad-grabd}
 WORK=${WORK:-/tmp/t19-daemon-itest}
+# PC-side unprivileged harness: allow the daemons' test-only peer-credential
+# opt-in so uid 1000 clients can connect to temp sockets under $WORK.
+export U2604_ALLOW_NONROOT_TEST=1
 
 FAIL=0
 PASS=0

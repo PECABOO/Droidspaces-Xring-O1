@@ -240,9 +240,23 @@ static bool write_ll_raw(const char *path, long long val) {
     if (fd < 0) return false;
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%lld\n", val);
-    ssize_t n = write(fd, buf, (size_t)len);
+    size_t off = 0;
+    bool ok = (len > 0 && (size_t)len < sizeof(buf));
+    while (ok && off < (size_t)len) {
+        ssize_t n = write(fd, buf + off, (size_t)len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        off += (size_t)n;
+    }
     close(fd);
-    return n > 0;
+    return ok && off == (size_t)len;
 }
 
 static bool write_sysfs(const char *suffix, long long val) {
@@ -323,9 +337,15 @@ static bool read_battery_temp(const char *zone_path, long long *out_mc) {
  * trips it stays latched until both sensors fall below the resume threshold,
  * preventing rapid BOOST_HIGH<->BOOST_MED flapping right at the trip point. */
 static bool thermal_high_allowed(long long gpu_mc, long long shell_mc, bool *latched) {
+    /* Sensor read failure is fail-closed: keep/enter the latch and never
+     * allow a boost state that depends on a missing temperature. */
+    if (gpu_mc < 0 || shell_mc < 0) {
+        *latched = true;
+        return false;
+    }
     if (*latched) {
-        if (gpu_mc >= 0 && gpu_mc < GPU_TEMP_HIGH_RESUME_MC &&
-            shell_mc >= 0 && shell_mc < SHELL_TEMP_HIGH_RESUME_MC) {
+        if (gpu_mc < GPU_TEMP_HIGH_RESUME_MC &&
+            shell_mc < SHELL_TEMP_HIGH_RESUME_MC) {
             *latched = false;
         } else {
             return false;
@@ -339,9 +359,13 @@ static bool thermal_high_allowed(long long gpu_mc, long long shell_mc, bool *lat
 }
 
 static bool thermal_med_allowed(long long gpu_mc, long long shell_mc, bool *latched) {
+    if (gpu_mc < 0 || shell_mc < 0) {
+        *latched = true;
+        return false;
+    }
     if (*latched) {
-        if (gpu_mc >= 0 && gpu_mc < GPU_TEMP_MED_RESUME_MC &&
-            shell_mc >= 0 && shell_mc < SHELL_TEMP_MED_RESUME_MC) {
+        if (gpu_mc < GPU_TEMP_MED_RESUME_MC &&
+            shell_mc < SHELL_TEMP_MED_RESUME_MC) {
             *latched = false;
         } else {
             return false;
@@ -359,13 +383,16 @@ static const char *update_hard_guard(bool soc_valid, long long soc_mc,
                                      bool *latched) {
     bool trip = (soc_valid && soc_mc >= SOC_TEMP_FAIL_MC) ||
                 (batt_valid && batt_mc >= BATT_TEMP_FAIL_MC);
-    bool safe = (!soc_valid || soc_mc <= SOC_TEMP_RESUME_MC) &&
-                (!batt_valid || batt_mc <= BATT_TEMP_RESUME_MC);
-    if (trip) *latched = true;
+    bool both_valid = soc_valid && batt_valid;
+    bool safe = both_valid && soc_mc <= SOC_TEMP_RESUME_MC &&
+                batt_mc <= BATT_TEMP_RESUME_MC;
+    /* A failed sensor read must never clear a latched guard (fail-closed). */
+    if (trip || !both_valid) *latched = true;
     else if (safe) *latched = false;
     if (*latched) {
         if (soc_valid && soc_mc > SOC_TEMP_RESUME_MC) return "soc";
         if (batt_valid && batt_mc > BATT_TEMP_RESUME_MC) return "batt";
+        if (!both_valid) return "sensor";
         return "hard_guard";
     }
     return "none";
@@ -442,65 +469,65 @@ static void apply_hw(long long dvfs_period, long long user_valid, long long user
     /* When unlocking 1200 MHz, raise limit & max_freq BEFORE setting user_freq. */
     if (unlock_1200) {
         if (g_has_gpu_limit && g_cur_glimit != want_glimit) {
-            write_sysfs(PATH_GPU_LIMIT, want_glimit);
-            g_cur_glimit = want_glimit;
+            if (write_sysfs(PATH_GPU_LIMIT, want_glimit))
+                g_cur_glimit = want_glimit;
         }
         if (g_cur_gmax != want_gmax) {
-            write_sysfs(PATH_MAX_FREQ, want_gmax);
-            g_cur_gmax = want_gmax;
+            if (write_sysfs(PATH_MAX_FREQ, want_gmax))
+                g_cur_gmax = want_gmax;
         }
     }
 
     if (user_valid == 0) {
         if (g_cur_uvalid != 0) {
-            write_sysfs(PATH_USER_VALID, 0);
-            g_cur_uvalid = 0;
+            if (write_sysfs(PATH_USER_VALID, 0))
+                g_cur_uvalid = 0;
         }
         if (g_cur_ufreq != 0) {
-            write_sysfs(PATH_USER_FREQ, 0);
-            g_cur_ufreq = 0;
+            if (write_sysfs(PATH_USER_FREQ, 0))
+                g_cur_ufreq = 0;
         }
     } else {
         if (g_cur_ufreq != user_freq) {
-            write_sysfs(PATH_USER_FREQ, user_freq);
-            g_cur_ufreq = user_freq;
+            if (write_sysfs(PATH_USER_FREQ, user_freq))
+                g_cur_ufreq = user_freq;
         }
         if (g_cur_uvalid != 1) {
-            write_sysfs(PATH_USER_VALID, 1);
-            g_cur_uvalid = 1;
+            if (write_sysfs(PATH_USER_VALID, 1))
+                g_cur_uvalid = 1;
         }
     }
 
     /* When locking back to stock 960 MHz ceiling, restore limit & max_freq AFTER lowering user_freq. */
     if (!unlock_1200) {
         if (g_has_gpu_limit && g_cur_glimit != want_glimit) {
-            write_sysfs(PATH_GPU_LIMIT, want_glimit);
-            g_cur_glimit = want_glimit;
+            if (write_sysfs(PATH_GPU_LIMIT, want_glimit))
+                g_cur_glimit = want_glimit;
         }
         if (g_cur_gmax != want_gmax) {
-            write_sysfs(PATH_MAX_FREQ, want_gmax);
-            g_cur_gmax = want_gmax;
+            if (write_sysfs(PATH_MAX_FREQ, want_gmax))
+                g_cur_gmax = want_gmax;
         }
     }
 
     if (g_cur_dvfs != dvfs_period) {
-        write_sysfs(PATH_DVFS_PERIOD, dvfs_period);
-        g_cur_dvfs = dvfs_period;
+        if (write_sysfs(PATH_DVFS_PERIOD, dvfs_period))
+            g_cur_dvfs = dvfs_period;
     }
 
     if (g_has_ddr) {
         long long want_ddr = clamp_ll(ddr_min, g_stock_ddr_min, g_ddr_max_avail);
         if (g_cur_ddr_min != want_ddr) {
-            write_sysfs(PATH_DDR_MIN, want_ddr);
-            g_cur_ddr_min = want_ddr;
+            if (write_sysfs(PATH_DDR_MIN, want_ddr))
+                g_cur_ddr_min = want_ddr;
         }
     }
 
     if (g_has_l3) {
         long long want_l3 = clamp_ll(l3_min, g_stock_l3_min, g_l3_max_avail);
         if (g_cur_l3_min != want_l3) {
-            write_sysfs(PATH_L3_MIN, want_l3);
-            g_cur_l3_min = want_l3;
+            if (write_sysfs(PATH_L3_MIN, want_l3))
+                g_cur_l3_min = want_l3;
         }
     }
 }
@@ -519,10 +546,21 @@ static void restore_stock(void) {
 static void write_status(const char *status_path, const struct status_info *si) {
     if (!status_path || !status_path[0] || !si) return;
     char tmp[PATH_BUF];
-    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", status_path);
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", status_path);
     if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
-    FILE *fp = fopen(tmp, "w");
-    if (!fp) return;
+    /* mkstemp() creates an unpredictable O_EXCL file in the same directory:
+     * a pre-planted symlink/name can never be followed, and the final rename()
+     * atomically replaces the destination itself (never follows it). */
+    int fd = mkstemp(tmp);
+    if (fd < 0) return;
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    (void)fchmod(fd, 0644);
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) {
+        close(fd);
+        unlink(tmp);
+        return;
+    }
     fprintf(fp,
             "version=3.2\n"
             "state=%s\n"
@@ -571,9 +609,17 @@ static void write_status(const char *status_path, const struct status_info *si) 
             (unsigned long long)si->high_entries,
             (unsigned long long)si->thermal_throttles,
             (int)getpid());
-    fclose(fp);
-    chmod(tmp, 0644);
-    rename(tmp, status_path);
+    if (ferror(fp)) {
+        fclose(fp);
+        unlink(tmp);
+        return;
+    }
+    if (fclose(fp) != 0) {
+        unlink(tmp);
+        return;
+    }
+    if (rename(tmp, status_path) != 0)
+        unlink(tmp);
 }
 
 static bool flag_exists(const char *flag1, const char *flag2) {
@@ -800,11 +846,13 @@ int main(int argc, char **argv) {
 
         read_sysfs(PATH_UTIL, &util_raw);
         read_sysfs(PATH_CUR_FREQ, &cur_freq);
-        read_sysfs(PATH_MAX_FREQ, &max_freq);
-        if (g_has_gpu_limit) read_sysfs(PATH_GPU_LIMIT, &gpu_limit);
+        bool max_freq_ok = read_sysfs(PATH_MAX_FREQ, &max_freq);
+        bool gpu_limit_ok = false;
+        if (g_has_gpu_limit)
+            gpu_limit_ok = read_sysfs(PATH_GPU_LIMIT, &gpu_limit);
         if (st == ST_BOOST_HIGH) {
-            if (g_has_gpu_limit) g_cur_glimit = gpu_limit;
-            g_cur_gmax = max_freq;
+            if (gpu_limit_ok) g_cur_glimit = gpu_limit;
+            if (max_freq_ok) g_cur_gmax = max_freq;
         }
         if (g_has_ddr) read_sysfs(PATH_DDR_CUR, &ddr_cur);
         if (g_has_l3) read_sysfs(PATH_L3_CUR, &l3_cur);
@@ -819,13 +867,16 @@ int main(int argc, char **argv) {
         enum boost_state prev = st;
         const char *guard_reason = hard_reason;
 
+        bool thermal_sensor_invalid = !gpu_temp_ok || !shell_temp_ok;
         bool thermal_cutoff = (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC) ||
                               (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC);
-        bool thermal_recovered = (!gpu_temp_ok || gpu_temp < GPU_TEMP_RECOVER_MC) &&
-                                 (!shell_temp_ok || shell_temp < SHELL_TEMP_RECOVER_MC);
+        bool thermal_recovered = gpu_temp_ok && shell_temp_ok &&
+                                 gpu_temp < GPU_TEMP_RECOVER_MC &&
+                                 shell_temp < SHELL_TEMP_RECOVER_MC;
         bool high_ok = thermal_high_allowed(gpu_temp, shell_temp, &tl.high);
         bool med_ok = thermal_med_allowed(gpu_temp, shell_temp, &tl.med);
-        bool guard_block = hard_guard_latched || thermal_cutoff;
+        bool guard_block = hard_guard_latched || thermal_cutoff ||
+                           thermal_sensor_invalid;
 
         if (disabled) {
             st = ST_DISABLED;
@@ -842,7 +893,9 @@ int main(int argc, char **argv) {
             act_streak = med_streak = high_streak = 0;
             low_since_ms = 0;
             if (!hard_guard_latched) {
-                if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
+                if (thermal_sensor_invalid)
+                    guard_reason = "sensor";
+                else if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
                     guard_reason = "gpu";
                 else if (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC)
                     guard_reason = "shell";
@@ -857,7 +910,9 @@ int main(int argc, char **argv) {
                     tl.high = false;
                     tl.med = false;
                 } else {
-                    if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
+                    if (thermal_sensor_invalid)
+                        guard_reason = "sensor";
+                    else if (gpu_temp_ok && gpu_temp >= GPU_TEMP_CUTOFF_MC)
                         guard_reason = "gpu";
                     else if (shell_temp_ok && shell_temp >= SHELL_TEMP_CUTOFF_MC)
                         guard_reason = "shell";

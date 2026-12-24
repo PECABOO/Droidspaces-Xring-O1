@@ -99,7 +99,7 @@ printf '   mirror  : %s\n' "$MIRROR"
 # -------------------------------------------- 1. sparse image + ext4 + label
 say "creating ${SIZE_GB}G sparse ext4 image"
 mkdir -p "$CTR_DIR" "$MNT" "$SOCK_HOST"
-chmod 777 "$SOCK_HOST"
+chmod 1777 "$SOCK_HOST"
 
 if [ -f "$IMG" ]; then
     die "$IMG already exists; refusing to overwrite (remove it by hand if intended)"

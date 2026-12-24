@@ -29,9 +29,10 @@
 # Mirrors the pidfile + /proc/<pid>/cmdline convention of the other
 # brightness-supervisor.sh and touchpad-grab-supervisor.sh.
 
-PERSIST=/data/adb/u2604-mali-host
-SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
-LOG="$SOCK_DIR/anland-sock-watch.log"
+PERSIST=${U2604_AW_PERSIST:-/data/adb/u2604-mali-host}
+SOCK_DIR=${U2604_AW_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
+RUN_DIR=${U2604_AW_RUN_DIR:-$PERSIST/run}
+LOG="$RUN_DIR/anland-sock-watch.log"
 LOG_MAX=262144
 
 CTR=ubuntu2604
@@ -45,11 +46,15 @@ LINK_CTX=u:object_r:shell_data_file:s0
 
 POLL=2
 
+mkdir -p "$PERSIST" "$RUN_DIR" "$SOCK_DIR" 2>/dev/null
+chmod 0700 "$RUN_DIR" 2>/dev/null
+chmod 1777 "$SOCK_DIR" 2>/dev/null
+
 # Zero-fork sleep for the idle loop, same technique as the host gate: toybox
 # `sleep` exec reads the 254 KB dynamic-linker config on every fork, which
 # turns this watcher's 2 s poll into ~130 KB/s of rchar.  mksh's builtin
 # `read -t` on an idle FIFO has zero forks; shells without it fall back.
-AW_TICK=$SOCK_DIR/anland-watch.tick
+AW_TICK=$RUN_DIR/anland-watch.tick
 AW_READ_T=0
 [ -p "$AW_TICK" ] || {
     rm -f "$AW_TICK" 2>/dev/null
@@ -70,9 +75,6 @@ watch_sleep() {
     fi
 }
 
-mkdir -p "$SOCK_DIR" 2>/dev/null
-chmod 0777 "$SOCK_DIR" 2>/dev/null
-
 # --- single instance -------------------------------------------------------
 # service.sh already guards on the pidfile, but the watcher can also be started
 # by hand; refuse to run twice so two copies never fight over the aliases.
@@ -86,7 +88,8 @@ fi
 echo $$ > "$PERSIST/anland-sock-watch.pid"
 
 STOP=0
-trap 'STOP=1; [ "$(cat "$PERSIST/anland-sock-watch.pid" 2>/dev/null)" = "$$" ] && rm -f "$PERSIST/anland-sock-watch.pid"; exit 0' TERM INT HUP
+trap 'STOP=1; [ "$(cat "$PERSIST/anland-sock-watch.pid" 2>/dev/null)" = "$$" ] && rm -f "$PERSIST/anland-sock-watch.pid"; exit 0' TERM INT
+trap '' HUP QUIT PIPE
 
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"

@@ -97,6 +97,34 @@ static int g_logfd = -1;
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_sockpath = DEFAULT_SOCKET;
 
+/* ----------------------------------------------------------- peer security */
+
+/*
+ * Container-side callers are uid 1000 (GNOME Shell / the brightness extension)
+ * and root.  Android third-party apps run as uid >= 10000 and must never be
+ * able to drive panel brightness or the Android volume behind our back.
+ */
+static int allow_nonroot_test(void)
+{
+    const char *e = getenv("U2604_ALLOW_NONROOT_TEST");
+
+    return e && strcmp(e, "1") == 0;
+}
+
+static int peer_uid_allowed(int fd, uid_t *uid_out)
+{
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+        return 0;
+    if (uid_out)
+        *uid_out = cred.uid;
+    if (allow_nonroot_test())
+        return 1;
+    return cred.uid == 0 || cred.uid == 1000;
+}
+
 /* ------------------------------------------------------------------ logging */
 
 static void logmsg(const char *fmt, ...)
@@ -146,6 +174,7 @@ static int run_capture(char *const argv[], char *out, size_t outsz)
     int pfd[2];
     pid_t pid;
     size_t used = 0;
+    char sink[256];
     struct timespec start, now;
     int status = 0;
 
@@ -217,12 +246,23 @@ static int run_capture(char *const argv[], char *out, size_t outsz)
         if (pr == 0)
             break;
 
-        r = read(pfd[0], (out && used + 1 < outsz) ? out + used : NULL,
-                 (out && used + 1 < outsz) ? outsz - used - 1 : 0);
+        /*
+         * When the caller does not want the output (or the buffer is full),
+         * keep draining into a stack sink.  Passing a 0-length read used to
+         * return 0 immediately and close the read end while the child still
+         * wrote to stdout, killing it with SIGPIPE.
+         */
+        if (out && used + 1 < outsz) {
+            r = read(pfd[0], out + used, outsz - used - 1);
+        } else {
+            r = read(pfd[0], sink, sizeof(sink));
+        }
         if (r > 0) {
-            used += (size_t)r;
-            if (out && used < outsz)
-                out[used] = '\0';
+            if (out && used + 1 < outsz) {
+                used += (size_t)r;
+                if (used < outsz)
+                    out[used] = '\0';
+            }
             continue;
         }
         if (r == 0)
@@ -460,7 +500,9 @@ static int vol_query(int *raw, int *maxout)
                     r += strlen("range [");
                     {
                         char *comma = strchr(r, '.');
-                        if (comma) {
+                        /* The expected form is "[0..<MAX>]".  A truncated
+                         * "...[0." must not make comma + 2 read past NUL. */
+                        if (comma && comma[1] == '.') {
                             long pmax = strtol(comma + 2, &end, 10);
                             if (end != comma + 2 && errno != ERANGE &&
                                 pmax >= 0 && pmax <= VOL_MAX_MAX)
@@ -574,14 +616,40 @@ static void handle_client(int fd)
     size_t used = 0;
     char reply[MAX_CMD];
     struct timeval tv = { .tv_sec = IO_TIMEOUT_SEC, .tv_usec = 0 };
+    struct timespec t_start, t_now;
     ssize_t n;
 
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-    /* Read one line (or up to MAX_CMD-1 bytes). */
+    /*
+     * Read one line (or up to MAX_CMD-1 bytes) with a single overall
+     * deadline.  A stalled peer that sends one byte every second must not pin
+     * the single-threaded daemon indefinitely.
+     */
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
     while (used < sizeof(cmd) - 1) {
+        struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
+        long elapsed_ms;
+        int remain_ms, pr;
+
+        clock_gettime(CLOCK_MONOTONIC, &t_now);
+        elapsed_ms = (t_now.tv_sec - t_start.tv_sec) * 1000L +
+                     (t_now.tv_nsec - t_start.tv_nsec) / 1000000L;
+        remain_ms = IO_TIMEOUT_SEC * 1000 - (int)elapsed_ms;
+        if (remain_ms <= 0)
+            break;
+        pr = poll(&p, 1, remain_ms);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (pr == 0)
+            break;
         n = recv(fd, cmd + used, sizeof(cmd) - 1 - used, 0);
+        if (n < 0 && errno == EINTR)
+            continue;
         if (n <= 0)
             break;
         used += (size_t)n;
@@ -677,6 +745,10 @@ static void handle_client(int fd)
             snprintf(reply, sizeof(reply), "ERR bad number\n");
             goto send;
         }
+        if (d > 1000)
+            d = 1000;
+        if (d < -1000)
+            d = -1000;
         if (get_pct(&cur) != 0) {
             snprintf(reply, sizeof(reply), "ERR get-brightness failed\n");
             goto send;
@@ -775,6 +847,10 @@ static void handle_client(int fd)
             snprintf(reply, sizeof(reply), "ERR bad number\n");
             goto send;
         }
+        if (d > 1000)
+            d = 1000;
+        if (d < -1000)
+            d = -1000;
 
         if (vol_query(&cur, &curmax) != 0) {
             logmsg("VOLDELTA: query failed");
@@ -946,7 +1022,7 @@ int main(int argc, char **argv)
     move_to_root_cgroup();
     set_oom_score_adj(0);
 
-    lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (lfd < 0) {
         logmsg("socket() failed: %s", strerror(errno));
         fprintf(stderr, "socket() failed: %s\n", strerror(errno));
@@ -1020,6 +1096,16 @@ int main(int argc, char **argv)
                     break;
                 logmsg("accept() failed: %s", strerror(errno));
                 break;
+            }
+            {
+                uid_t peer_uid = (uid_t)-1;
+
+                if (!peer_uid_allowed(cfd, &peer_uid)) {
+                    logmsg("rejected connection from uid %u",
+                           (unsigned)peer_uid);
+                    close(cfd);
+                    continue;
+                }
             }
             handle_client(cfd);
             close(cfd);

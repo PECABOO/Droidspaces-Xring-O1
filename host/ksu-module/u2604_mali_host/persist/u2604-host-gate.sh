@@ -22,18 +22,20 @@
 
 PERSIST=${U2604_GATE_PERSIST:-/data/adb/u2604-mali-host}
 SOCK_DIR=${U2604_GATE_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
+RUN_DIR=${U2604_GATE_RUN_DIR:-$PERSIST/run}
 DS_PID_FILE=${U2604_GATE_DS_PIDFILE:-/data/local/Droidspaces/Pids/ubuntu2604.pid}
 DS_MOUNT=${U2604_GATE_DS_MOUNT:-/mnt/Droidspaces/ubuntu2604/proc/1}
 GATE_POLL=${U2604_GATE_POLL:-3}
 
 PIDFILE=$PERSIST/u2604-host-gate.pid
-LOG=$SOCK_DIR/host-gate.log
-GATE_FIFO=$SOCK_DIR/host-gate.tick
+LOG=$RUN_DIR/host-gate.log
+GATE_FIFO=$RUN_DIR/host-gate.tick
 LOG_MAX=262144
 SELF=u2604-host-gate.sh
 
-mkdir -p "$PERSIST" "$SOCK_DIR" 2>/dev/null
-chmod 0777 "$SOCK_DIR" 2>/dev/null
+mkdir -p "$PERSIST" "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
+chmod 0700 "$RUN_DIR" 2>/dev/null
+chmod 1777 "$SOCK_DIR" 2>/dev/null
 
 # The idle sleep must not fork: on Android a toybox `sleep` exec reads the
 # 254 KB dynamic-linker config on every fork, which is accounted to this
@@ -119,11 +121,50 @@ stop_pidfile() {
 # can otherwise be raced by a freshly spawned daemon / container bridge right
 # after a stop -> start, which is exactly the path where a direct restart
 # (daemons kept alive) behaves differently. Only files that are sockets are
-# touched, and only after the owning daemon has been stopped.
+# touched, and never while the owning daemon is still alive (so a re-entrant
+# --start-all cannot unlink a live listener).
+socket_owner_alive() {
+    _so_cs=$1
+    _so_pat=""
+    _so_pf=""
+    case "$_so_cs" in
+        touchpad.sock|touchpad-ctl.sock)
+            _so_pat=u2604-touchpad-grabd; _so_pf=touchpad.pid ;;
+        kbd.sock|kbd-ctl.sock)
+            _so_pat=u2604-kbd-grabd; _so_pf=kbd.pid ;;
+        brightness.sock)
+            _so_pat=u2604-brightnessd; _so_pf=brightness.pid ;;
+        mali.sock)
+            _so_pat=u2604-mali-bridge; _so_pf=server.pid ;;
+    esac
+    if [ -n "$_so_pat" ]; then
+        _so_pid=$(cat "$PERSIST/$_so_pf" 2>/dev/null)
+        case "$_so_pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ -d "/proc/$_so_pid" ] && \
+                   grep -q "$_so_pat" "/proc/$_so_pid/cmdline" 2>/dev/null; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    # Belt-and-braces: a socket currently in LISTEN state in /proc/net/unix
+    # belongs to a live process even if its pidfile is missing/mismatched.
+    if [ -r /proc/net/unix ] && \
+       awk -v p="$SOCK_DIR/$_so_cs" \
+           '$NF == p && $(NF - 2) == "01" { f = 1 } END { exit f ? 0 : 1 }' \
+           /proc/net/unix 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
 clean_stale_sockets() {
     for _cs in touchpad.sock touchpad-ctl.sock kbd.sock kbd-ctl.sock \
                brightness.sock mali.sock kbd-caps.sock; do
         if [ -S "$SOCK_DIR/$_cs" ]; then
+            socket_owner_alive "$_cs" && continue
             rm -f "$SOCK_DIR/$_cs" 2>/dev/null
         fi
     done
@@ -172,9 +213,11 @@ start_guarded() {
 }
 
 start_all() {
-    mkdir -p "$SOCK_DIR" 2>/dev/null
-    chmod 0777 "$SOCK_DIR" 2>/dev/null
-    # Belt-and-braces: never leave a stale socket inode from a dead daemon.
+    mkdir -p "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
+    chmod 0700 "$RUN_DIR" 2>/dev/null
+    chmod 1777 "$SOCK_DIR" 2>/dev/null
+    # Never leave a stale socket inode from a dead daemon; live listeners are
+    # preserved by clean_stale_sockets() so re-running --start-all is safe.
     clean_stale_sockets
 
     [ -x "$PERSIST/anland-sock-watch.sh" ] && \

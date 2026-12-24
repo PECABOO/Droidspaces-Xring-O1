@@ -16,6 +16,9 @@
 # shellcheck shell=sh
 
 BIN_DIR=${BIN_DIR:?set BIN_DIR to the directory holding the x86 test binaries}
+# These unit tests run the real daemons unprivileged on the PC; the socket
+# SO_PEERCRED guard has an explicit opt-in for exactly this harness.
+export U2604_ALLOW_NONROOT_TEST=1
 
 PASS=0
 FAIL=0

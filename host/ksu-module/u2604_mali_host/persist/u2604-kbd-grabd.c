@@ -210,6 +210,7 @@ static struct kbd_slot g_slots[U2604_KBD_DEVS_MAX] = {
 static int g_uinput_fd = -1;
 static char g_uinput_devnode[64];   /* /dev/input/eventN of our own device */
 static unsigned long g_uinput_injected;  /* counter, for status/tests */
+static unsigned char g_uinput_held[KEY_CNT]; /* keys currently down on uinput */
 
 /*
  * Caps Lock LED state for the Xiaomi Keyboard collection (slot 0).
@@ -556,6 +557,7 @@ static void uinput_destroy(void)
 		logmsg("UI_DEV_DESTROY failed: %s", strerror(errno));
 	close(g_uinput_fd);
 	g_uinput_fd = -1;
+	memset(g_uinput_held, 0, sizeof(g_uinput_held));
 	logmsg("uinput passthrough destroyed");
 }
 
@@ -589,7 +591,33 @@ static int uinput_emit(uint32_t code, uint32_t value)
 		logmsg("uinput write failed: %s", strerror(errno));
 		return -1;
 	}
+	if (code < KEY_CNT && (value == 0 || value == 1))
+		g_uinput_held[code] = (unsigned char)value;
 	return 0;
+}
+
+/*
+ * Release every HyperOS-routed key still held on our uinput device.  Needed
+ * when the container client disconnects mid-press: the bridge normally sends
+ * the matching value=0, but a crash/SIGKILL leaves the press injected into
+ * HyperOS forever (stuck modifier / shortcut key).
+ */
+static void uinput_release_held(void)
+{
+	unsigned code;
+	int released = 0;
+
+	for (code = 0; code < KEY_CNT; code++) {
+		if (!g_uinput_held[code])
+			continue;
+		g_uinput_held[code] = 0;
+		if (g_uinput_fd >= 0 && uinput_emit(code, 0) == 0) {
+			released++;
+			logmsg("uinput released held key %u", code);
+		}
+	}
+	if (released)
+		logmsg("uinput released %d held key(s)", released);
 }
 
 /* ------------------------------------------------------------------ */
@@ -651,7 +679,12 @@ static int probe_device(const char *path, char *name_out, size_t name_len)
 
 	for (i = 0; i < U2604_KBD_DEVS_MAX; i++) {
 		if (strcmp(name, g_slots[i].want_name) == 0) {
-			snprintf(name_out, name_len, "%s", name);
+			if (name_len > 0) {
+				size_t n = strnlen(name, name_len - 1);
+
+				memcpy(name_out, name, n);
+				name_out[n] = '\0';
+			}
 			return 1;
 		}
 	}
@@ -1174,7 +1207,7 @@ static int led_nanosic_write(int on)
 		sum += pkt[i];
 	pkt[9] = (unsigned char)(sum & 0xFF);
 
-	fd = open(path, O_WRONLY | O_CLOEXEC);
+	fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
 	do {
@@ -1834,7 +1867,7 @@ static void focus_exit_sync_hyperos(void)
 	(void)led_apply_capslock_released(g_ubuntu_capslock, "focus exit");
 }
 
-static int send_msg_with_fd(int sock, const struct u2604_kbd_msg *m, int fd)
+static int send_msg_with_fd(int sock, struct u2604_kbd_msg *m, int fd)
 {
 	struct msghdr msg;
 	struct iovec iov;
@@ -1845,7 +1878,7 @@ static int send_msg_with_fd(int sock, const struct u2604_kbd_msg *m, int fd)
 	memset(&msg, 0, sizeof(msg));
 	memset(cbuf, 0, sizeof(cbuf));
 
-	iov.iov_base = (void *)m;
+	iov.iov_base = m;
 	iov.iov_len = sizeof(*m);
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
@@ -1864,6 +1897,54 @@ static int send_msg_with_fd(int sock, const struct u2604_kbd_msg *m, int fd)
 	if (n < 0)
 		return -1;
 	return (n == (ssize_t)sizeof(*m)) ? 0 : -1;
+}
+
+static void close_all_cmsg_fds(struct msghdr *msg)
+{
+	struct cmsghdr *cm;
+
+	if (!msg || !msg->msg_control)
+		return;
+	for (cm = CMSG_FIRSTHDR(msg); cm; cm = CMSG_NXTHDR(msg, cm)) {
+		size_t nfds, i;
+		unsigned char *data;
+
+		if (cm->cmsg_level != SOL_SOCKET ||
+		    cm->cmsg_type != SCM_RIGHTS)
+			continue;
+		if (cm->cmsg_len < CMSG_LEN(0))
+			continue;
+		nfds = (size_t)(cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		data = (unsigned char *)CMSG_DATA(cm);
+		for (i = 0; i < nfds; i++) {
+			int xfd = -1;
+
+			memcpy(&xfd, data + i * sizeof(int), sizeof(int));
+			if (xfd >= 0)
+				close(xfd);
+		}
+	}
+}
+
+static int allow_nonroot_test(void)
+{
+	const char *e = getenv("U2604_ALLOW_NONROOT_TEST");
+
+	return e && strcmp(e, "1") == 0;
+}
+
+static int peer_uid_allowed(int fd, uid_t *uid_out)
+{
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+		return 0;
+	if (uid_out)
+		*uid_out = cred.uid;
+	if (allow_nonroot_test())
+		return 1;
+	return cred.uid == 0;
 }
 
 static void fill_dev_fields(struct u2604_kbd_msg *m, int s)
@@ -1985,6 +2066,7 @@ static void do_ungrab_all(const char *why)
 
 	for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
 		slot_release(s, why);
+	uinput_release_held();
 	/* Belt and braces: even if a slot was already released, make sure the
 	 * container has dropped every key it thinks is held. */
 	send_release_all();
@@ -2002,6 +2084,7 @@ static void do_ungrab_all_focus_exit(const char *why)
 
 	for (s = 0; s < U2604_KBD_DEVS_MAX; s++)
 		slot_release_ex(s, why, 0);
+	uinput_release_held();
 	send_release_all();
 	focus_exit_sync_hyperos();
 }
@@ -2356,7 +2439,7 @@ static int make_unix_socket(const char *path, int type, int backlog)
 		close(fd);
 		return -1;
 	}
-	(void)chmod(path, 0666);
+	(void)chmod(path, 0600);
 
 	if (listen(fd, backlog) < 0) {
 		logmsg("listen(%s) failed: %s", path, strerror(errno));
@@ -2491,6 +2574,7 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, SIG_IGN);
 
 	/* T19 focus resolution: full-screen fast path + small-window probe. */
 	u2604_focus_init(&g_focus, ANLAND_CMDLINE);
@@ -2520,12 +2604,14 @@ int main(int argc, char **argv)
 	g_listen_fd = make_unix_socket(g_data_sock, SOCK_SEQPACKET, 1);
 	if (g_listen_fd < 0)
 		return 1;
+	(void)chmod(g_data_sock, 0600);
 	g_ctl_fd = make_unix_socket(g_ctl_sock, SOCK_STREAM, 8);
 	if (g_ctl_fd < 0) {
 		close(g_listen_fd);
 		unlink(g_data_sock);
 		return 1;
 	}
+	(void)chmod(g_ctl_sock, 0600);
 
 	/* The passthrough device is created eagerly so HyperOS already knows the
 	 * node before the first HyperOS-routed key arrives (a device created
@@ -2604,6 +2690,14 @@ int main(int argc, char **argv)
 		if (pfds[idx_listen].revents & POLLIN) {
 			int fd = accept(g_listen_fd, NULL, NULL);
 			if (fd >= 0) {
+				uid_t peer_uid = (uid_t)-1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected container client from uid %u",
+					       (unsigned)peer_uid);
+					close(fd);
+					goto skip_data_accept;
+				}
 				set_cloexec_nonblock(fd);
 				if (g_client_fd >= 0) {
 					logmsg("new container client replaces stale client");
@@ -2623,13 +2717,23 @@ int main(int argc, char **argv)
 				discover_devices();
 				g_last_disc_ms = mono_ms();
 			}
+skip_data_accept:
+			;
 		}
 
 		/* ---- control listener ---- */
 		if (pfds[idx_ctl].revents & POLLIN) {
 			int fd = accept(g_ctl_fd, NULL, NULL);
 			if (fd >= 0) {
+				uid_t peer_uid = (uid_t)-1;
 				int slot = -1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected ctl connection from uid %u",
+					       (unsigned)peer_uid);
+					close(fd);
+					goto skip_ctl_accept;
+				}
 				set_cloexec_nonblock(fd);
 				for (j = 0; j < MAX_CTL_CONNS; j++) {
 					if (g_ctl_conns[j].fd < 0) {
@@ -2646,6 +2750,8 @@ int main(int argc, char **argv)
 				g_ctl_conns[slot].deadline =
 					time(NULL) + CTL_CONN_TIMEOUT_S;
 			}
+skip_ctl_accept:
+			;
 		}
 
 		/* ---- control connections ---- */
@@ -2696,10 +2802,9 @@ int main(int argc, char **argv)
 				reset_for_no_client();
 			} else if (rev & POLLIN) {
 				struct u2604_kbd_msg m;
-				char cbuf[CMSG_SPACE(sizeof(int))];
+				char cbuf[CMSG_SPACE(sizeof(int) * 16)];
 				struct msghdr msg;
 				struct iovec iov;
-				struct cmsghdr *cm;
 				ssize_t n;
 
 				memset(&msg, 0, sizeof(msg));
@@ -2714,6 +2819,7 @@ int main(int argc, char **argv)
 
 				n = recvmsg(g_client_fd, &msg, 0);
 				if (n == 0) {
+					close_all_cmsg_fds(&msg);
 					logmsg("container client closed");
 					do_ungrab_all("client gone");
 					close(g_client_fd);
@@ -2722,24 +2828,18 @@ int main(int argc, char **argv)
 					g_last_disc_ms = 0;
 					reset_for_no_client();
 				} else if (n == (ssize_t)sizeof(m)) {
-					for (cm = CMSG_FIRSTHDR(&msg); cm;
-					     cm = CMSG_NXTHDR(&msg, cm)) {
-						if (cm->cmsg_level == SOL_SOCKET &&
-						    cm->cmsg_type == SCM_RIGHTS &&
-						    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
-							int xfd = -1;
-							memcpy(&xfd, CMSG_DATA(cm),
-							       sizeof(int));
-							if (xfd >= 0)
-								close(xfd);
-						}
-					}
+					close_all_cmsg_fds(&msg);
 					handle_client_message(&m);
 				} else if (n < 0) {
+					close_all_cmsg_fds(&msg);
 					if (errno != EAGAIN && errno != EWOULDBLOCK &&
 					    errno != EINTR)
 						logmsg("recvmsg(client) failed: %s",
 						       strerror(errno));
+				} else {
+					close_all_cmsg_fds(&msg);
+					logmsg("short message from container client (%zd bytes)",
+					       n);
 				}
 			}
 		}

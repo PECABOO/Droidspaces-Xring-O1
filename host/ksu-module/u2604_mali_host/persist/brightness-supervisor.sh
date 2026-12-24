@@ -11,12 +11,15 @@ echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
+RUN_DIR=${U2604_BRIGHTNESS_RUN_DIR:-$PERSIST/run}
 SOCK="$SOCK_DIR/brightness.sock"
 BIN="$PERSIST/u2604-brightnessd"
-LOG="$SOCK_DIR/brightnessd.log"
+LOG="$RUN_DIR/brightnessd.log"
+OUT="$RUN_DIR/brightnessd.out"
 
-mkdir -p "$SOCK_DIR"
-chmod 0777 "$SOCK_DIR"
+mkdir -p "$SOCK_DIR" "$RUN_DIR"
+chmod 0700 "$RUN_DIR"
+chmod 1777 "$SOCK_DIR"
 
 echo $$ > "$PERSIST/brightness-sup.pid"
 
@@ -46,7 +49,7 @@ while [ "$STOP" = "0" ]; do
     [ -S "$SOCK" ] || rm -f "$SOCK"
 
     "$BIN" --socket "$SOCK" --log "$LOG" --pidfile "$PERSIST/brightness.pid" \
-        </dev/null >>"$SOCK_DIR/brightnessd.out" 2>&1 &
+        </dev/null >>"$OUT" 2>&1 &
     P=$!
 
     echo "$P" > "$PERSIST/brightness.pid"

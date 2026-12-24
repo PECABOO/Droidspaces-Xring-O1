@@ -50,6 +50,7 @@
 
 PERSIST=${U2604_PS_PERSIST:-/data/adb/u2604-mali-host}
 SOCK_DIR=${U2604_PS_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
+RUN_DIR=${U2604_PS_RUN_DIR:-$PERSIST/run}
 BACKLIGHT=${U2604_PS_BACKLIGHT:-/sys/class/backlight/panel0-backlight/brightness}
 PROC=${U2604_PS_PROC:-/proc}
 
@@ -64,7 +65,7 @@ STATE_FILE=$SOCK_DIR/powersave.state
 FIFO=$SOCK_DIR/powersave.poke
 DISABLE_SHARED=$SOCK_DIR/powersave.disabled
 DISABLE_LOCAL=$PERSIST/powersave.disabled
-LOG=$SOCK_DIR/powersave-watch.log
+LOG=$RUN_DIR/powersave-watch.log
 PIDFILE=$PERSIST/u2604-powersave-watch.pid
 LOG_MAX=262144
 SELF=u2604-powersave-watch.sh
@@ -112,6 +113,8 @@ esac
 [ "$PID_RESCAN" -ge 1 ] || PID_RESCAN=1
 [ "$HB_EVERY" -ge 1 ] || HB_EVERY=1
 umask 022
+mkdir -p "$PERSIST" "$RUN_DIR" 2>/dev/null
+chmod 0700 "$RUN_DIR" 2>/dev/null
 
 # The steady-state sleep must not fork either: on Android each toybox `sleep`
 # exec is attributed ~254 KB of rchar to this process when it is reaped, which
@@ -120,7 +123,7 @@ umask 022
 # forks; shells without it fall back to /bin/sleep.
 PS_READ_T=0
 if [ -z "$SLEEP_CMD" ]; then
-    PS_TICK=$SOCK_DIR/powersave.tick
+    PS_TICK=$RUN_DIR/powersave.tick
     [ -p "$PS_TICK" ] || {
         rm -f "$PS_TICK" 2>/dev/null
         mkfifo "$PS_TICK" 2>/dev/null
@@ -135,8 +138,7 @@ FAST_READ_T=0
 [ "$PS_READ_T" = "1" ] && [ -z "$SLEEP_CMD" ] && FAST_READ_T=1
 
 mkdir -p "$SOCK_DIR" 2>/dev/null
-chmod 0777 "$SOCK_DIR" 2>/dev/null
-mkdir -p "$PERSIST" 2>/dev/null
+chmod 1777 "$SOCK_DIR" 2>/dev/null
 
 # --- single instance -------------------------------------------------------
 # Same convention as anland-sock-watch.sh: the pidfile alone is not trusted,
@@ -257,7 +259,9 @@ poke() {
 # Atomic: tmp file + chmod + rename(2), exactly like write_status() in
 # u2604-gpufreq-boostd.c. A reader never sees a truncated file.
 write_state() {
-    _ws_tmp="$STATE_FILE.tmp.$$"
+    # Temp lives in the root-only RUN_DIR, then rename(2) replaces
+    # $STATE_FILE itself (never follows a planted symlink at that name).
+    _ws_tmp=$(mktemp "$RUN_DIR/powersave.state.XXXXXX" 2>/dev/null) || return 1
     abs_now_set
     _ws_hb=$_abs_now
     case "$_ws_hb" in ''|*[!0-9]*) _ws_hb="$6" ;; esac
@@ -278,7 +282,7 @@ write_state() {
         rm -f "$_ws_tmp" 2>/dev/null
         return 1
     fi
-    # mode 0644 comes from umask 022; no external chmod fork per heartbeat.
+    chmod 0644 "$_ws_tmp" 2>/dev/null
     mv -f "$_ws_tmp" "$STATE_FILE" 2>/dev/null || {
         rm -f "$_ws_tmp" 2>/dev/null
         return 1
@@ -292,11 +296,14 @@ write_state() {
 # HB_EVERY seconds). Content is identical to write_state(); transitions and
 # the first publication still go through write_state()'s tmp+rename(2).
 write_state_fast() {
+    _wf_tmp=$(mktemp "$RUN_DIR/powersave.state.XXXXXX" 2>/dev/null) || return 1
     abs_now_set
     _wf_hb=$_abs_now
     case "$_wf_hb" in ''|*[!0-9]*) _wf_hb="$6" ;; esac
     # `echo` is a shell builtin here (unlike printf, which is /system/bin/printf
-    # on Android mksh). One builtin echo writes the whole snapshot: zero forks.
+    # on Android mksh). The snapshot is written to a private temp file and
+    # rename(2)-swapped in, so a reader never sees a partial file and a planted
+    # symlink at $STATE_FILE is replaced rather than followed.
     _wf_content="version=1
 state=$1
 reason=$2
@@ -309,7 +316,16 @@ threshold=$IDLE_THRESHOLD
 soff_confirm=$SOFF_CONFIRM
 poll=$POLL
 pid=$$"
-    echo "$_wf_content" > "$STATE_FILE" 2>/dev/null
+    if ! echo "$_wf_content" > "$_wf_tmp" 2>/dev/null; then
+        rm -f "$_wf_tmp" 2>/dev/null
+        return 1
+    fi
+    chmod 0644 "$_wf_tmp" 2>/dev/null
+    if ! mv -f "$_wf_tmp" "$STATE_FILE" 2>/dev/null; then
+        rm -f "$_wf_tmp" 2>/dev/null
+        return 1
+    fi
+    return 0
 }
 
 # --- inputs ----------------------------------------------------------------

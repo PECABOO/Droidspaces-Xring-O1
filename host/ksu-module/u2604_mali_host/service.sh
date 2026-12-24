@@ -23,7 +23,7 @@ SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.sh" ] || [ ! -x "$PERSIST/u2604-ftun-guard.sh" ]; then
     if [ -d "${0%/*}/persist" ]; then
         mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
-        chmod 0777 "$SOCK_DIR" 2>/dev/null || true
+        chmod 1777 "$SOCK_DIR" 2>/dev/null || true
         cp -f "${0%/*}"/persist/* "$PERSIST"/ 2>/dev/null || true
         if [ -d "${0%/*}/persist/ko" ]; then
             cp -f "${0%/*}"/persist/ko/*.ko "$PERSIST/ko/" 2>/dev/null || true
@@ -33,7 +33,7 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.
     fi
 fi
 mkdir -p "$SOCK_DIR" 2>/dev/null || true
-chmod 0777 "$SOCK_DIR" 2>/dev/null || true
+chmod 1777 "$SOCK_DIR" 2>/dev/null || true
 
 # Synchronous early fail-closed ftun.ko guard for locked-BL temporary-root
 # setups: Android has already passed post-fs-data before temp-root activates,

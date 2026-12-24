@@ -37,18 +37,20 @@ echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
+RUN_DIR=${U2604_GPUFREQ_SUP_RUN_DIR:-$PERSIST/run}
 BIN="$PERSIST/u2604-gpufreq-boostd"
 STATUS="$SOCK_DIR/gpufreq-boost.status"
-OUT="$SOCK_DIR/gpufreq-boost.out"
-LOG="$SOCK_DIR/gpufreq-boost-supervisor.log"
+OUT="$RUN_DIR/gpufreq-boost.out"
+LOG="$RUN_DIR/gpufreq-boost-supervisor.log"
 PIDFILE="$PERSIST/gpufreq-boost.pid"
 SUPPID="$PERSIST/gpufreq-boost-sup.pid"
 LOCKDIR="$PERSIST/gpufreq-boost.lock"
 STOPMARK="$PERSIST/gpufreq-boost.stopping"
 SELF=gpufreq-boost-supervisor.sh
 
-mkdir -p "$SOCK_DIR" 2>/dev/null
-chmod 0777 "$SOCK_DIR" 2>/dev/null
+mkdir -p "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
+chmod 0700 "$RUN_DIR" 2>/dev/null
+chmod 1777 "$SOCK_DIR" 2>/dev/null
 
 # --- logging (bounded; the file is truncated instead of growing without limit) ---
 log() {

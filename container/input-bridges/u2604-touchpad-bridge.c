@@ -177,6 +177,39 @@ static void logmsg(const char *fmt, ...)
 	fflush(stderr);
 }
 
+static int allow_nonroot_test(void)
+{
+	const char *e = getenv("U2604_ALLOW_NONROOT_TEST");
+
+	return e && strcmp(e, "1") == 0;
+}
+
+/* mutter runs as uid 1000 and root is also allowed; reject other local users
+ * (a non-root local user could otherwise eavesdrop on touchpad input). */
+static int peer_uid_allowed(int fd, uid_t *uid_out)
+{
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+		return 0;
+	if (uid_out)
+		*uid_out = cred.uid;
+	if (allow_nonroot_test())
+		return 1;
+	return cred.uid == 0 || cred.uid == 1000;
+}
+
+static void restrict_sock_perms(const char *path)
+{
+	if (chmod(path, 0660) < 0)
+		logmsg("chmod 0660 %s: %s", path, strerror(errno));
+	if (geteuid() == 0) {
+		if (chown(path, 0, 1000) < 0)
+			logmsg("chown 0:1000 %s: %s", path, strerror(errno));
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* Geometry-derived scaling (3-finger audit)                            */
 /* ------------------------------------------------------------------ */
@@ -710,19 +743,22 @@ static int override_axis_pair(int fd, int code, int target_mm,
 	return 1;
 }
 
-static void restore_axis_pair(int fd, int code, const char *label, int saved)
+static int restore_axis_pair(int fd, int code, const char *label, int saved)
 {
 	struct input_absinfo ai;
 
 	if (fd < 0 || saved == 0)
-		return;
+		return 0;
 	if (read_absinfo(fd, code, &ai) < 0)
-		return;
+		return -1;
 	if (ai.resolution == saved)
-		return;
+		return 0;
 	ai.resolution = saved;
-	if (ioctl(fd, EVIOCSABS(code), &ai) < 0)
+	if (ioctl(fd, EVIOCSABS(code), &ai) < 0) {
 		logmsg("restore EVIOCSABS(%s): %s", label, strerror(errno));
+		return -1;
+	}
+	return 0;
 }
 
 /*
@@ -773,18 +809,25 @@ static int override_abs_resolution(int fd, int target_w_mm, int target_h_mm,
 	return changed;
 }
 
-static void restore_abs_resolution(int fd, const int saved[4])
+static int restore_abs_resolution(int fd, const int saved[4])
 {
 	if (fd < 0)
-		return;
+		return -1;
 	if (!saved[0] && !saved[1] && !saved[2] && !saved[3])
-		return;
-	restore_axis_pair(fd, ABS_X, "ABS_X", saved[0]);
-	restore_axis_pair(fd, ABS_Y, "ABS_Y", saved[1]);
-	restore_axis_pair(fd, ABS_MT_POSITION_X, "ABS_MT_POSITION_X", saved[2]);
-	restore_axis_pair(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y", saved[3]);
+		return 0;
+	if (restore_axis_pair(fd, ABS_X, "ABS_X", saved[0]) != 0)
+		return -1;
+	if (restore_axis_pair(fd, ABS_Y, "ABS_Y", saved[1]) != 0)
+		return -1;
+	if (restore_axis_pair(fd, ABS_MT_POSITION_X, "ABS_MT_POSITION_X",
+			      saved[2]) != 0)
+		return -1;
+	if (restore_axis_pair(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y",
+			      saved[3]) != 0)
+		return -1;
 	logmsg("  size override: restored kernel resolution %d/%d/%d/%d",
 	       saved[0], saved[1], saved[2], saved[3]);
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1035,16 +1078,18 @@ static void teardown_libinput(const char *why)
 	 * size" and different kernel state than a direct restart.
 	 */
 	if (g_saved_res[0] || g_saved_res[1] || g_saved_res[2] || g_saved_res[3]) {
-		if (g_ev_fd >= 0) {
-			restore_abs_resolution(g_ev_fd, g_saved_res);
-		} else if (g_dev_path[0]) {
+		int restored = -1;
+
+		if (g_ev_fd >= 0)
+			restored = restore_abs_resolution(g_ev_fd, g_saved_res);
+		if (restored != 0 && g_dev_path[0]) {
 			int tfd = open(g_dev_path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 
 			if (tfd < 0) {
 				logmsg("  size override: cannot reopen %s to restore: %s",
 				       g_dev_path, strerror(errno));
 			} else {
-				restore_abs_resolution(tfd, g_saved_res);
+				(void)restore_abs_resolution(tfd, g_saved_res);
 				close(tfd);
 			}
 		}
@@ -1229,23 +1274,16 @@ static void handle_grab(const struct u2604_grab_msg *m, int fd)
 	g_li = libinput_path_create_context(&g_li_iface, NULL);
 	if (!g_li) {
 		logmsg("libinput_path_create_context failed");
-		close_raw_sampler();
-		close(fd);
-		g_ev_fd = -1;
+		/* Restore the kernel absinfo and drop the node/udev record too;
+		 * the old path leaked both on every failed reconnect. */
+		teardown_libinput("libinput create failed");
 		return;
 	}
 
 	g_li_dev = libinput_path_add_device(g_li, g_dev_path);
 	if (!g_li_dev) {
 		logmsg("libinput_path_add_device(%s) FAILED", g_dev_path);
-		libinput_unref(g_li);
-		g_li = NULL;
-		close_raw_sampler();
-		if (g_ev_fd >= 0) {
-			close(g_ev_fd);
-			g_ev_fd = -1;
-		}
-		g_ev_fd_handed_over = 0;
+		teardown_libinput("libinput add failed");
 		return;
 	}
 
@@ -1316,15 +1354,13 @@ static void attach_local_device(void)
 	g_li = libinput_path_create_context(&g_li_iface, NULL);
 	if (!g_li) {
 		logmsg("libinput_path_create_context failed");
-		close_raw_sampler();
+		teardown_libinput("local libinput create failed");
 		return;
 	}
 	dev = libinput_path_add_device(g_li, g_dev_path);
 	if (!dev) {
 		logmsg("libinput_path_add_device(%s) FAILED", g_dev_path);
-		libinput_unref(g_li);
-		g_li = NULL;
-		close_raw_sampler();
+		teardown_libinput("local libinput add failed");
 		return;
 	}
 	g_li_dev = dev;
@@ -1351,7 +1387,7 @@ static void handle_ungrab(void)
 static void host_readable(void)
 {
 	struct u2604_grab_msg m;
-	char cbuf[CMSG_SPACE(sizeof(int))];
+	char cbuf[CMSG_SPACE(sizeof(int) * 16)];
 	struct msghdr msg;
 	struct iovec iov;
 	struct cmsghdr *cm;
@@ -1376,22 +1412,42 @@ static void host_readable(void)
 		teardown_libinput("host error");
 		return;
 	}
+	/* Always drain SCM_RIGHTS fds, even on a short/unknown datagram, so an
+	 * unusable message cannot leak the received descriptor. */
+	for (cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+		size_t nfds, k;
+		unsigned char *data;
+
+		if (cm->cmsg_level != SOL_SOCKET ||
+		    cm->cmsg_type != SCM_RIGHTS ||
+		    cm->cmsg_len < CMSG_LEN(0))
+			continue;
+		nfds = (size_t)(cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		data = (unsigned char *)CMSG_DATA(cm);
+		for (k = 0; k < nfds; k++) {
+			int xfd = -1;
+
+			memcpy(&xfd, data + k * sizeof(int), sizeof(int));
+			if (xfd < 0)
+				continue;
+			if (fd < 0)
+				fd = xfd;
+			else
+				close(xfd);
+		}
+	}
 	if (n == 0) {
+		if (fd >= 0)
+			close(fd);
 		host_disconnect("host closed");
 		teardown_libinput("host closed");
 		return;
 	}
 	if (n != (ssize_t)sizeof(m)) {
+		if (fd >= 0)
+			close(fd);
 		logmsg("short message from host (%zd bytes)", n);
 		return;
-	}
-
-	for (cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
-		if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-		    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
-			memcpy(&fd, CMSG_DATA(cm), sizeof(int));
-			break;
-		}
 	}
 
 	switch (m.type) {
@@ -1763,8 +1819,7 @@ static int make_listener(void)
 		close(fd);
 		return -1;
 	}
-	if (chmod(g_mutter_sock, 0666) < 0)
-		logmsg("chmod mutter sock: %s", strerror(errno));
+	restrict_sock_perms(g_mutter_sock);
 	if (listen(fd, 8) < 0) {
 		logmsg("listen(mutter): %s", strerror(errno));
 		close(fd);
@@ -1776,7 +1831,7 @@ static int make_listener(void)
 		if (fl >= 0)
 			(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 	}
-	logmsg("listening on %s (0666)", g_mutter_sock);
+	logmsg("listening on %s (0660)", g_mutter_sock);
 	return fd;
 }
 
@@ -1884,19 +1939,29 @@ int main(int argc, char **argv)
 		if (pfds[idx_listen].revents & POLLIN) {
 			int fd = accept(g_listen_fd, NULL, NULL);
 			if (fd >= 0) {
-				int fl = fcntl(fd, F_GETFL, 0);
-				if (fl >= 0)
-					(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-				fl = fcntl(fd, F_GETFD, 0);
-				if (fl >= 0)
-					(void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
-				if (g_n_consumers < MAX_CONSUMERS) {
-					g_consumers[g_n_consumers++] = fd;
-					logmsg("consumer connected (n=%d)",
-					       g_n_consumers);
-				} else {
-					logmsg("too many consumers; rejecting");
+				uid_t peer_uid = (uid_t)-1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected consumer from uid %u",
+					       (unsigned)peer_uid);
 					close(fd);
+				} else {
+					int fl = fcntl(fd, F_GETFL, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFL,
+							    fl | O_NONBLOCK);
+					fl = fcntl(fd, F_GETFD, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFD,
+							    fl | FD_CLOEXEC);
+					if (g_n_consumers < MAX_CONSUMERS) {
+						g_consumers[g_n_consumers++] = fd;
+						logmsg("consumer connected (n=%d)",
+						       g_n_consumers);
+					} else {
+						logmsg("too many consumers; rejecting");
+						close(fd);
+					}
 				}
 			}
 		}

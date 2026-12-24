@@ -87,6 +87,7 @@
 
 #define GRAB_IDLE_TIMEOUT_MS 300
 #define GRAB_DRAIN_MAX_READS 64
+#define TP_BUSY_MAX_MS       300
 #define ACTIVE_TICK_MS     100
 #define BACKGROUND_TICK_MS 250
 #define MISSING_POLL_MS    500
@@ -112,6 +113,8 @@ static volatile sig_atomic_t g_stop;
 
 /* True while a finger is on the touchpad (sampled via EVIOCGKEY). */
 static int g_tp_busy;
+/* Monotonic start of the current continuous busy deferral (0 = not busy). */
+static int64_t g_tp_busy_since_ms;
 /* Monotonic timestamp of the last periodic environment refresh. */
 static int64_t g_last_env_ms;
 
@@ -401,6 +404,7 @@ static void reset_for_no_client(void)
 	g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
 	g_focus_logged_mode = -1;
 	g_tp_busy = 0;
+	g_tp_busy_since_ms = 0;
 	g_last_env_ms = 0;
 	g_grab_wait_ms = 0;
 	g_grab_wait_logged = 0;
@@ -460,12 +464,22 @@ static int probe_device(const char *path, char *name_out, size_t name_len)
 		return 0;
 
 	if (strcmp(name, U2604_TP_DEV_NAME) == 0) {
-		snprintf(name_out, name_len, "%s", name);
+		if (name_len > 0) {
+			size_t n = strnlen(name, name_len - 1);
+
+			memcpy(name_out, name, n);
+			name_out[n] = '\0';
+		}
 		return 1;
 	}
 
 	if (is_pointer && has_mt_slot && has_tool_finger) {
-		snprintf(name_out, name_len, "%s", name);
+		if (name_len > 0) {
+			size_t n = strnlen(name, name_len - 1);
+
+			memcpy(name_out, name, n);
+			name_out[n] = '\0';
+		}
 		return 1;
 	}
 
@@ -772,7 +786,7 @@ static void update_screen(void)
 /* Grab / ungrab                                                       */
 /* ------------------------------------------------------------------ */
 
-static int send_msg_with_fd(int sock, const struct u2604_grab_msg *m, int fd)
+static int send_msg_with_fd(int sock, struct u2604_grab_msg *m, int fd)
 {
 	struct msghdr msg;
 	struct iovec iov;
@@ -783,7 +797,7 @@ static int send_msg_with_fd(int sock, const struct u2604_grab_msg *m, int fd)
 	memset(&msg, 0, sizeof(msg));
 	memset(cbuf, 0, sizeof(cbuf));
 
-	iov.iov_base = (void *)m;
+	iov.iov_base = m;
 	iov.iov_len = sizeof(*m);
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
@@ -802,6 +816,27 @@ static int send_msg_with_fd(int sock, const struct u2604_grab_msg *m, int fd)
 	if (n < 0)
 		return -1;
 	return (n == (ssize_t)sizeof(*m)) ? 0 : -1;
+}
+
+static int allow_nonroot_test(void)
+{
+	const char *e = getenv("U2604_ALLOW_NONROOT_TEST");
+
+	return e && strcmp(e, "1") == 0;
+}
+
+static int peer_uid_allowed(int fd, uid_t *uid_out)
+{
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+		return 0;
+	if (uid_out)
+		*uid_out = cred.uid;
+	if (allow_nonroot_test())
+		return 1;
+	return cred.uid == 0;
 }
 
 static void send_ungrab(void)
@@ -1072,7 +1107,7 @@ static int make_unix_socket(const char *path, int type, int backlog)
 		close(fd);
 		return -1;
 	}
-	(void)chmod(path, 0666);
+	(void)chmod(path, 0600);
 
 	/*
 	 * SOCK_SEQPACKET is connection-oriented (connect/accept), so it needs
@@ -1164,6 +1199,7 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, SIG_IGN);
 
 	/*
 	 * T19-FS focus resolution. The touchpad is fullscreen-only: a grab in a
@@ -1205,12 +1241,14 @@ int main(int argc, char **argv)
 	g_listen_fd = make_unix_socket(g_data_sock, SOCK_SEQPACKET, 1);
 	if (g_listen_fd < 0)
 		return 1;
+	(void)chmod(g_data_sock, 0600);
 	g_ctl_fd = make_unix_socket(g_ctl_sock, SOCK_STREAM, 8);
 	if (g_ctl_fd < 0) {
 		close(g_listen_fd);
 		unlink(g_data_sock);
 		return 1;
 	}
+	(void)chmod(g_ctl_sock, 0600);
 
 	while (!g_stop) {
 		int nfds = 0;
@@ -1283,6 +1321,14 @@ int main(int argc, char **argv)
 		if (pfds[idx_listen].revents & POLLIN) {
 			int fd = accept(g_listen_fd, NULL, NULL);
 			if (fd >= 0) {
+				uid_t peer_uid = (uid_t)-1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected container client from uid %u",
+					       (unsigned)peer_uid);
+					close(fd);
+					goto skip_tp_data_accept;
+				}
 				set_cloexec_nonblock(fd);
 				if (g_client_fd >= 0) {
 					logmsg("new container client replaces stale client");
@@ -1302,13 +1348,23 @@ int main(int argc, char **argv)
 				g_last_disc_ms = mono_ms();
 				g_last_env_ms = mono_ms();
 			}
+skip_tp_data_accept:
+			;
 		}
 
 		/* ---- control listener ---- */
 		if (pfds[idx_ctl].revents & POLLIN) {
 			int fd = accept(g_ctl_fd, NULL, NULL);
 			if (fd >= 0) {
+				uid_t peer_uid = (uid_t)-1;
 				int slot = -1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected ctl connection from uid %u",
+					       (unsigned)peer_uid);
+					close(fd);
+					goto skip_tp_ctl_accept;
+				}
 				set_cloexec_nonblock(fd);
 				for (j = 0; j < MAX_CTL_CONNS; j++) {
 					if (g_ctl_conns[j].fd < 0) {
@@ -1325,6 +1381,8 @@ int main(int argc, char **argv)
 				g_ctl_conns[slot].fd = fd;
 				g_ctl_conns[slot].deadline = time(NULL) + CTL_CONN_TIMEOUT_S;
 			}
+skip_tp_ctl_accept:
+			;
 		}
 
 		/* ---- control connections ---- */
@@ -1374,6 +1432,7 @@ int main(int argc, char **argv)
 				g_last_disc_ms = 0;
 				g_last_env_ms = 0;
 				g_tp_busy = 0;
+				g_tp_busy_since_ms = 0;
 				reset_for_no_client();
 			} else if (rev & POLLIN) {
 				/* Container is not expected to send anything. Drain it. */
@@ -1388,6 +1447,7 @@ int main(int argc, char **argv)
 					g_last_disc_ms = 0;
 					g_last_env_ms = 0;
 					g_tp_busy = 0;
+					g_tp_busy_since_ms = 0;
 					reset_for_no_client();
 				}
 			}
@@ -1431,6 +1491,7 @@ int main(int argc, char **argv)
 					g_focus_status = U2604_FOCUS_PROBE_NONE;
 					g_focus_window_mode = U2604_FOCUS_WIN_UNKNOWN;
 					g_tp_busy = 0;
+					g_tp_busy_since_ms = 0;
 					if (g_focus_logged_mode !=
 					    U2604_FOCUS_MODE_OFF) {
 						logmsg("focus: mode=off window=unknown oom=-1 fg=0 (screen off)");
@@ -1457,6 +1518,22 @@ int main(int argc, char **argv)
 							tp_touch_active_ioctl(g_key_fd);
 					else
 						g_tp_busy = 0;
+					if (g_tp_busy) {
+						if (g_tp_busy_since_ms == 0) {
+							g_tp_busy_since_ms = env_now;
+						} else if (env_now - g_tp_busy_since_ms >=
+							   TP_BUSY_MAX_MS) {
+							/* Bounded deferral: a stuck
+							 * touch/button must never pin
+							 * focus checks forever. */
+							logmsg("touchpad busy > %dms; refreshing focus",
+							       TP_BUSY_MAX_MS);
+							g_tp_busy = 0;
+							g_tp_busy_since_ms = 0;
+						}
+					} else {
+						g_tp_busy_since_ms = 0;
+					}
 					if (!g_tp_busy)
 						update_anland(0);
 

@@ -157,6 +157,39 @@ static int64_t now_ms(void)
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static int allow_nonroot_test(void)
+{
+	const char *e = getenv("U2604_ALLOW_NONROOT_TEST");
+
+	return e && strcmp(e, "1") == 0;
+}
+
+/* Container-side consumers: mutter and the GNOME extension run as uid 1000;
+ * root is also allowed.  Any other local uid is rejected. */
+static int peer_uid_allowed(int fd, uid_t *uid_out)
+{
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+		return 0;
+	if (uid_out)
+		*uid_out = cred.uid;
+	if (allow_nonroot_test())
+		return 1;
+	return cred.uid == 0 || cred.uid == 1000;
+}
+
+static void restrict_sock_perms(const char *path)
+{
+	if (chmod(path, 0660) < 0)
+		logmsg("chmod 0660 %s: %s", path, strerror(errno));
+	if (geteuid() == 0) {
+		if (chown(path, 0, 1000) < 0)
+			logmsg("chown 0:1000 %s: %s", path, strerror(errno));
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* Caps Lock LED state relay (GNOME Shell -> host daemon)              */
 /* ------------------------------------------------------------------ */
@@ -674,7 +707,7 @@ static void handle_host_msg(const struct u2604_kbd_msg *m, int fd)
 static void host_readable(void)
 {
 	struct u2604_kbd_msg m;
-	char cbuf[CMSG_SPACE(sizeof(int))];
+	char cbuf[CMSG_SPACE(sizeof(int) * 16)];
 	struct msghdr msg;
 	struct iovec iov;
 	struct cmsghdr *cm;
@@ -700,22 +733,42 @@ static void host_readable(void)
 		teardown_all("host error");
 		return;
 	}
+	/* Drain every SCM_RIGHTS fd even for short messages (a short datagram
+	 * must not leak the received descriptor). */
+	for (cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+		size_t nfds, k;
+		unsigned char *data;
+
+		if (cm->cmsg_level != SOL_SOCKET ||
+		    cm->cmsg_type != SCM_RIGHTS ||
+		    cm->cmsg_len < CMSG_LEN(0))
+			continue;
+		nfds = (size_t)(cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		data = (unsigned char *)CMSG_DATA(cm);
+		for (k = 0; k < nfds; k++) {
+			int xfd = -1;
+
+			memcpy(&xfd, data + k * sizeof(int), sizeof(int));
+			if (xfd < 0)
+				continue;
+			if (fd < 0)
+				fd = xfd;
+			else
+				close(xfd);
+		}
+	}
 	if (n == 0) {
+		if (fd >= 0)
+			close(fd);
 		host_disconnect("host closed");
 		teardown_all("host closed");
 		return;
 	}
 	if (n != (ssize_t)sizeof(m)) {
+		if (fd >= 0)
+			close(fd);
 		logmsg("short message from host (%zd bytes)", n);
 		return;
-	}
-
-	for (cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
-		if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-		    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
-			memcpy(&fd, CMSG_DATA(cm), sizeof(int));
-			break;
-		}
 	}
 
 	handle_host_msg(&m, fd);
@@ -782,14 +835,17 @@ static void expire_hyperos_holds(void)
 	uint32_t code;
 
 	for (code = 0; code < KEY_CNT; code++) {
+		int64_t down_at;
+
 		if (!g_st.hyperos_down[code])
 			continue;
 		if (t - g_hyperos_down_at[code] < U2604_KBD_HYPEROS_HOLD_MAX_MS)
 			continue;
+		down_at = g_hyperos_down_at[code];
 		g_st.hyperos_down[code] = 0;
 		hyperos_sink(NULL, (uint16_t)code, 0);
 		logmsg("HyperOS KEY_%u force-released after %lld ms", code,
-		       (long long)(t - g_hyperos_down_at[code]));
+		       (long long)(t - down_at));
 	}
 }
 
@@ -819,7 +875,7 @@ static int make_listener(void)
 		close(fd);
 		return -1;
 	}
-	(void)chmod(g_mutter_sock, 0666);
+	restrict_sock_perms(g_mutter_sock);
 
 	if (listen(fd, 8) < 0) {
 		logmsg("listen(mutter): %s", strerror(errno));
@@ -833,7 +889,7 @@ static int make_listener(void)
 		if (fl >= 0)
 			(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 	}
-	logmsg("listening on %s (0666)", g_mutter_sock);
+	logmsg("listening on %s (0660)", g_mutter_sock);
 	return fd;
 }
 
@@ -858,7 +914,7 @@ static int make_caps_listener(void)
 		close(fd);
 		return -1;
 	}
-	(void)chmod(g_caps_sock, 0666);
+	restrict_sock_perms(g_caps_sock);
 	if (listen(fd, 8) < 0) {
 		logmsg("listen(caps): %s; Caps Lock LED relay disabled",
 		       strerror(errno));
@@ -871,7 +927,7 @@ static int make_caps_listener(void)
 		if (fl >= 0)
 			(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 	}
-	logmsg("listening on %s (0666)", g_caps_sock);
+	logmsg("listening on %s (0660)", g_caps_sock);
 	return fd;
 }
 
@@ -971,13 +1027,13 @@ int main(int argc, char **argv)
 		uint16_t codes[U2604_KBD_MAX_HYPEROS];
 		unsigned n = u2604_kbd_hyperos_codes(codes,
 						     U2604_KBD_MAX_HYPEROS);
-		unsigned i;
+		unsigned ci;
 
 		logmsg("remap table: %zu bare F-row rules + %zu Fn rules, "
 		       "%zu total, %u routed to HyperOS",
 		       U2604_KBD_N_BARE, U2604_KBD_N_FN, U2604_KBD_N_TOTAL, n);
-		for (i = 0; i < n; i++)
-			logmsg("  HyperOS-routed code %u", codes[i]);
+		for (ci = 0; ci < n; ci++)
+			logmsg("  HyperOS-routed code %u", codes[ci]);
 	}
 
 	load_config();
@@ -1044,19 +1100,29 @@ int main(int argc, char **argv)
 		if (pfds[idx_listen].revents & POLLIN) {
 			int fd = accept(g_listen_fd, NULL, NULL);
 			if (fd >= 0) {
-				int fl = fcntl(fd, F_GETFL, 0);
-				if (fl >= 0)
-					(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-				fl = fcntl(fd, F_GETFD, 0);
-				if (fl >= 0)
-					(void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
-				if (g_n_consumers < MAX_CONSUMERS) {
-					g_consumers[g_n_consumers++] = fd;
-					logmsg("consumer connected (n=%d)",
-					       g_n_consumers);
-				} else {
-					logmsg("too many consumers; rejecting");
+				uid_t peer_uid = (uid_t)-1;
+
+				if (!peer_uid_allowed(fd, &peer_uid)) {
+					logmsg("rejected consumer from uid %u",
+					       (unsigned)peer_uid);
 					close(fd);
+				} else {
+					int fl = fcntl(fd, F_GETFL, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFL,
+							    fl | O_NONBLOCK);
+					fl = fcntl(fd, F_GETFD, 0);
+					if (fl >= 0)
+						(void)fcntl(fd, F_SETFD,
+							    fl | FD_CLOEXEC);
+					if (g_n_consumers < MAX_CONSUMERS) {
+						g_consumers[g_n_consumers++] = fd;
+						logmsg("consumer connected (n=%d)",
+						       g_n_consumers);
+					} else {
+						logmsg("too many consumers; rejecting");
+						close(fd);
+					}
 				}
 			}
 		}
@@ -1081,6 +1147,16 @@ int main(int argc, char **argv)
 
 				if (fd < 0)
 					break;
+				{
+					uid_t peer_uid = (uid_t)-1;
+
+					if (!peer_uid_allowed(fd, &peer_uid)) {
+						logmsg("rejected caps client from uid %u",
+						       (unsigned)peer_uid);
+						close(fd);
+						continue;
+					}
+				}
 				{
 					int fl = fcntl(fd, F_GETFL, 0);
 					if (fl >= 0)
