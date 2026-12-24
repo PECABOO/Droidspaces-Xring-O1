@@ -12,7 +12,7 @@
 #   4. privacy and tracking scan: host home paths, serial-like tokens,
 #      handover-document names and mentions, cloud keys, private-key blocks,
 #      campaign/referral/share-token parameters, home-relative personal
-#      paths, stale hotfix asset names, module.prop versionCode >= 1230,
+#      paths, stale hotfix asset names, module.prop versionCode >= 1240,
 #      .py compile + .json parse, and a hard FAIL on binary/non-UTF-8
 #      tracked files
 #   5. structural validation of every tracked .patch
@@ -378,8 +378,8 @@ for f in files:
     elif f.endswith('module.prop'):
         props = dict(l.split('=', 1) for l in lines if '=' in l and not l.startswith('#'))
         try:
-            if int(props.get('versionCode', '0').strip()) < 1230:
-                errors.append('%s: versionCode must be >= 1230' % f)
+            if int(props.get('versionCode', '0').strip()) < 1240:
+                errors.append('%s: versionCode must be >= 1240' % f)
         except ValueError:
             errors.append('%s: versionCode is not an integer' % f)
     for number, line in enumerate(lines, 1):

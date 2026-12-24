@@ -28,7 +28,7 @@
 | 设备 | 小米平板 7 Ultra `jinghu` / `25032RP42C`，3200×2136 @ 120 Hz，密度 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1，Vulkan 1.3.278，kbase r49p1（CSF） |
 | 系统 / 内核 | Android 17（SDK 37，4K 页）；GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`（兼容 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`），**VA_BITS=39**；2,786/2,786 CRC 零漂移，286 个原厂模块正常加载 |
-| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.3 |
+| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.4 |
 | 容器 / 桌面 | Ubuntu 26.04.1 ARM64（稀疏 ext4，systemd PID 1）；GNOME 50 + `mutter-anland` 50.1（GNOME Shell 内建 Xwayland）；legacy `niri-anland` 26.4.0 可选 |
 | 运行时 / 显示 | Droidspaces v7.4.0（兼容 v7.2.0+ 与 v7.6.0）；Anland `5.19 compat` 120 Hz 零拷贝上屏 |
 | 图形栈 | Mesa `main@1d45bee2` + 3 个 XRING O1 补丁（`patches-kbase-20261218/`；旧 `kbase-20261208` 12 补丁保留作历史基线）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁；Zink OpenGL 4.6 / GLES 3.2 |
@@ -68,8 +68,8 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **第 2 步 · 安装宿主模块并导入容器**
 
-- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.3` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.3) 下载最新宿主模块 `u2604-host-oneclick-1.2.3.zip`（含 `ftun.ko` 防护与 v1.2.3 加固），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.3` / `versionCode=1230`）。
-- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` 用户**：运行 `u2604-upgrade-to-v123.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并安装 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` 见 `v1.2.3` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
+- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.4` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.4) 下载最新宿主模块 `u2604-host-oneclick-1.2.4.zip`（含 `ftun.ko` 防护、v1.2.3 加固与 v1.2.4 显示卡死/重连加固），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.4` / `versionCode=1240`）。
+- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` 用户**：运行 `u2604-upgrade-to-v124.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz` 见 `v1.2.4` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
 - 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash
@@ -125,7 +125,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # 中文主文档 / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # 解锁 BL 直刷内核：kABI 补丁、CRC 闸门、重打包
-├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.3、v7.6 兼容
+├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.4、v7.6 兼容
 ├── container/                      # GPU/Mesa、mutter-anland、xwayland、键鼠、功耗、perf-trim、Wine、Steam
 ├── docs/                           # 论证/报告、导入指南、LKM 指南、已知问题、维护指南、guides/
 ├── repro/                          # dma-buf 与 PanVK 复现实验

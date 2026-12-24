@@ -28,7 +28,7 @@
 | Device | Xiaomi Pad 7 Ultra `jinghu` / `25032RP42C`, 3200×2136 @ 120 Hz, density 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1, Vulkan 1.3.278, kbase r49p1 (CSF) |
 | OS / Kernel | Android 17 (SDK 37, 4K pages); GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k` (also `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`), **VA_BITS=39**; 2,786/2,786 zero CRC drift, all 286 stock modules load |
-| DRM / Root | Only `/dev/dri/card0` (226:0, no `renderD*`); KernelSU `ksud 3.3.1` LKM in `init_boot`; host module `u2604_mali_host` v1.2.3 |
+| DRM / Root | Only `/dev/dri/card0` (226:0, no `renderD*`); KernelSU `ksud 3.3.1` LKM in `init_boot`; host module `u2604_mali_host` v1.2.4 |
 | Container / Desktop | Ubuntu 26.04.1 ARM64 (sparse ext4, systemd PID 1); GNOME 50 + `mutter-anland` 50.1 (built-in GNOME Shell Xwayland); legacy `niri-anland` 26.4.0 optional |
 | Runtime / Display | Droidspaces v7.4.0 (compatible with v7.2.0+ and v7.6.0); Anland `5.19 compat` 120 Hz zero-copy presentation |
 | Graphics stack | Mesa `main@1d45bee2` + 3 XRING O1 patches (`patches-kbase-20261218/`; old `kbase-20261208` 12-patch set kept as history); `xwayland-kbase` v1.2.0 + 2 audit-hardening patches; Zink OpenGL 4.6 / GLES 3.2 |
@@ -68,8 +68,8 @@ uname -r   # expected: 6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **Step 2 · Install the host module and import the container**
 
-- **Fresh install**: from the [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) download the full rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`, `container.config.template` and `SHA256SUMS`, and verify them; then take the latest host module `u2604-host-oneclick-1.2.3.zip` (with the `ftun.ko` guard and v1.2.3 hardening) from the [`v1.2.3` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.3), install it in KernelSU and reboot (the repo `module.prop` is `v1.2.3` / `versionCode=1230`).
-- **Existing `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` users**: run `u2604-upgrade-to-v123.sh` for a non-destructive in-place upgrade (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`; the `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` bundle is in the `v1.2.3` Release; full guide: [`container/upgrade/README-UPGRADE.en.md`](container/upgrade/README-UPGRADE.en.md)). If you only want the random-reboot fix, the universal `xring-o1-ftun-fix-ksu-v1.0.zip` KernelSU module can be installed on its own.
+- **Fresh install**: from the [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) download the full rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`, `container.config.template` and `SHA256SUMS`, and verify them; then take the latest host module `u2604-host-oneclick-1.2.4.zip` (with the `ftun.ko` guard, v1.2.3 hardening and v1.2.4 display-freeze/reconnect hardening) from the [`v1.2.4` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.4), install it in KernelSU and reboot (the repo `module.prop` is `v1.2.4` / `versionCode=1240`).
+- **Existing `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` users**: run `u2604-upgrade-to-v124.sh` for a non-destructive in-place upgrade (no rootfs re-download, no partition flashing, existing configuration kept, upgrades the 6-patch freeze-hardened `libmutter-18.so.0.0.0`, installs `30-self-heal.conf` and `u2604-ftun-netns-guard`; the `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz` bundle is in the `v1.2.4` Release; full guide: [`container/upgrade/README-UPGRADE.en.md`](container/upgrade/README-UPGRADE.en.md)). If you only want the random-reboot fix, the universal `xring-o1-ftun-fix-ksu-v1.0.zip` KernelSU module can be installed on its own.
 - Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` (64 GB sparse ext4) via Droidspaces App **Import rootfs**, then apply `container.config.template` (keep `unprivileged=0`); manual CLI import and de-identification details are in [`docs/README-IMPORT.md`](docs/README-IMPORT.md).
 
 ```bash
@@ -125,7 +125,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # Chinese primary doc / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # Unlocked-BL kernel route: kABI patch, CRC gate, repack
-├── host/                           # Host install, container builder, snapshots, KSU module v1.2.3, v7.6 compat
+├── host/                           # Host install, container builder, snapshots, KSU module v1.2.4, v7.6 compat
 ├── container/                      # GPU/Mesa, mutter-anland, xwayland, input, powersave, perf-trim, Wine, Steam
 ├── docs/                           # Reports, import/LKM guides, known issues, maintainer guide, guides/
 ├── repro/                          # dma-buf and PanVK reproduction experiments

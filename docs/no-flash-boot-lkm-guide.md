@@ -52,7 +52,7 @@
 
 ---
 
-## 3. 配合本项目 `v1.2.1` rootfs + `v1.2.3` 宿主模块的快速安装步骤（零刷 `boot`）
+## 3. 配合本项目 `v1.2.1` rootfs + `v1.2.4` 宿主模块的快速安装步骤（零刷 `boot`）
 
 ### 步骤 1：从姊妹仓库下载并安装所选 LKM 档位
 
@@ -74,8 +74,8 @@
 直接按主 README 的 **第 3、4、5 步** 操作（**跳过第 2 步刷 `boot.img`**）：
 
 1. 安装 **Droidspaces App**（建议 `v7.3.0+`）与 **Anland App `5.19` 兼容版**（**务必**使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 `anland-consumer-compat-5.19.apk`，否则 Droidspaces 无法直接启动 Anland 桌面）；
-2. **（锁 BL 临时 Root 必读）先激活临时 Root，再启动任何容器**：在 KernelSU 安装 `v1.2.3` Release 的 `u2604-host-oneclick-1.2.3.zip`（或独立的 `xring-o1-ftun-fix-ksu-v1.0.zip`）并重启；模块 `service.sh` 会在容器与动态 `netns` 出现之前同步触发 `u2604-ftun-guard.sh`，安全卸载会导致随机重启的小米 `ftun.ko`（根因：`pernet_operations` 的 `__percpu` 指针 UAF/double-free）。若此前已产生动态 `netns`，安全门会 `REFUSED`，由容器内 `u2604-ftun-netns-guard` 接管；严禁手动 `rmmod ftun`；
-3. 导入 `v1.2.1` Release 的 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`。已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` 用户请改用 `container/upgrade/u2604-upgrade-to-v123.sh` 就地升级。
+2. **（锁 BL 临时 Root 必读）先激活临时 Root，再启动任何容器**：在 KernelSU 安装 `v1.2.4` Release 的 `u2604-host-oneclick-1.2.4.zip`（或独立的 `xring-o1-ftun-fix-ksu-v1.0.zip`）并重启；模块 `service.sh` 会在容器与动态 `netns` 出现之前同步触发 `u2604-ftun-guard.sh`，安全卸载会导致随机重启的小米 `ftun.ko`（根因：`pernet_operations` 的 `__percpu` 指针 UAF/double-free）。若此前已产生动态 `netns`，安全门会 `REFUSED`，由容器内 `u2604-ftun-netns-guard` 接管；严禁手动 `rmmod ftun`；
+3. 导入 `v1.2.1` Release 的 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`。已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` 用户请改用 `container/upgrade/u2604-upgrade-to-v124.sh` 就地升级。
 
 ### 步骤 3：激活模块并处理容器 systemd（两档差异）
 
@@ -187,7 +187,7 @@ Through the sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://gith
 
 ---
 
-## 3. Quick Setup with the `v1.2.1` Rootfs + `v1.2.3` Host Module (No `boot` Flash)
+## 3. Quick Setup with the `v1.2.1` Rootfs + `v1.2.4` Host Module (No `boot` Flash)
 
 ### Step 1: Download & install your chosen LKM tier
 
@@ -209,8 +209,8 @@ Install via **KernelSU Manager → Modules → Install from storage** (preflight
 Follow Steps 3, 4, and 5 of the main README (**skipping Step 2 / `boot.img`**):
 
 1. Install **Droidspaces App** (`v7.3.0+` recommended) and **Anland App `5.19` compat** (**must** use `anland-consumer-compat-5.19.apk` from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases), otherwise Droidspaces cannot directly launch the Anland desktop);
-2. **(Locked-BL temporary root: read this)** activate temporary root BEFORE starting any container: install `u2604-host-oneclick-1.2.3.zip` from the `v1.2.3` Release (or the standalone `xring-o1-ftun-fix-ksu-v1.0.zip`) in KernelSU and reboot; the module `service.sh` synchronously runs `u2604-ftun-guard.sh` before containers and dynamic `netns` exist, safely unloading Xiaomi `ftun.ko` (root cause of random reboots: `pernet_operations` `__percpu` pointer UAF/double-free). If dynamic `netns` already exist the safety gates answer `REFUSED` and the in-container `u2604-ftun-netns-guard` takes over; never `rmmod ftun` by hand;
-3. Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` from the `v1.2.1` Release. Existing `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` users should upgrade in place with `container/upgrade/u2604-upgrade-to-v123.sh`.
+2. **(Locked-BL temporary root: read this)** activate temporary root BEFORE starting any container: install `u2604-host-oneclick-1.2.4.zip` from the `v1.2.4` Release (or the standalone `xring-o1-ftun-fix-ksu-v1.0.zip`) in KernelSU and reboot; the module `service.sh` synchronously runs `u2604-ftun-guard.sh` before containers and dynamic `netns` exist, safely unloading Xiaomi `ftun.ko` (root cause of random reboots: `pernet_operations` `__percpu` pointer UAF/double-free). If dynamic `netns` already exist the safety gates answer `REFUSED` and the in-container `u2604-ftun-netns-guard` takes over; never `rmmod ftun` by hand;
+3. Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` from the `v1.2.1` Release. Existing `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` users should upgrade in place with `container/upgrade/u2604-upgrade-to-v124.sh`.
 
 ### Step 3: Activate & handle container systemd (tier difference)
 

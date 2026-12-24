@@ -149,7 +149,7 @@ grep -F '/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img' /proc/mounts
 - 4 枚 aarch64 静态守护（`u2604-brightnessd`、`u2604-gpufreq-boostd`、`u2604-kbd-grabd`、`u2604-touchpad-grabd`）与 `u2604-powersave-watch.sh`、`anland-sock-watch.sh` 均为空转修复版本；模块同时附带只读诊断脚本 `u2604-v760-host-preflight.sh`。
 - 模块根目录含 `post-fs-data.sh`（0755），用于在 KernelSU 加载完全部模块策略后重放本模块 `sepolicy.rule`；`sepolicy.rule` 仍为最小 3 条 `allow`。
 
-**现有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` 升级**：可运行 `u2604-upgrade-to-v123.sh` 就地无损升级至 `v1.2.3`（不重下 rootfs、不刷分区、保留现有配置，并自动安装 `u2604-ftun-netns-guard`）；升级包 `u2604-upgrade-v1.1.0-v1.2.2-to-v1.2.3.tar.xz` 见 `v1.2.3` Release。升级后确认模块含根目录 `post-fs-data.sh`（0755），并确认 `capslock-led@u2604` 已启用（`gnome-extensions enable capslock-led@u2604`）。
+**现有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` 升级**：可运行 `u2604-upgrade-to-v124.sh` 就地无损升级至 `v1.2.4`（不重下 rootfs、不刷分区、保留现有配置，并自动升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`）；升级包 `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz` 见 `v1.2.4` Release。升级后确认模块含根目录 `post-fs-data.sh`（0755），并确认 `capslock-led@u2604` 已启用（`gnome-extensions enable capslock-led@u2604`）。
 
 **Caps Lock 物理 LED 与双向继承**：`u2604-kbd-grabd` 仅对 Xiaomi Keyboard（`name="Xiaomi Keyboard"` 且 sysfs HID `0006:15d9:00a3`）通过 `/dev/nanodev0` 写入 HyperOS 验证的 66 字节 Nanosic 帧（OFF `2E 01 FC 62` / ON `2E 01 FD 63`），同时保留标准 `EV_LED/LED_CAPSL`；焦点切换时在 HyperOS 与 Ubuntu 间双向继承 Caps Lock（每次转换最多读取一次 `dumpsys input` MetaState `0x00100000`，空闲不轮询；退出/进入各按需一次 `KEY_CAPSLOCK` 写入或合成按键），由 `capslock-led@u2604` 扩展 → `u2604-kbd-bridge` → 宿主闭环。
 

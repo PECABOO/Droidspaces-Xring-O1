@@ -56,7 +56,7 @@ MESON_OPTS=(
 )
 
 # String markers that MUST be present in the freshly built library. Each one
-# corresponds to one of the five u2604 patches shipped in this directory.
+# corresponds to one of the six u2604 patches shipped in this directory.
 MARKERS=(
   ANLAND_ON_DEMAND_PRESENT      # u2604-anland-ondemand-present.patch
   ANLAND_IDLE_KEEPALIVE_MS      # u2604-anland-ondemand-present.patch
@@ -65,6 +65,7 @@ MARKERS=(
   u2604-touchpad-mutter.sock    # u2604-touchpad-bridge-client.patch
   u2604-kbd-mutter.sock         # u2604-kbd-bridge-client.patch
   ANLAND_DISABLE_KBD_BRIDGE     # u2604-kbd-bridge-client.patch
+  ANLAND_FRAME_WATCHDOG_MS      # u2604-anland-freeze-hardening.patch
 )
 
 exec >>"$LOG" 2>&1

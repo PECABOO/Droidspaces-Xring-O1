@@ -19,7 +19,7 @@ container/
 ├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim、音量同步、electron-run、gpu-diag
 ├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe / caps-lock LED）
 ├── tablet-ux/                              # 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（见其 README.md）
-├── upgrade/                                # v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 → v1.2.3 无损原地升级脚本、离线测试与双语指南（见 README-UPGRADE.md）
+├── upgrade/                                # v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 → v1.2.4 无损原地升级脚本、离线测试与双语指南（见 README-UPGRADE.md）
 ├── niri-anland/                            # legacy 对比路线：niri 构建脚本与会话包装
 ├── wine/                                   # setup-wine-dxvk.sh、BUILD-DXVK-BOX64.md、t14-polish/、bin/ 包装、dxvk_probe.c
 └── steam/                                  # 原生 ARM64 Steam 在线安装器 + PanVK 兼容层（见 steam/README.md）

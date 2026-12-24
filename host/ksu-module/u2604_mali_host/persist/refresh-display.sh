@@ -9,11 +9,26 @@
 # re-attached or mutter-anland blocks in startup waiting for SCREEN_INFO
 # (systemd then kills gnome-shell after its 90 s Type=notify timeout).
 #
-# Usage: refresh-display.sh [container]   (default ubuntu2604)
+# Usage: refresh-display.sh [--force-stop] [container]   (default ubuntu2604)
+#   --force-stop  always `am force-stop com.anland.consumer` before relaunching.
+#                 This is also done automatically when a consumer process is
+#                 alive but not attached (wedged on a stale/dead socket).
+# Test overrides (env): DS, TMPDIR_ALIAS, PROC, WAIT_SECS.
 set -u
-CTR=${1:-ubuntu2604}
-DS=/data/local/Droidspaces
-ALIAS=/data/local/tmp/$CTR-display.sock
+FORCE=0
+CTR=
+for _a in "$@"; do
+    case "$_a" in
+        --force-stop) FORCE=1 ;;
+        -*) echo "usage: refresh-display.sh [--force-stop] [container]" >&2; exit 2 ;;
+        *) [ -n "$CTR" ] || CTR=$_a ;;
+    esac
+done
+CTR=${CTR:-ubuntu2604}
+DS=${DS:-/data/local/Droidspaces}
+ALIAS=${TMPDIR_ALIAS:-/data/local/tmp}/$CTR-display.sock
+PROC=${PROC:-/proc}
+WAIT_SECS=${WAIT_SECS:-20}
 
 ASOCK=$(cat "$DS/Pids/$CTR.asock" 2>/dev/null)
 if [ -z "${ASOCK:-}" ] || [ ! -S "$ASOCK" ]; then
@@ -21,7 +36,22 @@ if [ -z "${ASOCK:-}" ] || [ ! -S "$ASOCK" ]; then
     exit 1
 fi
 
-ln -sfn "$ASOCK" "$ALIAS"
+# Atomic swap (temp symlink + rename(2)) so a connecting consumer never sees a
+# missing alias; same technique as anland-sock-watch.sh.
+if [ -e "$ALIAS" ] && [ ! -L "$ALIAS" ]; then
+    echo "FAIL: $ALIAS exists but is not a symlink" >&2
+    exit 1
+fi
+_tmp="$ALIAS.tmp.$$"
+if ! ln -sfn "$ASOCK" "$_tmp"; then
+    echo "FAIL: cannot create $_tmp" >&2
+    exit 1
+fi
+if ! mv -f "$_tmp" "$ALIAS"; then
+    rm -f "$_tmp"
+    echo "FAIL: cannot replace $ALIAS" >&2
+    exit 1
+fi
 echo "alias: $ALIAS -> $(readlink "$ALIAS")"
 
 # Keep the presenter out of Doze so it is not frozen 3 s after screen-off.
@@ -49,19 +79,60 @@ attached() {
     _cpids=$(pidof com.anland.consumer 2>/dev/null)
     [ -n "$_cpids" ] || return 1
 
-    _n=$(awk -v p="$ASOCK" '$8==p && $6=="03" {n++} END{print n+0}' /proc/net/unix)
+    # Broker must hold >=2 ESTABLISHED peers (mutter-anland + one more).
+    # In a shared netns both appear in $PROC/net/unix. When the container runs
+    # in an isolated netns (Droidspaces default), mutter-anland's accepted
+    # socket appears in $PROC/<ctr_pid>/net/unix while the consumer's appears
+    # in $PROC/net/unix (1 entry each).
+    _n=$(awk -v p="$ASOCK" '$8==p && $6=="03" {n++} END{print n+0}' "$PROC/net/unix")
+    if [ "$_n" -lt 2 ]; then
+        _ctrid=$(cat "$DS/Pids/$CTR.pid" 2>/dev/null)
+        if [ -n "${_ctrid:-}" ] && [ -r "$PROC/$_ctrid/net/unix" ]; then
+            _hns=$(readlink "$PROC/self/ns/net" 2>/dev/null || true)
+            _cns=$(readlink "$PROC/$_ctrid/ns/net" 2>/dev/null || true)
+            if [ -n "$_hns" ] && [ -n "$_cns" ] && [ "$_hns" != "$_cns" ]; then
+                [ "$_n" -ge 1 ] || return 1
+                _nc=$(awk -v p="$ASOCK" '$8==p && $6=="03" {n++} END{print n+0}' "$PROC/$_ctrid/net/unix")
+                _n=$((_n + _nc))
+            fi
+        fi
+    fi
     [ "$_n" -ge 2 ] || return 1
 
-    return 0
+    # The extra peer must really be the consumer: one of its socket fds has to
+    # be an ESTABLISHED unnamed AF_UNIX endpoint (client end of a connection).
+    # A dead/stale consumer socket or a third-party connection fails this.
+    for _p in $_cpids; do
+        for _fd in "$PROC/$_p"/fd/*; do
+            _l=$(readlink "$_fd" 2>/dev/null) || continue
+            case "$_l" in
+                socket:\[*\])
+                    _ino=${_l#socket:[}
+                    _ino=${_ino%]}
+                    if awk -v i="$_ino" '$7==i && $6=="03" && NF<8 {f=1} END{exit !f}' "$PROC/net/unix"; then
+                        return 0
+                    fi
+                    ;;
+            esac
+        done
+    done
+    return 1
 }
 
-if attached; then
+if [ "$FORCE" = 0 ] && attached; then
     echo "consumer: already attached (pid $(pidof com.anland.consumer 2>/dev/null), peers=2+)"
     exit 0
 fi
 
-# The consumer may still be alive but bound to a previous (now dead) socket, so
-# a plain `pidof` check is not enough: restart the activity on the new socket.
+# The consumer may still be alive but bound to a previous (now dead) socket;
+# `am start` alone just resumes the wedged activity. Force-stop it first (on
+# request, or automatically when a consumer process exists but is not attached)
+# so Android really rebinds to the fresh socket.
+if [ "$FORCE" = 1 ] || [ -n "$(pidof com.anland.consumer 2>/dev/null)" ]; then
+    am force-stop com.anland.consumer >/dev/null 2>&1
+    echo "consumer: force-stopped"
+    sleep 1
+fi
 am start -n com.anland.consumer/com.anland.consumer.SecondaryActivity \
     --es socket_path "$ASOCK" --es window_name "$CTR" \
     -f 0x18000000 >/dev/null 2>&1
@@ -69,7 +140,7 @@ echo "consumer: activity (re)launched"
 
 # Wait for the consumer to complete its handshake (HELLO + SCREEN_INFO).
 i=0
-while [ $i -lt 20 ]; do
+while [ $i -lt "$WAIT_SECS" ]; do
     if attached; then
         echo "broker: consumer attached (ESTABLISHED) after ${i}s"
         exit 0
@@ -77,5 +148,5 @@ while [ $i -lt 20 ]; do
     i=$((i + 1))
     sleep 1
 done
-echo "broker: WARNING no established peer after 20s" >&2
+echo "broker: WARNING no established peer after ${WAIT_SECS}s" >&2
 exit 1

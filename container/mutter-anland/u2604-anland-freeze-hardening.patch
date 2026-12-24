@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+# u2604-anland-freeze-hardening.patch
+#
+# Display-freeze hardening for the Anland backend ("显示卡死，必须重启容器").
+# Applies LAST, after the five other u2604 patches (needs the on-demand present
+# state from u2604-anland-ondemand-present.patch).
+#
+#  1. Main-loop hang: after startup every daemon (re)connect is DEFERRED
+#     (anland_present_config.defer_connector). The blocking handshake waited in
+#     poll(-1) for SCREEN_INFO on the GLib main thread; with no consumer attached
+#     mutter + gnome-shell froze until something external attached. The initial
+#     connect (before the main loop, needs geometry for the first virtual
+#     monitor) is unchanged, but any remaining blocking handshake is now bounded
+#     (display_producer_set_connect_timeout_ms, ETIMEDOUT).
+#  2. on_input_display_refresh(): clear_device() failure now schedules a reconnect.
+#  3. On-demand keepalive is re-armed when a pending frame completes / is dropped
+#     and on every on_stage_view_present() early return (was starved).
+#  4. frame_pending watchdog (ANLAND_FRAME_WATCHDOG_MS, default 4000, 0 = off,
+#     1000-60000) and a persistent-commit-refusal guard: a consumer that stops
+#     answering now causes invalidate_consumer() + reconnect instead of a
+#     permanently inhibited frame clock.
+#  5. anland_scene_legacy_present(): a refused hand-off used to leave
+#     pending_commit (and its dup'd acquire fence) set, so legacy_submit() refused
+#     every later frame ("one frame at a time") -> permanent freeze with a live
+#     consumer. The commit is now dropped (BACKEND_ERROR) and its fence closed.
+#
+--- a/src/backends/anland/libdisplay_producer/anland_scene_legacy.c
++++ b/src/backends/anland/libdisplay_producer/anland_scene_legacy.c
+@@ -475,8 +475,15 @@
+     if (b->pending_commit == 0)
+         return -1; /* nothing accepted, or already flipped */
+     if (!b->session_valid || !b->target_selected || b->ready_pending ||
+-        !anland_device_is_connected(b->dev))
++        !anland_device_is_connected(b->dev)) {
++        /* A refused hand-off must not leave the commit pending: legacy_submit()
++         * rejects every later frame while pending_commit != 0, which froze the
++         * display until the session was torn down. Report the drop instead. */
++        const uint64_t failed = b->pending_commit;
++        drop_pending(b);
++        anland_scene_backend_dropped(b->scene, failed, ANLAND_SCENE_DROP_BACKEND_ERROR);
+         return -1;
++    }
+ 
+     /* Scene operations are serialized with this adapter by its caller. A layer
+      * destroyed before handoff has already dropped and released this commit. */
+@@ -487,8 +494,12 @@
+ 
+     const int slot = anland_device_current_fb_raw(b->dev);
+     if (slot < 0 || slot >= anland_device_fb_count(b->dev) ||
+-        slot >= ANLAND_DEVICE_MAX_BUFS || b->retained_count[slot] != 0)
++        slot >= ANLAND_DEVICE_MAX_BUFS || b->retained_count[slot] != 0) {
++        const uint64_t failed = b->pending_commit;
++        drop_pending(b);
++        anland_scene_backend_dropped(b->scene, failed, ANLAND_SCENE_DROP_BACKEND_ERROR);
+         return -1;
++    }
+ 
+     /* Clear the consumer's pre-flip signal so the NEXT one is unambiguously the
+      * acknowledgement of this frame. */
+--- a/src/backends/anland/libdisplay_producer/display_producer.c
++++ b/src/backends/anland/libdisplay_producer/display_producer.c
+@@ -258,6 +258,16 @@
+     return 1;
+ }
+ 
++/* Upper bound for the blocking (non-deferred) HELLO -> SCREEN_INFO wait.
++ * Negative = wait forever (historic behaviour, still right for a one-shot
++ * startup before any main loop runs). Event-loop callers lower it. */
++static int s_connect_timeout_ms = -1;
++
++void display_producer_set_connect_timeout_ms(int timeout_ms)
++{
++    s_connect_timeout_ms = timeout_ms < 0 ? -1 : timeout_ms;
++}
++
+ static int connect_daemon(display_ctx **out, const char *socket_path, bool deferred)
+ {
+     display_ctx *ctx = calloc(1, sizeof(*ctx));
+@@ -290,8 +302,21 @@
+         goto fail;
+ 
+     int ready;
++    const int64_t connect_deadline =
++        (!deferred && s_connect_timeout_ms >= 0) ?
++        monotonic_ms() + s_connect_timeout_ms : -1;
+     do {
+-        ready = receive_screen_info(ctx, deferred ? 0 : -1);
++        int wait_ms = deferred ? 0 : -1;
++        if (connect_deadline >= 0 && !deferred) {
++            const int64_t left = connect_deadline - monotonic_ms();
++            wait_ms = left > 0 ? (int)left : 0;
++        }
++        ready = receive_screen_info(ctx, wait_ms);
++        if (ready == 0 && !deferred && connect_deadline >= 0 &&
++            monotonic_ms() >= connect_deadline) {
++            errno = ETIMEDOUT;
++            ready = -1;
++        }
+     } while (!deferred && ready == 0);
+     if (ready < 0) goto fail;
+ 
+--- a/src/backends/anland/libdisplay_producer/display_producer.h
++++ b/src/backends/anland/libdisplay_producer/display_producer.h
+@@ -33,6 +33,10 @@
+  * Partial screen/pickup/pool records survive arbitrarily delayed consumers. */
+ int connect_to_deamon_deferred(display_ctx **out, const char *socket_path);
+ 
++/* Bound the blocking connect_to_deamon() wait for SCREEN_INFO (ms). Negative
++ * restores the unbounded wait. A timed-out attempt fails with ETIMEDOUT. */
++void display_producer_set_connect_timeout_ms(int timeout_ms);
++
+ /* Geometry starts with HELLO; refresh also tracks valid DISPLAY_REFRESH events
+  * delivered by poll_input_event(). A zero initial rate is pending, not 60 Hz. */
+ int  get_screen_info(display_ctx *ctx, uint32_t *width, uint32_t *height, uint32_t *format, uint32_t *refresh);
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
+@@ -11,6 +11,7 @@
+ #include "backends/anland/meta-anland-color.h"
+ #include "backends/anland/libdisplay_producer/anland_de_backend.h"
+ #include "backends/anland/libdisplay_producer/anland_device.h"
++#include "backends/anland/libdisplay_producer/display_producer.h"
+ #include "backends/meta-backend-private.h"
+ #include "backends/meta-color-device.h"
+ #include "backends/meta-color-manager.h"
+@@ -42,6 +43,8 @@
+ #include <wayland-server-core.h>
+ 
+ #define ANLAND_RECONNECT_INTERVAL_MS 200
++/* Upper bound for a blocking daemon handshake once the main loop is running. */
++#define ANLAND_RUNTIME_CONNECT_TIMEOUT_MS 2000
+ /* Protocol pixel-format convention shared by the daemon and every consumer
+  * (see anland_device.h: 1 = ABGR8888). */
+ #define ANLAND_MAX_RESOURCE_FDS 64
+@@ -123,6 +126,10 @@
+   gboolean initial_frame_presented;
+   gboolean keepalive_in_flight;
+   guint trailing_release_ticks;
++  /* u2604 freeze hardening */
++  guint frame_watchdog_ms;
++  guint frame_watchdog_source_id;
++  gint64 commit_fail_since_us;
+   int64_t pending_global_frame_counter;
+   int64_t pending_view_frame_counter;
+   unsigned int presentation_sequence;
+@@ -615,8 +622,17 @@
+   backend->pending_commit_id = 0;
+ }
+ 
++/* @deferred: never block waiting for a consumer. The initial connect (before
++ * the main loop runs) may wait for the Android consumer, because Mutter needs the
++ * first screen geometry to create its virtual monitor. Every later reconnect runs
++ * on the GLib main thread and MUST NOT: without a consumer attached the daemon
++ * never sends SCREEN_INFO and the blocking handshake sat in poll(-1) forever,
++ * freezing the whole compositor. A deferred connect returns right after HELLO;
++ * geometry, buffers and the consumer are then picked up by the regular
++ * anland_de_backend_reconnect() ticks, which are non-blocking. */
+ static gboolean
+ connect_device (MetaBackendAnland  *backend,
++                gboolean            deferred,
+                 GError            **error)
+ {
+   anland_de_backend_config_t config;
+@@ -629,7 +645,8 @@
+    * $ANLAND_SOCKET and the well-known locations a container or desktop session
+    * mounts the daemon on, and records which one answered. */
+   config = (anland_de_backend_config_t) {
+-    .present = { .endpoint = backend->socket_path },
++    .present = { .endpoint = backend->socket_path,
++                 .defer_connector = deferred },
+     .name = "mutter",
+   };
+ 
+@@ -675,6 +692,19 @@
+       return FALSE;
+     }
+ 
++  if (deferred)
++    {
++      anland_device_output_t output;
++
++      /* No consumer yet means no geometry: keep the last known (valid) output
++       * so the existing virtual monitor stays usable. The consumer's real
++       * geometry arrives as OUTPUT_CHANGED once it attaches. */
++      if (anland_device_get_outputs (backend->device, &output, 1) == 1 &&
++          validate_output (&output, NULL))
++        backend->output = output;
++      return TRUE;
++    }
++
+   if (!refresh_output (backend, error))
+     {
+       clear_device (backend);
+@@ -863,11 +893,26 @@
+   return TRUE;
+ }
+ 
++static void schedule_idle_keepalive (MetaBackendAnland *backend);
++
++/* u2604 freeze hardening: a consumer that stops answering (frozen by the
++ * Android cached-app freezer, wedged in a surface resize, ...) never sends
++ * PRESENTED. frame_pending would then stay TRUE with the frame clock inhibited
++ * and nothing could ever wake the compositor up again. The watchdog bounds that
++ * wait. */
++static void
++cancel_frame_watchdog (MetaBackendAnland *backend)
++{
++  g_clear_handle_id (&backend->frame_watchdog_source_id, g_source_remove);
++}
++
+ static void
+ complete_pending_frame (MetaBackendAnland *backend)
+ {
+   ClutterFrameInfo frame_info;
+ 
++  cancel_frame_watchdog (backend);
++
+   if (!backend->stage_view || !backend->frame_pending)
+     return;
+ 
+@@ -883,6 +928,12 @@
+   clutter_stage_view_notify_presented (CLUTTER_STAGE_VIEW (backend->stage_view),
+                                        &frame_info);
+   backend->frame_pending = FALSE;
++
++  /* A RENDER_TARGET_READY that was processed while this frame was still pending
++   * could not arm the idle keepalive (schedule_idle_keepalive() refuses while
++   * frame_pending). Nothing else would re-arm it, so an idle desktop stopped
++   * presenting until the consumer's 5 s refresh timeout dropped the session. */
++  schedule_idle_keepalive (backend);
+ }
+ 
+ static void
+@@ -937,6 +988,8 @@
+ deactivate_consumer (MetaBackendAnland *backend)
+ {
+   cancel_idle_keepalive (backend);
++  cancel_frame_watchdog (backend);
++  backend->commit_fail_since_us = 0;
+   backend->target_ready = FALSE;
+   backend->initial_frame_presented = FALSE;
+   backend->keepalive_in_flight = FALSE;
+@@ -1022,6 +1075,35 @@
+   schedule_reconnect (backend);
+ }
+ 
++static gboolean
++frame_watchdog_cb (gpointer user_data)
++{
++  MetaBackendAnland *backend = META_BACKEND_ANLAND (user_data);
++
++  backend->frame_watchdog_source_id = 0;
++
++  if (!backend->consumer_active || !backend->frame_pending)
++    return G_SOURCE_REMOVE;
++
++  g_warning ("Anland consumer did not present a frame within %u ms; "
++             "dropping the session and reconnecting",
++             backend->frame_watchdog_ms);
++  invalidate_consumer (backend);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++arm_frame_watchdog (MetaBackendAnland *backend)
++{
++  cancel_frame_watchdog (backend);
++
++  if (backend->frame_watchdog_ms == 0)
++    return;
++
++  backend->frame_watchdog_source_id =
++    g_timeout_add (backend->frame_watchdog_ms, frame_watchdog_cb, backend);
++}
++
+ /* Adopt the buffer slot the consumer published: that is the render target the
+  * next frame must draw into. The shared layer owns buffer selection, so this
+  * reads the target from it instead of decoding the event, and rejects a target
+@@ -1168,8 +1250,10 @@
+               if (backend->frame_pending && backend->stage_view)
+                 {
+                   backend->frame_pending = FALSE;
++                  cancel_frame_watchdog (backend);
+                   clutter_stage_view_notify_ready (
+                     CLUTTER_STAGE_VIEW (backend->stage_view));
++                  schedule_idle_keepalive (backend);
+                 }
+             }
+           break;
+@@ -1269,6 +1353,7 @@
+       if (fence_fd >= 0)
+         close (fence_fd);
+       clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_IDLE);
++      schedule_idle_keepalive (backend);
+       return TRUE;
+     }
+ 
+@@ -1300,10 +1385,28 @@
+   if (rc != 0)
+     {
+       /* The commit was refused (back-pressure or no session): the frame did not
+-       * reach the consumer, so it must not be reported as pending presented. */
++       * reach the consumer, so it must not be reported as pending presented.
++       * Retry from the keepalive; if the refusal persists the session is wedged
++       * (a stuck pending commit refuses every later frame), so give up on it. */
++      const gint64 now_us = g_get_monotonic_time ();
++
+       clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_IDLE);
++      if (backend->commit_fail_since_us == 0)
++        backend->commit_fail_since_us = now_us;
++      else if (backend->frame_watchdog_ms > 0 &&
++               now_us - backend->commit_fail_since_us >
++               (gint64) backend->frame_watchdog_ms * 1000)
++        {
++          g_warning ("Anland commits refused for over %u ms; "
++                     "dropping the session and reconnecting",
++                     backend->frame_watchdog_ms);
++          invalidate_consumer (backend);
++          return TRUE;
++        }
++      schedule_idle_keepalive (backend);
+       return TRUE;
+     }
++  backend->commit_fail_since_us = 0;
+ 
+   backend->pending_commit_id = commit_id;
+   backend->pending_global_frame_counter = global_frame_counter;
+@@ -1317,9 +1420,11 @@
+       backend->frame_pending = FALSE;
+       backend->pending_commit_id = 0;
+       clutter_frame_set_result (frame, CLUTTER_FRAME_RESULT_IDLE);
++      schedule_idle_keepalive (backend);
+       return TRUE;
+     }
+ 
++  arm_frame_watchdog (backend);
+   cancel_idle_keepalive (backend);
+   if (!backend->keepalive_in_flight)
+     backend->trailing_release_ticks = 2;
+@@ -1879,6 +1984,9 @@
+   if (!update_virtual_monitor (backend, NULL))
+     {
+       clear_device (backend);
++      /* clear_device() drops the whole connection: without a pending reconnect
++       * tick nothing would ever bring the display back. */
++      schedule_reconnect (backend);
+       return;
+     }
+ 
+@@ -1892,7 +2000,13 @@
+ 
+   if (!backend->present_backend)
+     {
+-      if (!connect_device (backend, NULL))
++      /* Deferred only when a usable monitor/geometry already exists; otherwise
++       * a deferred connect could not create the first virtual monitor. */
++      const gboolean deferred = backend->virtual_monitor &&
++                                backend->output.width > 0 &&
++                                backend->output.height > 0;
++
++      if (!connect_device (backend, deferred, NULL))
+         return G_SOURCE_CONTINUE;
+       if (!update_virtual_monitor (backend, NULL))
+         {
+@@ -1956,11 +2070,13 @@
+   g_signal_connect_object (meta_backend_get_context (backend), "started",
+                            G_CALLBACK (on_context_started), backend, 0);
+ 
+-  if (!connect_device (backend_anland, error))
++  if (!connect_device (backend_anland, FALSE, error))
+     return FALSE;
+ 
+   anland_device_set_fallback_cb (backend_anland->device, on_device_fallback,
+                                  backend_anland);
++  /* From here on every connect runs on the main loop: never wait unboundedly. */
++  display_producer_set_connect_timeout_ms (ANLAND_RUNTIME_CONNECT_TIMEOUT_MS);
+   return TRUE;
+ }
+ 
+@@ -2014,6 +2130,7 @@
+   MetaBackendAnland *backend = META_BACKEND_ANLAND (object);
+ 
+   cancel_idle_keepalive (backend);
++  cancel_frame_watchdog (backend);
+   g_clear_handle_id (&backend->reconnect_source_id, g_source_remove);
+   if (backend->protocol_logger)
+     {
+@@ -2066,6 +2183,20 @@
+   backend_anland->on_demand_present =
+     (!on_demand_env || g_strcmp0 (on_demand_env, "0") != 0);
+   backend_anland->idle_keepalive_ms = 2000;
++  backend_anland->frame_watchdog_ms = 4000;
++  {
++    const char *wd_env = g_getenv ("ANLAND_FRAME_WATCHDOG_MS");
++
++    /* 0 disables; otherwise clamp to a sane window. */
++    if (wd_env && *wd_env)
++      {
++        gint64 v = g_ascii_strtoll (wd_env, NULL, 10);
++        if (v == 0)
++          backend_anland->frame_watchdog_ms = 0;
++        else if (v >= 1000 && v <= 60000)
++          backend_anland->frame_watchdog_ms = (guint) v;
++      }
++  }
+   if (keepalive_env && *keepalive_env)
+     {
+       gint64 v = g_ascii_strtoll (keepalive_env, NULL, 10);

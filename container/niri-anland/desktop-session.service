@@ -14,6 +14,9 @@ Requires=xring-card0.service
 # A dead compositor is a user-visible failure but not a reason to take down
 # multi-user.target; keep it out of the boot critical chain.
 Conflicts=shutdown.target
+# Rate-limit self-healing restarts (StartLimit* belongs in [Unit]).
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -33,9 +36,10 @@ Environment=XDG_CURRENT_DESKTOP=niri
 
 ExecStart=/usr/local/bin/ubuntu2604-desktop-session
 
-# Restart on failure: a crashed compositor should come back without a reboot,
-# but a clean exit (Mod+Shift+E) must stay exited.
-Restart=on-failure
+# Restart=always: the session wrapper can exit 0 when the compositor dies, which
+# Restart=on-failure would leave permanently dead until container restart. Use
+# `systemctl stop desktop-session` for an intentional exit.
+Restart=always
 RestartSec=3
 # Give the GPU stack time to come up before systemd declares the start failed.
 TimeoutStartSec=90
