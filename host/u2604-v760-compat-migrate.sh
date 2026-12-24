@@ -111,15 +111,16 @@ transform() {
             if (s !~ /^[0-9]+$/) return 0
             return (s + 0) < 65536
         }
-        # validate_bind_flags: 0 ok, 1 unknown option (msg filled)
-        function validate_bind_flags(flags, src, msg) {
+        # validate_bind_flags: 0 ok, 1 unknown option (global BIND_ERR filled; awk
+        # passes scalars by value so an out-param would stay empty)
+        function validate_bind_flags(flags, src) {
             if (flags == "") return 0
             n = split(flags, f, ":")
             for (i = 1; i <= n; i++) {
                 fl = trim(f[i])
                 if (fl == "ro" || fl == "rw" || fl == "owner") continue
                 if (substr(fl, 1, 6) == "owner=" && bind_ok_uid(substr(fl, 7))) continue
-                msg = "unknown bind option '"'"'" fl "'"'"' for " src " (v7.6.0 refuses it, v7.4.0 ignored it)"
+                BIND_ERR = "unknown bind option '"'"'" fl "'"'"' for " src " (v7.6.0 refuses it, v7.4.0 ignored it)"
                 return 1
             }
             return 0
@@ -209,9 +210,9 @@ transform() {
                     printf "ERROR: bind entry %s has an empty SRC or DEST\n", e > "/dev/stderr"
                     bad = 1; return raw
                 }
-                msg = ""
-                if (validate_bind_flags(flags, src, msg)) {
-                    printf "ERROR: %s\n", msg > "/dev/stderr"
+                BIND_ERR = ""
+                if (validate_bind_flags(flags, src)) {
+                    printf "ERROR: %s\n", BIND_ERR > "/dev/stderr"
                     bad = 1; return raw
                 }
                 pair = src ":" dst

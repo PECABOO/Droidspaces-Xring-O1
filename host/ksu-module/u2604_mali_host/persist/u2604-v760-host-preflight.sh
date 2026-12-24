@@ -202,7 +202,7 @@ if [ -d "$SOCK_DIR" ]; then
 else
     warnc "shared socket dir missing: $SOCK_DIR (the u2604_mali_host module creates it)"
 fi
-if [ -r "$SOCK_DIR/../../adb/u2604-mali-host/anland-sock-watch.pid" ] 2>/dev/null; then
+if [ -r "$SOCK_DIR/../../../adb/u2604-mali-host/anland-sock-watch.pid" ] 2>/dev/null; then
     info "anland-sock-watch pidfile present"
 fi
 

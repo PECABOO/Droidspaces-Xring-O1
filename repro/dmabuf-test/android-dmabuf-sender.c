@@ -45,7 +45,7 @@ struct vkdb_buf_sync {
 #define VKDB_BUF_SYNC_RW        (VKDB_BUF_SYNC_READ | VKDB_BUF_SYNC_WRITE)
 #define VKDB_BUF_SYNC_START     (0u << 2)
 #define VKDB_BUF_SYNC_END       (1u << 2)
-#define VKDB_BUF_IOCTL_SYNC     _IOW('b', 1, struct vkdb_buf_sync)
+#define VKDB_BUF_IOCTL_SYNC     _IOW('b', 0, struct vkdb_buf_sync)
 
 static const char *heap_path(uint32_t which)
 {

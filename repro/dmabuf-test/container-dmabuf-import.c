@@ -56,14 +56,13 @@ struct vkdb_import_sync_file {
 #define VKDB_BUF_SYNC_READ  (1u << 0)
 #define VKDB_BUF_SYNC_WRITE (1u << 1)
 struct vkdb_buf_sync {
-    unsigned flags;
-    unsigned long long timeout;
+    uint64_t flags; /* __u64, as in linux/dma-buf.h */
 };
 #define VKDB_BUF_SYNC_READ      (1u << 0)
 #define VKDB_BUF_SYNC_WRITE     (1u << 1)
 #define VKDB_BUF_SYNC_START     (0u << 2)
 #define VKDB_BUF_SYNC_END       (1u << 2)
-#define VKDB_BUF_IOCTL_SYNC     _IOW('b', 1, struct vkdb_buf_sync)
+#define VKDB_BUF_IOCTL_SYNC     _IOW('b', 0, struct vkdb_buf_sync)
 #define VKDB_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR('b', 2, struct vkdb_export_sync_file)
 #define VKDB_BUF_IOCTL_IMPORT_SYNC_FILE _IOW('b', 3, struct vkdb_import_sync_file)
 
@@ -1477,7 +1476,7 @@ int main(int argc, char **argv)
             void *m = mmap(NULL, hdr.size, PROT_READ | PROT_WRITE, MAP_SHARED, fkeep, 0);
             say("check9: mmap(dma-buf fd %d, %u bytes) -> %s", fkeep, hdr.size, m == MAP_FAILED ? strerror(errno) : "ok");
             if (m != MAP_FAILED) {
-                struct vkdb_buf_sync bsy = {VKDB_BUF_SYNC_START | VKDB_BUF_SYNC_WRITE, 0};
+                struct vkdb_buf_sync bsy = {VKDB_BUF_SYNC_START | VKDB_BUF_SYNC_WRITE};
                 int ir = ioctl(fkeep, VKDB_BUF_IOCTL_SYNC, &bsy);
                 say("check9: DMA_BUF_IOCTL_SYNC(START|WRITE) -> %d (%s)", ir, ir < 0 ? strerror(errno) : "ok");
                 for (uint32_t y = 0; y < h; y++) {

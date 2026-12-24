@@ -164,6 +164,42 @@ copy_fast() {
 }
 
 # ------------------------------------------------------------ safety preflight
+# show_reports_running NAME SHOW_TEXT
+# Detects whether container NAME is listed as running by `droidspaces show`.
+# Both the v7.4.0 and v7.6.0 CLI print a box-drawn table (name + PID) with no
+# "RUNNING" word on each row, and v7.6.0 also supports `--json show`
+# ({"total":..,"running":[{"name":"..","pid":..}]}) plus the info line
+# "Container: NAME (RUNNING)". A plain grep for running/started/up therefore
+# produced a false negative on every running table row.
+show_reports_running() {
+    _srr_name=$1
+    _srr_text=$2
+    _srr_clean=$(printf '%s\n' "$_srr_text" | tr -d '\r')
+
+    # JSON output (`show --json`): only a `"name":"NAME"` entry decides;
+    # an empty "running":[] array or a name mentioned elsewhere must not.
+    if printf '%s\n' "$_srr_clean" | grep -q '"running"[[:space:]]*:'; then
+        if printf '%s\n' "$_srr_clean" \
+            | grep -Eq '"name"[[:space:]]*:[[:space:]]*"'"$_srr_name"'"([^A-Za-z0-9._-]|$)'; then
+            return 0
+        fi
+        return 1
+    fi
+
+    # Human table (v7.4.0 and v7.6.0): │ NAME │ PID │ (or ASCII pipes).
+    if printf '%s\n' "$_srr_clean" \
+        | grep -Eq "(^|[^A-Za-z0-9._-])${_srr_name}[[:space:]]*[│|][[:space:]]*[0-9]+"; then
+        return 0
+    fi
+
+    # info-style line: Container: NAME (RUNNING).
+    if printf '%s\n' "$_srr_clean" \
+        | grep -Eq "(^|[^A-Za-z0-9._-])${_srr_name}([^A-Za-z0-9._-]|$).*\(RUNNING\)([^A-Za-z]|$)"; then
+        return 0
+    fi
+    return 1
+}
+
 check_stopped() {
     [ -f "$IMG" ] || die "image not found: $IMG"
 
@@ -183,8 +219,7 @@ check_stopped() {
     if [ -x "$DS" ]; then
         ds_out=$("$DS" show 2>/dev/null || true)
         if [ -n "$ds_out" ]; then
-            if printf '%s\n' "$ds_out" | grep -F "$CTR" \
-                | grep -Eiq '(^|[^a-z])(running|started|up)([^a-z]|$)'; then
+            if show_reports_running "$CTR" "$ds_out"; then
                 die "droidspaces reports $CTR as running; stop it first"
             fi
         fi

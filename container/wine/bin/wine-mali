@@ -23,15 +23,25 @@ set -euo pipefail
 # but crashes under DXVK on this SoC.
 export HODLL="${HODLL:-wowbox64.dll}"
 
-# ------------------------------------------------------------- Mali GPU stack
-# Absolute-path ICD: the bundle's own JSON uses a relative library_path, which
-# the Vulkan loader resolves against the process CWD and therefore breaks.
-export VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/90-droidbridge.json}"
-export VKBRIDGE_SOCKET="${VKBRIDGE_SOCKET:-/opt/mb-sock/mali.sock}"
+# ------------------------------------------------------------- PanVK GPU stack
+# Side-by-side PanVK kbase stack in /opt/u2604-panvk (same layout as
+# container/panvk/panvk-run and container/steam/u2604-install-steam). The
+# obsolete /opt/mali-stack + 90-droidbridge.json bridge stack is NOT used.
+# Absolute-path ICD, and forced (never inherit a stale bridge ICD from the
+# caller): the Vulkan loader prefers VK_DRIVER_FILES over VK_ICD_FILENAMES.
+PANVK_ROOT="${PANVK_ROOT:-/opt/u2604-panvk}"
+export PANVK_ROOT
+_PANVK_ICD="${U2604_PANVK_ICD:-$PANVK_ROOT/panfrost_icd.aarch64.json}"
+export VK_ICD_FILENAMES="$_PANVK_ICD"
+export VK_DRIVER_FILES="$_PANVK_ICD"
+unset VKBRIDGE_SOCKET
 
-# kopper Mesa must precede the distro Mesa, or Zink falls back to llvmpipe.
-export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-/opt/mali-stack/current/mesa/kopper/usr/lib/dri}"
+export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+
+# PanVK Mesa must precede the distro Mesa, or Zink falls back to llvmpipe.
+export LD_LIBRARY_PATH="$PANVK_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-$PANVK_ROOT/lib/dri}"
 
 export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
 export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"

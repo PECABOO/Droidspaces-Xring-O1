@@ -4,7 +4,9 @@
 PANVK_ROOT=/opt/u2604-panvk
 export PANVK_ROOT
 
-_PANVK_ICD="${VK_ICD_FILENAMES:-$PANVK_ROOT/panfrost_icd.aarch64.json}"
+# Always PanVK: never inherit a stale VK_ICD_FILENAMES (e.g. bridge ICD) from
+# the caller. Override only via the dedicated U2604_PANVK_ICD.
+_PANVK_ICD="${U2604_PANVK_ICD:-$PANVK_ROOT/panfrost_icd.aarch64.json}"
 export VK_ICD_FILENAMES="$_PANVK_ICD"
 # Vulkan loader prioritizes VK_DRIVER_FILES over VK_ICD_FILENAMES; override any
 # inherited 90-droidbridge.json from a bridge desktop session.

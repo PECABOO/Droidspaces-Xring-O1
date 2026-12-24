@@ -180,6 +180,21 @@ done
 
 [ -n "$ACTION" ] || usage
 
+# Strict numeric validation: these values are interpolated into generated
+# Python source and systemd drop-ins, so anything but a plain positive number
+# is refused (prevents code injection / corrupt drop-ins).
+_need_num() {  # NAME VALUE KIND(int|float)
+    case "$3" in
+        int)   printf '%s' "$2" | grep -Eq '^[1-9][0-9]*$' ;;
+        float) printf '%s' "$2" | grep -Eq '^([0-9]+\.?[0-9]*|\.[0-9]+)$' \
+                   && printf '%s' "$2" | grep -Eq '[1-9]' ;;
+    esac || { printf 'Invalid value for %s: %s (expected positive %s)\n' "$1" "$2" "$3" >&2; exit 2; }
+}
+[ -z "$GPU_CAP_FREQ" ] || _need_num --gpu-cap-freq "$GPU_CAP_FREQ" int
+_need_num --volsync-poll "$VOLSYNC_POLL" float
+_need_num --powersave-tick "$POWERSAVE_TICK" int
+_need_num --anland-keepalive "$ANLAND_KEEPALIVE_MS" int
+
 say()  { printf '[perf-trim] %s\n' "$*"; }
 warn() { printf '[perf-trim] WARN: %s\n' "$*" >&2; }
 die()  { printf '[perf-trim] ERROR: %s\n' "$*" >&2; exit 1; }

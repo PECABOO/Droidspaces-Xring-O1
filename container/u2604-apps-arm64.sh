@@ -85,12 +85,19 @@ apt-get install -y --no-install-recommends "${APT_OPTS[@]}" \
 
 # Chromium must render through native Wayland at the panel's native 2x scale.
 mkdir -p /etc/chromium.d
+# Never clobber an existing /etc/chromium.d/u2604-wayland: the deployed one
+# (container/desktop-config/etc/chromium.d/u2604-wayland) is the ANGLE-Vulkan /
+# PanVK version and is newer than the minimal fallback snippet below.
+if [ -s /etc/chromium.d/u2604-wayland ]; then
+  echo "[skip] /etc/chromium.d/u2604-wayland already present (kept)"
+else
 cat > /etc/chromium.d/u2604-wayland <<'EOF'
 # Native 2x Wayland Chromium on the Anland desktop.
 # Do NOT add --force-device-scale-factor=2: the Anland output is already
 # 3200x2136 with scale 2.0, and forcing it again double-scales the UI.
 export CHROMIUM_WAYLAND=1
 EOF
+fi
 
 # ---------------------------------------------------------------------------
 say "3. vendor ARM64 .deb packages (WeChat, QQ, WPS Office, VS Code, Bilibili)"
