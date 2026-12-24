@@ -121,8 +121,8 @@ droidspaces --name=ubuntu2604 run -- sh /usr/local/bin/u2604-v760-preflight.sh
 **Issue #438 CLI 绕行**（不经过 App 的 `rootfs_jail.sh`）：
 
 ```sh
-tar -xzf u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz -C /data/local/tmp
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/host/create-ubuntu2604.sh \
+# 先把本仓库的 host/create-ubuntu2604.sh 推到 /data/local/tmp/u2604-host/
+su -c 'sh /data/local/tmp/u2604-host/create-ubuntu2604.sh \
   --stage /data/local/tmp/ds-u2604-stage --name ubuntu2604 --no-start'
 # --stage 需含 rootfs.tar.xz 与从 APK 提取的 post_extract_fixes.sh（v7.4.0/v7.6.0 均可）
 # 或按 docs/README-IMPORT.md §3.3 手动 losetup + tar 导入；v7.6.0 风格需传入 machine-id：
@@ -149,7 +149,7 @@ grep -F '/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img' /proc/mounts
 - 4 枚 aarch64 静态守护（`u2604-brightnessd`、`u2604-gpufreq-boostd`、`u2604-kbd-grabd`、`u2604-touchpad-grabd`）与 `u2604-powersave-watch.sh`、`anland-sock-watch.sh` 均为空转修复版本；模块同时附带只读诊断脚本 `u2604-v760-host-preflight.sh`。
 - 模块根目录含 `post-fs-data.sh`（0755），用于在 KernelSU 加载完全部模块策略后重放本模块 `sepolicy.rule`；`sepolicy.rule` 仍为最小 3 条 `allow`。
 
-**现有 `v1.1.0` / `v1.2.0` / `v1.2.1` 升级**：可运行 `u2604-upgrade-to-v122.sh` 就地无损升级至 `v1.2.2`（不重下 rootfs、不刷分区、保留现有配置，并自动安装 `u2604-ftun-netns-guard`）；v1.2.0 热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` 仍可用。升级后确认模块含根目录 `post-fs-data.sh`（0755），并确认 `capslock-led@u2604` 已启用（`gnome-extensions enable capslock-led@u2604`）。
+**现有 `v1.1.0` / `v1.2.0` / `v1.2.1` 升级**：可运行 `u2604-upgrade-to-v122.sh` 就地无损升级至 `v1.2.2`（不重下 rootfs、不刷分区、保留现有配置，并自动安装 `u2604-ftun-netns-guard`）；升级包 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 见 `v1.2.2` Release。升级后确认模块含根目录 `post-fs-data.sh`（0755），并确认 `capslock-led@u2604` 已启用（`gnome-extensions enable capslock-led@u2604`）。
 
 **Caps Lock 物理 LED 与双向继承**：`u2604-kbd-grabd` 仅对 Xiaomi Keyboard（`name="Xiaomi Keyboard"` 且 sysfs HID `0006:15d9:00a3`）通过 `/dev/nanodev0` 写入 HyperOS 验证的 66 字节 Nanosic 帧（OFF `2E 01 FC 62` / ON `2E 01 FD 63`），同时保留标准 `EV_LED/LED_CAPSL`；焦点切换时在 HyperOS 与 Ubuntu 间双向继承 Caps Lock（每次转换最多读取一次 `dumpsys input` MetaState `0x00100000`，空闲不轮询；退出/进入各按需一次 `KEY_CAPSLOCK` 写入或合成按键），由 `capslock-led@u2604` 扩展 → `u2604-kbd-bridge` → 宿主闭环。
 

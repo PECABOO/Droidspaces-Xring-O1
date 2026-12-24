@@ -55,3 +55,12 @@ Cargo.lock
 *~
 .DS_Store
 Thumbs.db
+
+# [Secrets / Keys]
+.env
+*.env
+*.pem
+*.key
+
+# [Backups]
+*.bak-*

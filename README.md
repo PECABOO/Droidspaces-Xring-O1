@@ -19,7 +19,7 @@
 > - **锁 BL / 零分区改动优先路线**：保持原厂 `boot` 不动，通过 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（或 `stable-nouserns-v1.2.6`）在运行时加载 LKM，仅改 `/data`、容器 `rootfs.img` 与 `init_boot` 既有 KernelSU。可选 `boot.img`（`v1.2.1` Release）**仅限已解锁 BL 设备**；两条内核路线二选一，切勿混用，也不要混装两档 LKM 或不同版本的 CI 构件。
 > - **KernelSU `android17-6.18` 严禁混用 `kg5` / `kg6`**：XRING O1 `6.18.21` 属于 `kg5`，`kg6` 面向 `6.18.65`；错刷轻则内核 panic，重则无法开机/变砖。从 `main` 或 CI 取件前必须手动确认 `kg5`。
 > - **Anland 必须使用 `anland-consumer-compat-5.19.apk`**（[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)），原版 5.23/5.24/6.x 无法由 Droidspaces 直接拉起桌面，且会在 `xring_gralloc` 触发 `stride=0`。
-> - **风险自担**：非官方社区研究项目，与小米、玄戒/XRING、Google 及各上游均无隶属或背书关系。刷机、LKM、临时 Root、SELinux 与图形栈修改可能导致变砖、数据丢失、保修/OTA/DRM/反作弊异常；严禁在主力机操作，使用即视为接受 [`DISCLAIMER.md`](DISCLAIMER.md)。锁 BL 临时 Root 若遇启动容器秒弹回 `exit code: 0`、重启后失效或必须开启 `noseccomp` 才启动，多为提权方案本身问题，可参考[社区帖子](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)（第三方，自行甄别）。
+> - **风险自担**：非官方社区研究项目，与小米、玄戒/XRING、Google 及各上游均无隶属或背书关系。刷机、LKM、临时 Root、SELinux 与图形栈修改可能导致变砖、数据丢失、保修/OTA/DRM/反作弊异常；严禁在主力机操作，使用即视为接受 [`DISCLAIMER.md`](DISCLAIMER.md)。锁 BL 临时 Root 若遇启动容器秒弹回 `exit code: 0`、重启后失效或必须开启 `noseccomp` 才启动，多为提权方案本身问题，可参考[社区帖子](https://www.coolapk.com/feed/75269099)（第三方，自行甄别）。
 
 ## 硬件与版本支持矩阵
 
@@ -28,7 +28,7 @@
 | 设备 | 小米平板 7 Ultra `jinghu` / `25032RP42C`，3200×2136 @ 120 Hz，密度 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1，Vulkan 1.3.278，kbase r49p1（CSF） |
 | 系统 / 内核 | Android 17（SDK 37，4K 页）；GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`（兼容 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`），**VA_BITS=39**；2,786/2,786 CRC 零漂移，286 个原厂模块正常加载 |
-| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.1 |
+| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.3 |
 | 容器 / 桌面 | Ubuntu 26.04.1 ARM64（稀疏 ext4，systemd PID 1）；GNOME 50 + `mutter-anland` 50.1（GNOME Shell 内建 Xwayland）；legacy `niri-anland` 26.4.0 可选 |
 | 运行时 / 显示 | Droidspaces v7.4.0（兼容 v7.2.0+ 与 v7.6.0）；Anland `5.19 compat` 120 Hz 零拷贝上屏 |
 | 图形栈 | Mesa `main@1d45bee2` + 3 个 XRING O1 补丁（`patches-kbase-20261218/`；旧 `kbase-20261208` 12 补丁保留作历史基线）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁；Zink OpenGL 4.6 / GLES 3.2 |
@@ -54,7 +54,7 @@
 **第 1 步 · 选内核路线 + 安装客户端 App**
 
 - **路线 A（推荐，锁 BL / 零分区刷写）**：在 KernelSU 安装姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) 的 [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)（增强档，`USER_NS`/`bwrap` 补齐，`droidspaces check` 35/35）或 `stable-nouserns-v1.2.6`（无 `USER_NS` 稳定档，34/35），详见 [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md)。
-- **路线 B（已解锁 BL）**：从 [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0) 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`，备份原厂 `boot_b` 并校验 SHA256 后刷入；`init_boot` 的 KernelSU LKM 保持不动。
+- **路线 B（已解锁 BL）**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`，备份原厂 `boot_b` 并校验 SHA256 后刷入；`init_boot` 的 KernelSU LKM 保持不动。
 - 安装 **Droidspaces App v7.4.0+**（兼容 v7.6.0）与 **Anland 5.19 兼容版** `anland-consumer-compat-5.19.apk`，并将 `com.droidspaces.app` / `com.anland.consumer` 加入 HyperOS 电池白名单。
 
 ```bash
@@ -68,14 +68,12 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **第 2 步 · 安装宿主模块并导入容器**
 
-- 从 [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0) 下载并校验 `SHA256SUMS`；在 KernelSU 安装 `u2604-host-oneclick-1.2.1.zip` 并重启。
-- 现有 `v1.1.0` / `v1.2.0` / `v1.2.1` 用户可用 `u2604-upgrade-to-v122.sh` 就地无损升级至 `v1.2.2`（不重下 rootfs、不刷分区，保留现有配置并安装 `u2604-ftun-netns-guard`；完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）；v1.2.0 用户也可用热修复包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz`（解压到 `/data/local/tmp` 后先 `--dry-run` 再 `--apply`）。
-- 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz`（1.895 GiB，自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
+- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.2` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.2) 下载最新宿主模块 `u2604-host-oneclick-1.2.2.zip`（含 `ftun.ko` 防护），在 KernelSU 安装并重启（仓库当前 `module.prop` 为 `v1.2.3` / `versionCode=1230`）。
+- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` 用户**：运行 `u2604-upgrade-to-v122.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并安装 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 见 `v1.2.2` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
+- 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash
 sha256sum -c SHA256SUMS
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/apply-hotfix.sh --dry-run'
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/apply-hotfix.sh --apply'
 su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-host-preflight.sh'
 ```
 
@@ -127,7 +125,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # 中文主文档 / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # 解锁 BL 直刷内核：kABI 补丁、CRC 闸门、重打包
-├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.1、v7.6 兼容
+├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.3、v7.6 兼容
 ├── container/                      # GPU/Mesa、mutter-anland、xwayland、键鼠、功耗、perf-trim、Wine、Steam
 ├── docs/                           # 论证/报告、导入指南、LKM 指南、已知问题、维护指南、guides/
 ├── repro/                          # dma-buf 与 PanVK 复现实验
@@ -161,5 +159,5 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ## 许可
 
 - 本仓库原创代码与文档：**GPL-3.0**（见 [`LICENSE`](LICENSE)）。
-- 第三方补丁沿用上游许可：内核补丁 `GPL-2.0-only`、mutter 补丁 `GPL-2.0-or-later`、Mesa/Xwayland 补丁 `MIT`、xwayland-satellite 相关 `MPL-2.0`；逐路径对照见 [`LICENSES.md`](LICENSES.md)。
+- 第三方补丁沿用上游许可：内核补丁（sysvipc kABI 补丁）`GPL-3.0-only`、mutter 补丁 `GPL-2.0-or-later`、Mesa/Xwayland 补丁 `MIT`、xwayland-satellite 相关 `MPL-2.0`；逐路径对照见 [`LICENSES.md`](LICENSES.md)。
 - 完整免责条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。欢迎 Issue/PR；反馈请附 `uname -r`、`droidspaces version` 与 `kernel/verify-kernel-artifact.py` 输出。

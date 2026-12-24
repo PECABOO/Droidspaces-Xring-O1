@@ -15,7 +15,7 @@
 > **Anland 版本硬性要求**：请务必安装 **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本，否则会导致 **Droidspaces 无法直接启动 Anland 桌面**。
 
 > [!IMPORTANT]
-> **临时 Root / 提权方案兼容提示**：若在锁 BL 临时 Root 环境下（尤其在 `jinghu` 机型）遇到容器启动日志 `exit code: 0` 但按钮立刻弹回「启动」、重启后无法启动、或开 `noseccomp` 后黑屏/应用异常，通常是所用提权方案本身不兼容。经实测，**换用该酷安帖子中的提权方案可行**：[酷安临时 Root 提权方案参考帖](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)（第三方外链，风险自负，动手前请阅读主 README 免责声明）。
+> **临时 Root / 提权方案兼容提示**：若在锁 BL 临时 Root 环境下（尤其在 `jinghu` 机型）遇到容器启动日志 `exit code: 0` 但按钮立刻弹回「启动」、重启后无法启动、或开 `noseccomp` 后黑屏/应用异常，通常是所用提权方案本身不兼容。经实测，**换用该酷安帖子中的提权方案可行**：[酷安临时 Root 提权方案参考帖](https://www.coolapk.com/feed/75269099)（第三方外链，风险自负，动手前请阅读主 README 免责声明）。
 
 ---
 
@@ -52,7 +52,7 @@
 
 ---
 
-## 3. 配合本项目 `v1.1.0` 的快速安装步骤（零刷 `boot`）
+## 3. 配合本项目 `v1.2.1` rootfs + `v1.2.2` 宿主模块的快速安装步骤（零刷 `boot`）
 
 ### 步骤 1：从姊妹仓库下载并安装所选 LKM 档位
 
@@ -69,13 +69,13 @@
 
 在 **KernelSU 管理器 → 模块 → 从本地安装** 中安装所选 zip（安装器只做预检与逐字节哈希校验，绝不加载模块），随后按提示重启一次。
 
-### 步骤 2：安装本仓库 `v1.1.0` 的客户端、宿主模块与容器 rootfs
+### 步骤 2：安装本仓库的客户端、宿主模块与容器 rootfs
 
 直接按主 README 的 **第 3、4、5 步** 操作（**跳过第 2 步刷 `boot.img`**）：
 
 1. 安装 **Droidspaces App**（建议 `v7.3.0+`）与 **Anland App `5.19` 兼容版**（**务必**使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 中的 `anland-consumer-compat-5.19.apk`，否则 Droidspaces 无法直接启动 Anland 桌面）；
-2. 在 KernelSU 安装本仓库 `v1.1.0` 的 `u2604-host-oneclick-1.1.0.zip` 并重启；
-3. 导入本仓库 `v1.1.0` 的 `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz`（或 `.tar.zst`）。
+2. **（锁 BL 临时 Root 必读）先激活临时 Root，再启动任何容器**：在 KernelSU 安装 `v1.2.2` Release 的 `u2604-host-oneclick-1.2.2.zip`（或独立的 `xring-o1-ftun-fix-ksu-v1.0.zip`）并重启；模块 `service.sh` 会在容器与动态 `netns` 出现之前同步触发 `u2604-ftun-guard.sh`，安全卸载会导致随机重启的小米 `ftun.ko`（根因：`pernet_operations` 的 `__percpu` 指针 UAF/double-free）。若此前已产生动态 `netns`，安全门会 `REFUSED`，由容器内 `u2604-ftun-netns-guard` 接管；严禁手动 `rmmod ftun`；
+3. 导入 `v1.2.1` Release 的 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`。已有 `v1.1.0` / `v1.2.0` / `v1.2.1` 用户请改用 `container/upgrade/u2604-upgrade-to-v122.sh` 就地升级。
 
 ### 步骤 3：激活模块并处理容器 systemd（两档差异）
 
@@ -100,7 +100,7 @@
 
 在 Droidspaces App 中启动 `ubuntu2604` 容器，随后打开 **Anland App** 即可进入横屏 GNOME 50 硬件加速桌面。
 
-> **桌面图形栈提示**：`v1.1.0` 公开 rootfs 默认使用 `GPU_STACK=panvk`（PanVK 16 核直驱），横屏与竖屏均兼容；若手动切换至实验性 `GPU_STACK=panfrost`，请保持横屏 `3200×2136`（`stride=12800`，满足 64 字节对齐）。
+> **桌面图形栈提示**：`v1.2.1` 公开 rootfs 默认使用 `GPU_STACK=panvk`（PanVK 16 核直驱），横屏与竖屏均兼容；若手动切换至实验性 `GPU_STACK=panfrost`，请保持横屏 `3200×2136`（`stride=12800`，满足 64 字节对齐）。
 
 ---
 
@@ -150,7 +150,7 @@ Through the sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://gith
 > **Mandatory Anland Version Requirement**: You **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — using other versions prevents **Droidspaces from directly launching the Anland desktop**.
 
 > [!IMPORTANT]
-> **Temporary-Root / Privilege-Escalation Compatibility**: If a locked-BL temporary-root setup (especially on `jinghu`) hits `exit code: 0` with the Start button bouncing back, fails after a reboot, or gives a black screen / broken apps under `noseccomp`, the issue is typically the temporary-root method itself. Switching to the method in this community post has been verified to work: [Coolapk Temporary-Root Reference](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670) (third-party external link; use strictly at your own risk and read the main README Disclaimer first).
+> **Temporary-Root / Privilege-Escalation Compatibility**: If a locked-BL temporary-root setup (especially on `jinghu`) hits `exit code: 0` with the Start button bouncing back, fails after a reboot, or gives a black screen / broken apps under `noseccomp`, the issue is typically the temporary-root method itself. Switching to the method in this community post has been verified to work: [Coolapk Temporary-Root Reference](https://www.coolapk.com/feed/75269099) (third-party external link; use strictly at your own risk and read the main README Disclaimer first).
 
 ---
 
@@ -187,7 +187,7 @@ Through the sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://gith
 
 ---
 
-## 3. Quick Setup with This Repo's `v1.1.0` Assets (No `boot` Flash)
+## 3. Quick Setup with the `v1.2.1` Rootfs + `v1.2.2` Host Module (No `boot` Flash)
 
 ### Step 1: Download & install your chosen LKM tier
 
@@ -204,13 +204,13 @@ Download from **[`PECABOO/XringO1-Droidspaces-LKM` Release `v1.2.6-antibrick`](h
 
 Install via **KernelSU Manager → Modules → Install from storage** (preflight and SHA-256 checks run without loading kernel code), then reboot once.
 
-### Step 2: Install this repo's `v1.1.0` apps, host module, and rootfs
+### Step 2: Install this repo's apps, host module, and rootfs
 
 Follow Steps 3, 4, and 5 of the main README (**skipping Step 2 / `boot.img`**):
 
 1. Install **Droidspaces App** (`v7.3.0+` recommended) and **Anland App `5.19` compat** (**must** use `anland-consumer-compat-5.19.apk` from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases), otherwise Droidspaces cannot directly launch the Anland desktop);
-2. Install `u2604-host-oneclick-1.1.0.zip` in KernelSU and reboot;
-3. Import `ubuntu2604-xring-o1-panvk-public-rootfs.tar.xz` (or `.tar.zst`).
+2. **(Locked-BL temporary root: read this)** activate temporary root BEFORE starting any container: install `u2604-host-oneclick-1.2.2.zip` from the `v1.2.2` Release (or the standalone `xring-o1-ftun-fix-ksu-v1.0.zip`) in KernelSU and reboot; the module `service.sh` synchronously runs `u2604-ftun-guard.sh` before containers and dynamic `netns` exist, safely unloading Xiaomi `ftun.ko` (root cause of random reboots: `pernet_operations` `__percpu` pointer UAF/double-free). If dynamic `netns` already exist the safety gates answer `REFUSED` and the in-container `u2604-ftun-netns-guard` takes over; never `rmmod ftun` by hand;
+3. Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` from the `v1.2.1` Release. Existing `v1.1.0` / `v1.2.0` / `v1.2.1` users should upgrade in place with `container/upgrade/u2604-upgrade-to-v122.sh`.
 
 ### Step 3: Activate & handle container systemd (tier difference)
 
@@ -235,7 +235,7 @@ Follow Steps 3, 4, and 5 of the main README (**skipping Step 2 / `boot.img`**):
 
 Start `ubuntu2604` in Droidspaces App and open **Anland App** to enter the GNOME 50 desktop.
 
-> **GPU stack note**: the `v1.1.0` public rootfs defaults to `GPU_STACK=panvk` (16-core PanVK), which works in both landscape and portrait. If switching to experimental `GPU_STACK=panfrost`, keep landscape `3200×2136` (`stride=12800`, 64-byte aligned).
+> **GPU stack note**: the `v1.2.1` public rootfs defaults to `GPU_STACK=panvk` (16-core PanVK), which works in both landscape and portrait. If switching to experimental `GPU_STACK=panfrost`, keep landscape `3200×2136` (`stride=12800`, 64-byte aligned).
 
 ---
 

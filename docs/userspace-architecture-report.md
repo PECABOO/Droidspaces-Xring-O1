@@ -235,7 +235,7 @@ buffer 来自 `ANativeWindow`（`dequeueBuffer`/`queueBuffer`），窗口先 `an
 2. consumer 把 `modifier` 硬编码成 0，producer 据此按 LINEAR 建 image；
 3. 我们已实证本机 LINEAR（`TILING_DRM_FORMAT_MODIFIER_EXT` + `DRM_FORMAT_MOD_LINEAR`）dma-buf import 完全可用，像素逐点正确（`01-docs/03-DMABUF导入实验.md:45`、§3 结论表）。
 
-→ **HANDOFF §7 的 E8「AFBC import 唯一未知」很可能不是 Anland 链路的阻塞项**；AFBC 只出现在另一条支路：**客户端（Zink / MaliBridge WSI）自己导出 AFBC 缓冲、交给 niri 当 wl_buffer 时**。这正好解释了 O3 为什么需要 smithay 的 size-check 补丁（否则 niri 直接以 "Invalid stride" 拒掉）。E8 仍值得跑，但它的结论决定的是"Firefox/Zink 类客户端能否零拷贝"，不是"Anland 能否上屏"。
+→ **早期会话记录 §7 的 E8「AFBC import 唯一未知」很可能不是 Anland 链路的阻塞项**；AFBC 只出现在另一条支路：**客户端（Zink / MaliBridge WSI）自己导出 AFBC 缓冲、交给 niri 当 wl_buffer 时**。这正好解释了 O3 为什么需要 smithay 的 size-check 补丁（否则 niri 直接以 "Invalid stride" 拒掉）。E8 仍值得跑，但它的结论决定的是"Firefox/Zink 类客户端能否零拷贝"，不是"Anland 能否上屏"。
 
 ---
 
@@ -262,7 +262,7 @@ buffer 来自 `ANativeWindow`（`dequeueBuffer`/`queueBuffer`），窗口先 `an
 ### 5.2 39 位 VA（VA_BITS=39，不可改）的影响
 
 【事实】本机 `CONFIG_ARM64_VA_BITS_39=y` / `CONFIG_ARM64_VA_BITS=39`，用户态上限 **2^39 = 512 GiB**；自编 VA=48 内核三次刷机全 bootloop，已回滚。
-出处：`本机引擎目录/ELECTRON-MODERN.md:41-45`；`KERNEL-48BIT.md:60-64`；`HANDOFF-2026-11-23.md:35`。
+出处：`本机引擎目录/ELECTRON-MODERN.md:41-45`；`KERNEL-48BIT.md:60-64`。
 
 【事实】Wine 自身的 39 位 bug **已修**：Bug 59898（preloader 在 `-static-pie` 不可用时用 47 位固定装载地址 `0x7d7d00000000` → 39 位内核直接 SIGSEGV），由 commit `b969dd67` 改为 aarch64 用 39 位地址 `0x7d7d000000`，**Wine 11.15 起包含**。Ubuntu 26.04 的 wine 10.0 **不含**该修复（10.0 的 `configure.ac:743-745` 仍是 47 位 fallback），但它只在"工具链不支持 `-static-pie`"时触发；现代 gcc/glibc 2.43 支持 `-static-pie`，所以【推测】Ubuntu 10.0 包在本机大概率不会踩这个坑，但**若自编 wine 请确认 `WINEPRELOADER_LDFLAGS` 不含 `-Ttext=0x7d7d00000000`**。
 出处：`https://bugs.winehq.org/show_bug.cgi?id=59898`（`Fixed by SHA1: b969dd67…`，"Closing bugs fixed in 11.15"）；`https://gitlab.winehq.org/wine/wine/-/commit/b969dd675a0d1c8fbf6dbee388a2c2e8e75e3bf7.patch`；`wine-10.0/configure.ac:739-747`。
@@ -326,7 +326,7 @@ buffer 来自 `ANativeWindow`（`dequeueBuffer`/`queueBuffer`），窗口先 `an
 
 ### 阶段 0 · 前置（不动内核也能做）
 
-1. **确认内核已具备 namespace**（HANDOFF 路线 A/B 的前置，不阻塞用户态验证）：`ls /proc/self/ns/`、`unshare -p -f true`。
+1. **确认内核已具备 namespace**（早期记录的路线 A/B 的前置，不阻塞用户态验证）：`ls /proc/self/ns/`、`unshare -p -f true`。
 2. **装 Droidspaces v7.2.0 APK**，让 App 自装后端；`droidspaces check` 必须过 seccomp 探针。
 
 ### 阶段 1 · 宿主侧（几乎零改动，直接复用 O3 的）
@@ -391,7 +391,7 @@ buffer 来自 `ANativeWindow`（`dequeueBuffer`/`queueBuffer`），窗口先 `an
 4. **AFBC 的真实作用域** —— 我判断 Anland 链路是 LINEAR（consumer 硬编码 `modifier=0` + `ANW_API_CPU`），AFBC 风险落在"客户端自己导出 AFBC 给 niri"这条支路；若判断错，niri 会以 `Invalid stride` 拒缓冲（O3 已踩过）。
 5. **FEX JIT 在本内核 SIGILL** —— 已实测，ARM64EC 路线可能整条不通；box64 是更稳的退路。
 6. **39 位 VA 不可改** —— Electron ≥25 类 Windows 应用结构性不可行；32 位 exe 在 arm64 上缺 i386 运行时（Ubuntu 无 `wine32:arm64`）。
-7. **SELinux Enforcing** —— 目标域必须 permissive，且 `service.sh` 里 `ksud sepolicy apply` 那行若被注释掉，容器与会话会 11 ms 即退（HANDOFF §6 第 5 条已踩两次）。
+7. **SELinux Enforcing** —— 目标域必须 permissive，且 `service.sh` 里 `ksud sepolicy apply` 那行若被注释掉，容器与会话会 11 ms 即退（早期记录 §6 第 5 条已踩两次）。
 8. **Anland 一次只能一个容器上屏** —— 切换容器要重指 socket（`anland-link.sh` + `am start`）。
 9. **第三方 Ubuntu deb 的补丁缺口** —— `anland-niri-ubuntu2604-26.4.0+anland5` 不含 touch-seat / AFBC，别图省事直接 `dpkg -i`。
 

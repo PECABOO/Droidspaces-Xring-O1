@@ -1,4 +1,7 @@
-# ubuntu2604-xring-o1-panvk-public-rootfs (v1.2.0) — Import Guide / 导入指南
+# ubuntu2604-xring-o1-panvk-public-rootfs (v1.2.1) — Import Guide / 导入指南
+
+> [!IMPORTANT]
+> **v1.2.2+ 叠加说明 / v1.2.2+ overlay note**：`v1.2.2` 起宿主模块（`u2604-host-oneclick-1.2.2.zip`，仓库 `module.prop` 现为 `v1.2.3` / `versionCode=1230`）修复了小米 `ftun.ko` 导致的随机重启（永久 KSU 与锁 BL 临时 Root 均覆盖），并在容器内增加 `u2604-ftun-netns-guard`。全新安装请用本 v1.2.1 rootfs，再叠加 v1.2.2+ 宿主模块或通用 `xring-o1-ftun-fix-ksu-v1.0.zip`；锁 BL 临时 Root 请在启动容器前先激活 Root。 / Since `v1.2.2` the host module (`u2604-host-oneclick-1.2.2.zip`; repo `module.prop` is now `v1.2.3` / `versionCode=1230`) fixes the random reboots caused by Xiaomi `ftun.ko` (permanent KSU and locked-BL temporary root) and adds the in-container `u2604-ftun-netns-guard`. For a fresh install use this v1.2.1 rootfs and then overlay the v1.2.2+ host module or the universal `xring-o1-ftun-fix-ksu-v1.0.zip`; with locked-BL temporary root, activate root before starting the container.
 
 > **非官方社区研究项目 / Unofficial community research project.**
 > 与小米（Xiaomi）、玄戒（XRING）、ARM、Google、Canonical、Valve 及任何上游项目官方无关。
@@ -6,9 +9,9 @@
 
 > [!CAUTION]
 > **⚠️ 高风险操作警示 / High-Risk Warning**
-> 本发布涉及容器特权配置、KernelSU 模块、可选 `boot` 分区内核刷写与替换容器图形栈。操作不当可能导致**设备变砖（未解锁 Bootloader 设备严禁刷入 `boot.img`）、数据永久丢失、官方保修与 OTA 失效、TEE / DRM 降级及风控/支付应用不可用**。**严禁在主力日常机或未完整备份的重要设备上使用！** 动手前请完整阅读第 6 节免责声明，所有风险由使用者自行承担。
+> 本发布涉及容器特权配置、KernelSU 模块与替换容器图形栈。操作不当可能导致**设备变砖、数据永久丢失、官方保修与 OTA 失效、TEE / DRM 降级及风控/支付应用不可用**。**严禁在主力日常机或未完整备份的重要设备上使用！** 动手前请完整阅读第 6 节免责声明，所有风险由使用者自行承担。
 >
-> This release involves privileged container configs, KernelSU modules, optional `boot` kernel flashing, and custom container GPU stacks. Improper use can **brick the device (locked-BL devices must NEVER flash `boot.img`), cause permanent data loss, void warranty, break OTA/TEE/DRM, and trigger banking/payment/anti-cheat checks**. **Do NOT use on a primary/unbacked-up device.** Read Section 6 (Disclaimer) first; you assume 100% of all risk.
+> This release involves privileged container configs, KernelSU modules, and custom container GPU stacks. Improper use can **brick the device, cause permanent data loss, void warranty, break OTA/TEE/DRM, and trigger banking/payment/anti-cheat checks**. **Do NOT use on a primary/unbacked-up device.** Read Section 6 (Disclaimer) first; you assume 100% of all risk.
 
 > [!IMPORTANT]
 > **🔑 默认容器账户与密码 / Default Container Credentials (`ubuntu` / `ubuntu`)**
@@ -17,33 +20,52 @@
 > - **`root` 账户与自动登录 / `root` & Auto-Login**: `root` 账户已锁定（`root` locked）；桌面已启用自动登录（desktop auto-login enabled）
 > - **安全提醒 / Security Reminder**: 首次登录后请立即在终端执行 `passwd` 修改默认密码！Change the password immediately via `passwd` after first login!
 
+> [!IMPORTANT]
+> **🛡️ Droidspaces v7.6.0 兼容要求 / Droidspaces v7.6.0 Compatibility (`unprivileged=0`)**
+> - **`container.config` 必须显式包含 `unprivileged=0`**（保持特权容器）。v7.6.0 会托管该键并在每次保存时重写，缺少它可能被 App 误转换；`mknod`（`/dev/dri/card0`、`/dev/mali0`）、`EVIOCGRAB` 输入桥与 Android 存储均依赖特权路径。
+> - **`container.config` MUST explicitly contain `unprivileged=0`** (keep the container privileged). v7.6.0 manages this key on every save; `mknod` (`/dev/dri/card0`, `/dev/mali0`), `EVIOCGRAB` input bridges and Android storage all require the privileged path.
+> - 增量热修复包自带幂等迁移脚本 `u2604-v760-compat-migrate.sh`（`apply-hotfix.sh --context host --apply` 自动调用），模板 `container.config.template` 也已显式写入 `unprivileged=0`、注释掉 `uuid=`/`static_nat_ip=` 占位行并使用 v7.4.0/v7.6.0 通用 `bind_mounts`。
+> - The incremental hotfix pack ships the idempotent `u2604-v760-compat-migrate.sh` migration (invoked by `apply-hotfix.sh --context host --apply`); `container.config.template` already writes explicit `unprivileged=0`, comments out the `uuid=` / `static_nat_ip=` placeholder lines, and uses v7.4.0/v7.6.0-compatible `bind_mounts`.
+
+> [!NOTE]
+> **🔁 Existing v1.1.0 / v1.2.0 Users / 已有 v1.1.0 / v1.2.0 用户**
+> - **请先阅读 [`README-UPGRADE.md`](../container/upgrade/README-UPGRADE.md)**（English: `README-UPGRADE.en.md`）：面向已安装 v1.1.0 / v1.2.0 的原地无损升级指南；无需重新导入整个 rootfs。先覆盖安装本 v1.2.1 宿主模块，再按升级指南执行 `--dry-run` → `--apply`；如同时升级 Droidspaces 到 v7.6.0，模块载荷中已附带 `u2604-v760-compat-migrate.sh`。
+> - **Read [`README-UPGRADE.md`](../container/upgrade/README-UPGRADE.md)** (English: `README-UPGRADE.en.md`) for the in-place, lossless upgrade path for existing v1.1.0 / v1.2.0 installs — no full rootfs re-import required. Override-install this v1.2.1 host module first, then follow the guide's `--dry-run` → `--apply`; the idempotent `u2604-v760-compat-migrate.sh` is included in the module payload for Droidspaces v7.6.0 migration.
+
 ---
 
 ## 0. What this is / 这是什么
 
 **中文**
-这是面向 **Xiaomi Pad 7 Ultra（`jinghu`，玄戒 O1 / XRING O1，Mali-G925-Immortalis MC16）** 的 Droidspaces 容器公开版 **v1.2.0**：Ubuntu 26.04.1 LTS ARM64 + GNOME 50（`mutter-anland` 50.1），默认采用升级至统一基线 `kbase-20261208`（含 P0 原生 `sync_file` 围栏与 P1 4K 快路径）的 **PanVK 直驱 GPU 栈（`GPU_STACK=panvk`）**、可切换的实验性 Native Panfrost 栈（`u2604-gpu-stack panvk|panfrost|bridge`）与 **`xwayland-kbase v1.2.0`**（默认开启 flip、7 个 AFBC 修饰符、`FenceFromFD` 修复）。
+这是面向 **Xiaomi Pad 7 Ultra（`jinghu`，玄戒 O1 / XRING O1，Mali-G925-Immortalis MC16）** 的 Droidspaces 容器公开版 **v1.2.1**：Ubuntu 26.04.1 LTS ARM64 + GNOME 50（`mutter-anland` 50.1），默认采用 **PanVK 直驱 GPU 栈（`GPU_STACK=panvk`）**——已晋升 `git-ecf822a960`（Zink 路径 +246.7%）、可切换实验性 Native Panfrost 栈（`u2604-gpu-stack panvk|panfrost`）与加固版 **`xwayland-kbase 1.2.0-b8025da`**，并晋升 **`u2604-box64-exp v0.4.5 c1e220fd6`**。
 
-相对 v1.1.0，v1.2.0 新增了原生 `seat0` 图形会话与终端/Polkit 密码认证回归、Steam 在线一键安装器（`u2604-install-steam`，零 Valve 闭源分发）、Wine/Hangover 中文字体与 HiDPI 完善套件、实体键盘 Fn/Fx 反转与 F4 截屏（T15）、触控板严格仅全屏接管（T19-FS，小窗/分屏永不锁死指针）、48 kHz 低延迟 PipeWire 音频（T20）、熄屏/后台功耗联动（T22）、外设直通与平板本地编驱环境（T26）、国内镜像与公共 DNS 持久化（T28）以及免刷 `boot` 防砖 LKM（`v1.2.6-antibrick`）全面兼容。全包按**开源合规公开版**完成清洗与脱敏：不含任何闭源商业应用、Steam 闭源客户端、`u2604-mali-bridge`、多 GB 回滚备份、日志、密钥环、浏览器数据或个人隐私。
+相对 v1.2.0，v1.2.1 汇总 Wave B / Wave B2 与 T34–T38 成果：
+- **宿主侧**：零空转容器生命周期门控（`u2604-host-gate.sh`）、`u2604-gpufreq-boostd v3.2`（SoC/电池热保护）、集成 120 Hz `u2604-powersave-watch.sh` + `u2604-fps-lock.sh` 自动锁/解锁帧率；
+- **输入与桌面**：三指触控板几何校准 `u2604-touchpad-grabd` / `u2604-touchpad-bridge` + 新版 `snappy-swipe@u2604` 扩展（含编译 schema）、协调版平板 UX 润色（灰度抗锯齿 + 中文 SC 回退、Chromium `--disable-lcd-text`、dconf 默认值）、`u2604-electron-run` 与增强版 `u2604-gpu-diag`；
+- **性能与兼容**：T35 可回滚性能裁剪套件与已应用的裁剪配置、XRING O1 禁用 MediaTek 专用 powerd/profile 探测（`PANVK_KBASE_MTK_PROFILE=off` 等）、T37 Droidspaces v7.4.0/v7.6.0 双兼容（`unprivileged=0`、`xring-card0.sh` 软失败与 `devtmpfs=0` 回退）、`u2604-v760-preflight.sh` / `u2604-v760-host-preflight.sh`。
+
+全包按**开源合规公开版**完成清洗与脱敏：不含任何闭源商业应用、Steam 闭源客户端、未声明许可的第三方 GPU 桥接组件、多 GB 回滚备份、日志、密钥环、浏览器数据或个人隐私。
 
 **English**
-Public **v1.2.0** Droidspaces container release for **Xiaomi Pad 7 Ultra (`jinghu`, XRING O1, Mali-G925-Immortalis MC16)**: Ubuntu 26.04.1 LTS ARM64 + GNOME 50 (`mutter-anland` 50.1), defaulting to the **PanVK direct-drive GPU stack (`GPU_STACK=panvk`)** upgraded to the unified `kbase-20261208` baseline (with P0 native `sync_file` fences and P1 4K fast batch), switchable via `u2604-gpu-stack panvk|panfrost|bridge`, paired with **`xwayland-kbase v1.2.0`** (flip enabled by default, 7 AFBC modifiers, `FenceFromFD` fix).
+Public **v1.2.1** Droidspaces container release for **Xiaomi Pad 7 Ultra (`jinghu`, XRING O1, Mali-G925-Immortalis MC16)**: Ubuntu 26.04.1 LTS ARM64 + GNOME 50 (`mutter-anland` 50.1), defaulting to the **PanVK direct-drive GPU stack (`GPU_STACK=panvk`)** promoted to `git-ecf822a960` (+246.7% on the Zink path), switchable to the experimental Native Panfrost stack via `u2604-gpu-stack panvk|panfrost`, paired with hardened **`xwayland-kbase 1.2.0-b8025da`** and promoted **`u2604-box64-exp v0.4.5 c1e220fd6`**.
 
-Compared with v1.1.0, v1.2.0 adds a native `seat0` graphical session with restored `sudo` & Polkit password auth, an online Steam installer (`u2604-install-steam`, zero Valve binary redistribution), Wine/Hangover CJK/HiDPI polish, keyboard Fn/Fx inversion + F4 screenshot (T15), fullscreen-only touchpad grab (T19-FS, freeform/split-screen never locks the pointer), 48 kHz low-latency PipeWire audio (T20), screen-off/idle power-saving sync (T22), USB peripheral passthrough & local kbuild support (T26), persistent China mirrors/DNS (T28), and full compatibility with the no-flash-`boot` `v1.2.6-antibrick` LKM. Cleaned and de-identified under our open-source redistribution policy: zero closed-source commercial apps, zero Valve binaries, zero `u2604-mali-bridge`, zero `.bak-pre-*` bloat, zero logs/keyrings/browser profiles/personal secrets.
+Compared with v1.2.0, v1.2.1 rolls up Wave B / Wave B2 and T34–T38:
+- **Host side**: zero-idle container lifecycle gate (`u2604-host-gate.sh`), `u2604-gpufreq-boostd v3.2` (SoC/battery thermal guards), integrated 120 Hz `u2604-powersave-watch.sh` + `u2604-fps-lock.sh` auto lock/unlock;
+- **Input & desktop**: geometry-calibrated 3-finger `u2604-touchpad-grabd` / `u2604-touchpad-bridge` + updated `snappy-swipe@u2604` extension (compiled schema), reconciled tablet UX polish (grayscale AA + Simplified Chinese SC fallback, Chromium `--disable-lcd-text`, dconf defaults), `u2604-electron-run` and enriched `u2604-gpu-diag`;
+- **Performance & compatibility**: T35 reversible perf-trim kit and applied trim configs, XRING O1 MediaTek-only powerd/profile probing disabled (`PANVK_KBASE_MTK_PROFILE=off` etc.), T37 Droidspaces v7.4.0/v7.6.0 dual compatibility (`unprivileged=0`, soft-fail `xring-card0.sh` with `devtmpfs=0` fallback), and `u2604-v760-preflight.sh` / `u2604-v760-host-preflight.sh`.
+
+Cleaned and de-identified under our open-source redistribution policy: zero closed-source commercial apps, zero Valve binaries, zero undeclared-license third-party GPU bridge components, zero `.bak-pre-*` bloat, zero logs/keyrings/browser profiles/personal secrets.
 
 ### Files in this release / 本次发布文件
 
-> Exact sizes and SHA-256 checksums are recorded in `SHA256SUMS` and `RELEASE-NOTES-v1.2.0.md`.
+> Exact sizes and SHA-256 checksums are recorded in `SHA256SUMS`.
 
 | File | Public? | Description |
 |---|---|---|
-| `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` | ✅ public | Cleaned v1.2.0 Ubuntu 26.04.1 ARM64 rootfs (under GitHub 2 GiB limit; supports both Droidspaces App "Import rootfs" and manual CLI `xz -dc \| tar`) |
-| `u2604-host-oneclick-1.2.0.zip` | ✅ public | KernelSU host module (`version=v1.2.0`, `versionCode=1200`): `anland-sock-watch`, `brightnessd`, `touchpad-grabd` (T19-FS), `kbd-grabd` (T15+T19), `gpufreq-boostd`, `powersave-watch` (T22), `refresh-display.sh`, stock `usbserial`/`ftdi_sio` guard + optional GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko` (`u2604-mali-bridge` **not** bundled) |
-| `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` | ✅ public | **Optional** prebuilt kABI-safe `noksu-ds` GKI 6.18.21 `boot.img` (identical to v1.1.0; **unlocked BL ONLY** — skip if using `v1.2.6-antibrick` LKM) |
-| `container.config.template` | ✅ public | De-identified v1.2.0 container config (`enable_hw_access=1`, `dns_servers=223.5.5.5,119.29.29.29`, blank `uuid`/`static_nat_ip`) |
-| `README-IMPORT.md` | ✅ public | This bilingual guide |
-| `RELEASE-NOTES-v1.2.0.md` | ✅ public | Concise bilingual v1.2.0 vs v1.1.0 changelog |
-| `SHA256SUMS` | ✅ public | SHA-256 checksums of all release assets |
+| `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` | ✅ public | Sanitized v1.2.1 Ubuntu 26.04.1 ARM64 rootfs (`.tar.xz`, under GitHub 2 GiB limit; supports Droidspaces App "Import rootfs" and manual CLI `xz -dc \| tar`). Includes all five post-04:30 live-verified fixes: neutral-gate `u2604-touchpad-bridge`, bidirectional Caps Lock `u2604-kbd-bridge`, `snappy-swipe@u2604` `settle-ms=300`, `capslock-led@u2604`, `u2604-perf-trim.sh` animations-on default and `u2604-tablet-ux-polish.sh` `settle-ms=300`. |
+| `u2604-host-oneclick-1.2.1.zip` | ✅ public | KernelSU host module (`version=v1.2.1`, `versionCode=1210`): `post-fs-data.sh` deterministic SELinux rule re-apply (`0755`) + updated `sepolicy.rule` + `customize.sh`, `u2604-host-gate.sh` (zero-idle gate + `clean_stale_sockets()` + `gpufreq-boost.stopping` cleanup), `anland-sock-watch`, `brightnessd`, neutral-gate 3-finger `touchpad-grabd`, bidirectional Nanosic Caps Lock LED `kbd-grabd`, `gpufreq-boostd v3.2`, `powersave-watch` (120 Hz fps-lock integrated) + `fps-lock.sh`, `u2604-v760-host-preflight.sh`, `u2604-v760-compat-migrate.sh`, `system.prop`, stock `usbserial`/`ftdi_sio` guard + GPL-2.0 `ko/{ch341,cp210x,pl2303}.ko` |
+| `container.config.template` | ✅ public | De-identified v7.6.0-compatible container config (`unprivileged=0`, default `ubuntu`/`ubuntu` login note, commented `uuid=`/`static_nat_ip=`, option-free `bind_mounts`, `enable_hw_access=1`, `dns_servers=223.5.5.5,119.29.29.29`, pointer to `README-UPGRADE.md`) |
+| `README-IMPORT.md` | ✅ public | This bilingual guide (default `ubuntu`/`ubuntu` credentials banner, Droidspaces v7.6.0 `unprivileged=0` requirements, upgrade pointer) |
 
 ---
 
@@ -51,7 +73,7 @@ Compared with v1.1.0, v1.2.0 adds a native `seat0` graphical session with restor
 
 ### 1.1 Mandatory App Requirements / 必备客户端要求
 
-1. **Droidspaces App**: **v7.4.0** recommended (minimum v7.2.0+, bundles `droidspaces` + `busybox` runtime), granted root in KernelSU.
+1. **Droidspaces App**: **v7.4.0** recommended, **v7.6.0** compatible (minimum v7.2.0+, bundles `droidspaces` + `busybox` runtime), granted root in KernelSU. On v7.6.0 keep **`unprivileged=0`** as described above.
 2. **Anland App (MANDATORY VERSION / 版本硬性要求)**: You **MUST** install **`anland-consumer-compat-5.19.apk`** (`com.anland.consumer` **5.19 compat**) from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases). Do **not** use upstream 5.23 / 5.24 / 6.x — otherwise Droidspaces cannot directly launch the Anland desktop and `xring_gralloc` hits `stride=0`.
 3. **Storage**: ≥ 25 GB free on `/data` (64 GB sparse image recommended; expands to ~9.7 GiB).
 4. **PC tools**: `adb` (`xz` / GNU `tar` only if taking the manual CLI rootfs path).
@@ -61,30 +83,29 @@ Compared with v1.1.0, v1.2.0 adds a native `seat0` graphical session with restor
 Works on the **stock `boot` partition** (`6.18.21-android17-5-g284297031c53-abogki553682993-4k`), including **locked-Bootloader temporary-root devices** and unlocked devices that prefer not to modify `boot`:
 
 - Install from sister repository **[`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)**:
-  - **Enhanced tier `v1.2.6-antibrick` (recommended)**: full `USER_NS` / `bwrap` (`droidspaces check` **35/35**), built-in kCFI 16B stub, `css_rstat_flush` NULL guard, and kernel-level `PIDFD_GET_USER_NAMESPACE` support — Ubuntu 26.04 (`systemd 259`) boots cleanly out of the box with zero `233/RUNTIME_DIRECTORY` workarounds. Default `mode=l0` preflights on boot; tap **Run** (`action.sh`) in KernelSU after each reboot.
+  - **Enhanced tier `v1.2.6-antibrick` (recommended)**: full `USER_NS` / `bwrap` (`droidspaces check` **35/35**), built-in kCFI 16B stub, `css_rstat_flush` NULL guard, and kernel-level `PIDFD_GET_USER_NAMESPACE` support — Ubuntu 26.04 (`systemd 259`) starts cleanly out of the box with zero `233/RUNTIME_DIRECTORY` workarounds. Default `mode=l0` preflights on boot; tap **Run** (`action.sh`) in KernelSU after each device restart.
   - **Stable tier `stable-nouserns-v1.2.6`**: no `USER_NS` / `bwrap`, 15 kernel hooks only, auto-loads ~30 s after boot (`34/35`); run the bundled `bin/ds-fix-container-systemd <name>` once for systemd 259.
-- **Do NOT mix routes**: when using either LKM tier, **do NOT flash `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`**.
+- **Do NOT mix routes**: when using either LKM tier, do **not** install any alternate prebuilt `boot` image.
 
 > [!NOTE]
 > **Temporary-Root Compatibility Note / 锁 BL 临时 Root 兼容提示**: If a locked-BL temporary-root setup hits `exit code: 0` bounce-back or black screen under `noseccomp`, verify the temporary-root provider itself (see upstream README for community reference). External methods are third-party and used strictly at your own risk.
 
-### 1.3 Kernel Route B (Optional, Unlocked BL Only): Direct `boot` Flash / 可选路线 B（仅限已解锁 BL）：直刷 `noksu-ds` 内核
+### 1.3 Kernel Route B (Legacy Optional) / 路线 B（可选历史路线）
 
-- Only for **unlocked Bootloader** devices with KernelSU LKM in `init_boot` (never modify `init_boot`), whose stock `uname -r` matches `6.18.21-android17-5-g284297031c53-abogki553682993-4k`.
-- Back up stock `boot_b` first, verify SHA-256 of `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`, flash `boot` (`fastboot flash boot ...` or Kernel Flasher) without unpacking, and **disable all `XringO1-Droidspaces-LKM` tiers** before booting.
+The v1.2.1 Release Suite does **not** ship a `boot` image and requires no partition modification. Users who already run the v1.2.0 `noksu-ds` kernel or prefer Route A can keep their existing setup; Route A (`v1.2.6-antibrick` LKM) is recommended for all new installs. Never mix LKM and prebuilt-kernel routes.
 
 ---
 
 ## 2. Default Credentials & Auth Model / 默认凭据与权限模型
 
-In v1.2.0 (**T27**), passwordless `NOPASSWD` sudoers and temporary Polkit bypass rules were removed to match native Ubuntu desktop behavior:
+In v1.2.0+ (**T27**), passwordless `NOPASSWD` sudoers and temporary Polkit bypass rules were removed to match native Ubuntu desktop behavior; v1.2.1 preserves the same model:
 
 | Item | Value / Behavior |
 |---|---|
 | Desktop & default user | `ubuntu` (UID `1000`, GID `1000`, groups incl. `sudo`, `video`, `render`, `plugdev`, `dialout`) |
 | Default password (`ubuntu`) | **`ubuntu`** *(public release default — **change immediately** on first login via `passwd`!)* |
 | `root` account | **Locked** (`root:*:` in `/etc/shadow`; use `sudo` from `ubuntu`) |
-| Auto-login | Native `seat0` graphical session via `PAMName=u2604-autologin` (`Active=yes`, `Class=user`) — desktop boots straight in without a login screen |
+| Auto-login | Native `seat0` graphical session via `PAMName=u2604-autologin` (`Active=yes`, `Class=user`) — desktop starts straight in without a login screen |
 | `sudo` & GUI elevation | Interactive password required (`sudo` in terminal and native GNOME Polkit prompt in GUI apps) |
 | SSH | No SSH host keys pre-generated; if enabling `sshd`, run `sudo dpkg-reconfigure openssh-server` first |
 
@@ -98,43 +119,45 @@ In v1.2.0 (**T27**), passwordless `NOPASSWD` sudoers and temporary Polkit bypass
 ### 3.1 Verify Checksums (PC) / 校验完整性
 
 ```bash
-sha256sum -c SHA256SUMS
-unzip -t u2604-host-oneclick-1.2.0.zip
+unzip -t u2604-host-oneclick-1.2.1.zip
+xz -t ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz
 ```
 
 ### 3.2 Install Host Module & Apps / 安装客户端与宿主一键模块
 
-1. Install **Droidspaces App** (`v7.4.0` recommended) and **`anland-consumer-compat-5.19.apk`**; grant root to both in KernelSU.
-2. Install your chosen kernel route (§1.2 `v1.2.6-antibrick` LKM **or** §1.3 `boot.img` on unlocked BL).
-3. In KernelSU Manager → Modules → Install from storage, flash **`u2604-host-oneclick-1.2.0.zip`** and reboot once.
-   - The module installs payloads into `/data/adb/u2604-mali-host/` (persisting across upgrades), configures `sepolicy.rule`, starts `anland-sock-watch.sh`, `brightnessd`, `touchpad-grabd` (T19-FS), `kbd-grabd` (T15+T19), `gpufreq-boostd` (+ supervisor/watchdog), `u2604-powersave-watch.sh` (T22), and loads stock `usbserial`/`ftdi_sio` if present on `/vendor_dlkm`.
-   - **`u2604-mali-bridge` and `/opt/mali-stack/` are NOT bundled** (undeclared-license third-party components from `collegeming/xring-o3-droidspaces-package`); `GPU_STACK=panvk` and `GPU_STACK=panfrost` do not need them. Only users wanting the `GPU_STACK=bridge` fallback must source `xring-o3-mali-stack` and `vkbridge-server` themselves (`/opt/mali-stack/` inside the container and `/data/adb/u2604-mali-host/u2604-mali-bridge` `0755` on the host).
+1. Install **Droidspaces App** (`v7.4.0` recommended, `v7.6.0` compatible) and **`anland-consumer-compat-5.19.apk`**; grant root to both in KernelSU.
+2. Install your chosen kernel route (§1.2 `v1.2.6-antibrick` LKM recommended).
+3. In KernelSU Manager → Modules → Install from storage, install **`u2604-host-oneclick-1.2.1.zip`** (`version=v1.2.1`, `versionCode=1210`) and let the device start fresh.
+   - The module installs payloads into `/data/adb/u2604-mali-host/` (persisting across upgrades), ships `post-fs-data.sh` (`0755`, re-applies `sepolicy.rule` after all KernelSU module policies load so the dock/top-bar `sync_file` flicker cannot recur), configures `system.prop` (`vendor.display.support_builtin_high_fps_when_pluggable_connected=1`) and the updated `sepolicy.rule` (incl. `vendor_default_prop`), and runs `u2604-host-gate.sh` (zero-idle lifecycle gate with `clean_stale_sockets()` and `gpufreq-boost.stopping` cleanup) to start `anland-sock-watch.sh`, `brightnessd`, neutral-gate 3-finger `touchpad-grabd`, bidirectional-Caps-Lock `kbd-grabd`, `gpufreq-boostd v3.2` (+ supervisor/watchdog), `u2604-powersave-watch.sh` + `u2604-fps-lock.sh` (120 Hz auto lock/unlock), `u2604-v760-host-preflight.sh` / `u2604-v760-compat-migrate.sh`, and stock `usbserial`/`ftdi_sio` if present on `/vendor_dlkm`. An `/data/adb/u2604-mali-host/always-on` sentinel switches to legacy always-on mode.
+   - **Undeclared-license third-party GPU bridge components are NOT bundled** (neither the bridge binary nor its container stack directory). `GPU_STACK=panvk` is the default and `GPU_STACK=panfrost` is supported out of the box; no third-party bridge stack is required.
+4. **Existing v1.1.0 / v1.2.0 installs (in-place upgrade)**: follow **`README-UPGRADE.md`** (English: `README-UPGRADE.en.md`) for the lossless in-place upgrade path — no rootfs re-import needed. Override-install `u2604-host-oneclick-1.2.1.zip` first, then run the guide's container-side `--dry-run` → `--apply`. If moving Droidspaces to v7.6.0, the module payload includes the idempotent `u2604-v760-compat-migrate.sh` (`--dry-run` / `--apply` / `--rollback`; enforces `unprivileged=0` and repairs template placeholders).
 
 ### 3.3 Import Rootfs / 导入容器镜像
 
 **Path A — Droidspaces App (`.tar.xz`, recommended for ease)**
 1. Push the `.tar.xz` archive to `/sdcard/Download/`.
-2. In Droidspaces App, tap **Import rootfs** and select the `.tar.xz` (creates a 64 GB sparse ext4 image and runs `post_extract_fixes.sh`).
+2. In Droidspaces App, tap **Import rootfs** and select `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` (creates a 64 GB sparse ext4 image and runs `post_extract_fixes.sh`).
+   - On **v7.6.0**, if the App's jailed unpacking fails with `mount: can't find .../rootfs in /proc/mounts` (upstream Issue #438), use Path B or the repository's `create-ubuntu2604.sh` host helper.
 
 **Path B — Manual CLI (`.tar.xz`, when preferring manual `losetup` + `tar`)**
 ```bash
 adb shell su -c 'mkdir -p /data/local/Droidspaces/Containers/ubuntu2604'
 adb shell su -c 'truncate -s 64G /data/local/Droidspaces/Containers/ubuntu2604/rootfs.img'
 adb shell su -c 'mkfs.ext4 -F -L u2604root /data/local/Droidspaces/Containers/ubuntu2604/rootfs.img'
-adb push ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz /data/local/tmp/
+adb push ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz /data/local/tmp/
 adb shell su -c '
   set -e
   W=/data/local/tmp/u2604-import
   mkdir -p "$W/mnt"
   LOOP=$(losetup -f --show /data/local/Droidspaces/Containers/ubuntu2604/rootfs.img)
   mount -o rw,noatime "$LOOP" "$W/mnt"
-  xz -dc /data/local/tmp/ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz \
+  xz -dc /data/local/tmp/ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz \
     | tar --numeric-owner --xattrs --acls -xf - -C "$W/mnt"
   sync
   umount "$W/mnt"
   losetup -d "$LOOP"
   rmdir "$W/mnt" "$W"
-  rm -f /data/local/tmp/ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz
+  rm -f /data/local/tmp/ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz
 '
 ```
 *(Use GNU `tar` on the tablet; Toybox `tar` does not support `--xattrs` / `--acls`.)*
@@ -142,11 +165,12 @@ adb shell su -c '
 ### 3.4 Configure Container (`container.config.template`) / 配置容器
 
 Apply the settings from `container.config.template` to `/data/local/Droidspaces/Containers/ubuntu2604/container.config`:
-- **`uuid=`**: **delete the placeholder line** so Droidspaces generates a fresh 32-hex UUID on first start.
-- **`static_nat_ip=`**: set an unused IP in your host NAT subnet or delete the line for DHCP.
+- **`unprivileged=0`**: keep this line explicitly (mandatory on Droidspaces v7.6.0; harmless on v7.4.0).
+- **`uuid=` / `static_nat_ip=`**: the template comments both placeholder lines out — leave them commented for a fresh auto-generated UUID + DHCP, or uncomment and fill in your own values (UUID must be 32 hex digits; fixed IP must be free in your host NAT subnet).
 - **`enable_anland=1`**, **`enable_gpu_mode=1`**, **`enable_hw_access=1`** (T26 USB/peripheral passthrough; `xiaomi-hall` false-suspend already mitigated in `/etc/systemd/logind.conf.d/99-power-key.conf` & `sleep.conf.d/99-container.conf`).
 - **`dns_servers=223.5.5.5,119.29.29.29`** (T28 persistent public DNS so domestic mirrors resolve cleanly without overseas CDN routing).
-- **`bind_mounts=/dev/dma_heap:/dev/dma_heap,/data/local/tmp/mb-sock-ubuntu2604:/opt/mb-sock`**.
+- **`bind_mounts=/dev/dma_heap:/dev/dma_heap,/data/local/tmp/mb-sock-ubuntu2604:/opt/mb-sock`** (option-free binds for v7.4.0/v7.6.0 compatibility).
+- Before starting on v7.6.0, stop the container and make sure `rootfs.img` is not still loop-mounted (`v7.6.0` refuses a mounted image).
 
 ### 3.5 First Boot & Sanity Check / 首次启动与自检
 
@@ -159,32 +183,37 @@ Apply the settings from `container.config.template` to `/data/local/Droidspaces/
    ```bash
    systemctl --failed                                # expect 0 failed units
    cat /etc/ubuntu2604-desktop.conf                  # expect GPU_STACK=panvk
-   u2604-gpu-stack status                            # active stack + available stacks
-   /opt/u2604-xwayland-kbase/bin/Xwayland -version   # expect xwayland-kbase 1.2.0-5be94cc
+   u2604-gpu-stack status                            # active stack + loaded libraries
+   /opt/u2604-xwayland-kbase/bin/Xwayland -version   # expect xwayland-kbase 1.2.0-b8025da
+   u2604-gpu-diag --tips                             # enriched diagnostic hints
+   u2604-v760-preflight.sh                           # Droidspaces v7.4.0/v7.6.0 readiness
    ```
+4. Host-side check: `u2604-v760-host-preflight.sh` (installed to `/data/adb/u2604-mali-host/` by the module) validates backend, kernel probes, config (`unprivileged=0`), and image mount state.
 
 ---
 
-## 4. Built-in Features & Usage in v1.2.0 / v1.2.0 核心特性与用法
+## 4. Built-in Features & Usage in v1.2.1 / v1.2.1 核心特性与用法
 
 | Subsystem | What's included & how to use it |
 |---|---|
-| **GPU Stack (`u2604-gpu-stack`)** | Unified **`kbase-20261208`** Mesa 26.3.0-devel (`PANVK_KBASE_WAIT_WFE` opt-in, P0 native `sync_file` fences, P1 4K fast batch, Valhall `DCD_FLAGS_2` HSR) + **`xwayland-kbase v1.2.0`** (flip on by default, 7 AFBC modifiers, Issue #5 + `FenceFromFD` fixed). Default **`GPU_STACK=panvk`** (120 Hz steady, zero crashes). Switch anytime via `sudo u2604-gpu-stack panvk\|panfrost\|bridge`. *(Note: experimental `panfrost` requires landscape `3200×2136` for 64 B stride alignment.)* |
-| **Steam (`u2604-install-steam`)** | Zero Valve closed binaries pre-bundled. Double-click **"Install Steam"** on the desktop or run `u2604-install-steam` as `ubuntu` to fetch official `steamdeck_publicbeta_linuxarm64` from Valve CDN (SHA-256 verified), set up `steam-panvk`, official 128×128 icon, and `u2604-hangover-11.16` (Hangover 11.16 + DXVK 2.7.1 `arm64ec`). |
-| **Wine / Hangover Polish (T14)** | `u2604-wine-polish.sh`, `wine-u2604`, `u2604-wine-smoke.sh`, and `u2604-probe.exe` pre-installed for CJK font substitution/FontLink, 144 DPI HiDPI scaling, Chinese IME, and PulseAudio 48 kHz routing (plus `DXVK v3.2.1` & `Box64` where included per manifest). |
-| **Keyboard & Touchpad (T15 / T19 / T19-FS)** | `u2604-kbd-grabd` + `u2604-kbd-bridge`: **Fn+Fx** sends `F1..F12` to Ubuntu; **bare Fx** triggers shortcuts (**F4 `KEY_SYSRQ`** → Ubuntu screenshot; F1/F2/F3/F5/F6 → HyperOS; F7–F12 → Ubuntu). `u2604-touchpad-grabd` + `u2604-touchpad-bridge` (**T19-FS**): exclusively grabs touchpad **only when Anland is focused AND `mode=fullscreen`** — freeform/split-screen/PiP windows never trap the pointer! |
-| **Audio (T20)** | PipeWire 1.6.2 locked to **48 kHz** (`/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf`, `quantum=512` ≈ 10.7 ms, `min=256`, `max=1024`) with automatic `anland-speaker` / `anland-mic` reconnect. |
-| **Power Saving (T22)** | Host `u2604-powersave-watch.sh` detects screen-off (`backlight==0`) or 60 s background idle → container `u2604-powersave-agent` switches PPD profile + `u2604-powersave-devfreq` caps GPU `max_freq` at 441.6 MHz & sets `balance_mode=1`, restoring on wake in <1 s. Control manually via `u2604-powersave-ctl on\|off\|status`. |
-| **Peripherals & Disk Trim (T25 / T26)** | USB/serial/hidraw udev rules (`99-u2604-usb-dev.rules`), `other-seat` USB removable-media automount (`51-u2604-udisks-usb.rules`), Dock internal-disk hiding (`99-u2604-hide-system-volumes.rules`), `ubuntu` in `dialout`/`plugdev`, `fstrim.timer` weekly sparse image trim (`99-container.conf`), and `/opt/kbuild-6.18-g284/` metadata/symvers/audit tools (`g284.config`, `g284.Module.symvers`, `audit-ko.py`, `stock/`, `out/`) + `u2604-build-ko` (`src/` & `build/` 1.74 GiB excluded to stay under GitHub's 2 GiB asset limit; clone AOSP `common-android17-6.18` into `src/` if compiling on-device). |
-| **Desktop Apps & Mirrors (T27 / T28)** | Native `.deb` Chromium (`nosnap.pref` blocks `snapd`), GNOME Software + Flatpak (`flathub`), CopyQ, LocalSend, `netease-cloud-music-gtk`, desktop utilities (`loupe`, `papers`, `file-roller`, `baobab`, `ffmpeg`, `localsearch-3`). Preconfigured domestic mirrors: TUNA APT, USTC Flathub, SJTUG PyPI, Ali `npmmirror` (run `u2604-apps-arm64.sh` with your own vendor `.deb`s if you want WeChat/QQ/WPS/VS Code/Bilibili; `~/.nvm` Node/`@deepseek-ai/dsh` omitted in v1.2.0 to keep `.tar.xz` under GitHub's 2 GiB cap). |
+| **GPU Stack (`u2604-gpu-stack`)** | Promoted **PanVK** `git-ecf822a960` (+246.7% on the Zink path), Native Panfrost `u2604-panfrost-exp`, and hardened **`xwayland-kbase 1.2.0-b8025da`**; **`u2604-box64-exp v0.4.5 c1e220fd6`**; DXVK 2.7.1 (bundled default; 3.2.1 is only an optional isolated self-build guide, see `container/wine/BUILD-DXVK-BOX64.md`). XRING O1 disables MediaTek-only powerd/profile probes (`PANVK_KBASE_MTK_PROFILE=off`, `PANVK_KBASE_MTK_BOOST=0`, `PANVK_KBASE_DDR_BOOST=0`, `PANVK_KBASE_MEM_GROUP=0`, `PANVK_KBASE_POWERD*` unset) in desktop-session, `panvk-run`, `panfrost-run`. Default **`GPU_STACK=panvk`**; switch via `sudo u2604-gpu-stack panvk\|panfrost`. |
+| **Host Lifecycle & 120 Hz Lock** | `u2604-host-gate.sh` keeps host daemons stopped while `ubuntu2604` is not running (zero-idle), removes stale sockets via `clean_stale_sockets()` and clears the 0-byte `gpufreq-boost.stopping` sentinel on stop/start; `post-fs-data.sh` deterministically re-applies `sepolicy.rule` after all KernelSU module policies load; `u2604-powersave-watch.sh` integrates `u2604-fps-lock.sh` (120 Hz lock only when screen-on + Anland foreground; immediate unlock on background/screen-off; zero-fork steady state) and pairs with `u2604-gpufreq-boostd v3.2` (SoC ≥75 °C / battery ≥41 °C fail-closed guards, latched hysteresis). |
+| **Keyboard & 3-Finger Touchpad** | `u2604-kbd-grabd` + `u2604-kbd-bridge`: **Fn+Fx** sends `F1..F12`; bare **F4** = screenshot. `u2604-touchpad-grabd` + `u2604-touchpad-bridge` (3-finger geometry-calibrated, neutral-state grab gate, pre-handoff drain, absinfo restore before teardown, `SENSITIVITY_X/Y=1.0`) with updated `snappy-swipe@u2604` extension (`touchpad-speed=0.4`, `velocity-multiplier=1.15`, `cancel-threshold=0.12`, `flick-threshold=0.0012`, `settle-ms=300` default) and compiled `schemas/gschemas.compiled`; `capslock-led@u2604` + `u2604-kbd-bridge` provide bidirectional Nanosic Caps Lock LED sync; fullscreen-only grab (T19-FS) preserved. |
+| **Tablet UX Polish** | `u2604-tablet-ux-polish.sh` (`--status`/`--dry-run`/`--apply`/`--rollback`; `settle-ms=300`, `enable-animations=true`): `/etc/fonts/conf.d/99-u2604-tablet-fonts.conf` (grayscale AA + zh/zh-hans SC fallback), `/etc/chromium.d/60-u2604-tablet-ux` (`--disable-lcd-text`), calibrated `/etc/ubuntu2604-touchpad.conf`, GTK Android-storage bookmark, dconf defaults (`/etc/dconf/db/local.d/90-u2604-tablet-ux`). |
+| **Electron & GPU Diagnostics** | `u2604-electron-run` (pure ANGLE → Vulkan → PanVK wrapper, `U2604_ELECTRON_SAFE=1`, desktop wrap/rollback) and enriched `u2604-gpu-diag` (read-only redacted bundle, MTK/powerd audit, `getcap` section, `--tips`, `95-debug-hints.txt`). |
+| **Performance Trim (T35)** | Read-only profiler `u2604-perf-profile.sh` and reversible `u2604-perf-trim.sh` (`--dry-run`/`--apply`/`--status`/`--rollback`; animations stay ON by default, `--disable-animations` is opt-in); the rootfs already ships the applied trim configs (journald, GNOME shell/portal drop-ins, WirePlumber, PackageKit, autostart, user-unit masks). Verified on-device: PSS -44.6%, idle CPU -97.2%, wakeups -93.0%. |
+| **Steam Online Installer** | Zero Valve closed binaries pre-bundled. Run `u2604-install-steam` as `ubuntu` (or the desktop "Install Steam" entry) to fetch official Linux ARM64 Steam from the vendor CDN with size+SHA-256 verification, set up `steam-panvk` and Hangover compat template. |
+| **Wine / Audio / Power / Peripherals** | Wine/Hangover 11.16 CJK + HiDPI polish (`wine-u2604`), PipeWire 48 kHz low-latency (`/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf`), screen-off `u2604-powersave-agent`, USB/serial udev rules & `other-seat` automount, Dock volume hiding, weekly `fstrim.timer`, `/opt/kbuild-6.18-g284/` metadata + `u2604-build-ko` (`src/` & `build/` excluded for the 2 GiB cap). |
+| **Desktop Apps & Mirrors** | Native `.deb` Chromium (`nosnap.pref` blocks `snapd`), GNOME Software + Flatpak (Flathub), CopyQ, LocalSend, open-source music client, desktop utilities (`loupe`, `papers`, `file-roller`, `baobab`, `ffmpeg`, `localsearch-3`). Preconfigured domestic mirrors (TUNA APT, USTC Flathub, SJTUG PyPI, Ali `npmmirror`). Node/`nvm` toolchain and personal desktop AI app package are omitted; `.local/share/Steam`, personal configs, all `.bak-pre-*` backups, apt caches and logs are stripped. |
 
 ---
 
 ## 5. De-identification & Cleanliness Summary / 脱敏与合规清单
 
-- **Removed proprietary/closed/unlicensed items**: zero WPS / VS Code / WeChat / QQ / Bilibili, zero personal `clash-verge` packages/configs, zero Valve/Steam client binaries (`~/.local/share/Steam`, `~/.steam`), zero `u2604-mali-bridge` and zero `/opt/mali-stack/` (strict license compliance), zero closed Windows fonts, zero root cron debug hooks (`/etc/cron.d/dsprobe`).
-- **Removed bloat & backups**: purged `/opt/u2604-panvk.bak-pre-*`, `/opt/u2604-panfrost-exp.bak-pre-*`, `/opt/u2604-mesa-20261208-exp`, `/opt/u2604-xwayland-kbase.bak-*`, `/opt/kbuild-6.18-g284/{src,build}` (1.74 GiB), `/home/ubuntu/.nvm` (Node/`dsh`, excluded to stay under GitHub's 2 GiB asset cap), `/root/u2604-*-backup*`, apt caches, and logs (`/var/log`).
-- **Scrubbed personal state**: `/etc/machine-id` zeroed (with `/var/lib/dbus/machine-id` symlinked), `/etc/ssh/ssh_host_*` removed, browser profiles/keyrings/shell histories/Wine user prefixes wiped, `/etc/shadow` reset (`ubuntu` → `ubuntu`, `root` locked), and all scripts/docs/binaries scanned with **0 hits** for local build paths, device serials, hostnames, private keys, or tokens.
+- **Removed proprietary/closed/unlicensed items**: zero closed-source commercial apps, packages, desktop entries, icons, MIME definitions or configs; zero personal chat/office/editor/browser profile data; zero Valve/Steam client binaries (`~/.local/share/Steam`, `~/.steam`, shim layers); zero undeclared-license third-party GPU bridge binary or bridge stack directory; zero closed Windows fonts; zero root cron debug hooks (`/etc/cron.d/dsprobe`); zero root-level stray Mesa/bridge libraries.
+- **Removed bloat & backups**: purged `/opt/*.bak-pre-*` (PanVK, Panfrost, Box64, Xwayland kbase backups), `/opt/u2604-mesa-next-exp` duplicate staging, `/opt/kbuild-6.18-g284/{src,build}`, `/home/ubuntu/.nvm` (Node/nvm omitted to stay under GitHub's 2 GiB asset cap), `/root/u2604-*-backup*`, `/var/lib/u2604-perf-trim` rollback backups, `~/.local/share/gnome-shell/*.bak-pre-*`, apt caches and logs (`/var/log`).
+- **Scrubbed personal state**: `/etc/machine-id` zeroed (0 bytes, `0444`, `/var/lib/dbus/machine-id` symlinked), `/etc/ssh/ssh_host_*` removed, browser profiles/keyrings/shell histories/Wine user prefixes/personal clipboard & app state wiped, `dconf` user database cleaned (purged app sections/notifications/favorites), `mimeapps.list` & desktop/MIME/icon caches regenerated, `/usr/bin/Xwayland` and user systemd units stripped of local build paths, `/etc/shadow` reset (`ubuntu` SHA-512 hash verified for password `ubuntu`, `root` locked `*`), `/etc/shadow-`/`/etc/gshadow-` removed, all `.bak-pre-*` backups and `/var/lib/u2604-perf-trim`/`/var/lib/u2604-tablet-ux` state removed, `dpkg --audit` clean after PC-side purge of the seven closed-source packages (including the personal desktop AI package `26.1215.40051`, its APT source/keyring, and `~/.nvm`/`@openai/codex` state), and fixed v1.2.1 scripts synced into `/usr/local/bin/`.
+- **Privacy & license scan**: 0 hits across the sanitized rootfs for local developer paths, device serials, host user identifiers, personal PINs, the removed personal desktop AI package name, private keys/tokens, undeclared third-party bridge identifiers, or personal app payloads. Only known upstream fixtures/ELF string tables (OpenSSL/GnuTLS test certificates, OpenCV's open-source QR module name, Chromium locale resource IDs) remain as non-secret false positives.
 
 ---
 
@@ -202,15 +231,15 @@ The project's own scripts and patches are released under **GPL-3.0** (third-part
 
 | Component | License | Upstream / Notes |
 |---|---|---|
-| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | Container runtime (`v7.4.0` recommended) |
-| [PECABOO/XringO1-Droidspaces-LKM](https://github.com/PECABOO/XringO1-Droidspaces-LKM) & [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-2.0 / GPL-3.0 | No-flash-`boot` `v1.2.6-antibrick` LKM (co-maintained with `@ayyy7128`) & KernelSU |
-| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) / [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT | Mesa `kbase-20261208` + PanVK / Native Panfrost + P0/P1 patches |
-| [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT / X11 | `xwayland-kbase v1.2.0` (`5be94cc`) |
+| [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 | Container runtime (`v7.4.0` recommended, `v7.6.0` compatible) |
+| [PECABOO/XringO1-Droidspaces-LKM](https://github.com/PECABOO/XringO1-Droidspaces-LKM) & [tiann/KernelSU](https://github.com/tiann/KernelSU) | GPL-2.0 / GPL-3.0 | No-flash-`boot` `v1.2.6-antibrick` LKM & KernelSU |
+| [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) / [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | MIT | Mesa `kbase-20261208` promoted PanVK (`git-ecf822a960`) / Native Panfrost + P0/P1 patches |
+| [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT / X11 | `xwayland-kbase 1.2.0-b8025da` hardened build |
 | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) & [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-2.0-or-later / GPL-3.0 | GNOME 50 `mutter-anland` 50.1 + 4 `u2604-*` patches + Anland display pipe |
-| [AndreRH/hangover](https://github.com/AndreRH/hangover), [doitsujin/dxvk](https://github.com/doitsujin/dxvk), [ptitSeb/box64](https://github.com/ptitSeb/box64) | LGPL-2.1 / Zlib / MIT | Wine Hangover 11.16, DXVK 2.7.1 / 3.2.1 `arm64ec`, Box64 |
+| [AndreRH/hangover](https://github.com/AndreRH/hangover), [doitsujin/dxvk](https://github.com/doitsujin/dxvk), [ptitSeb/box64](https://github.com/ptitSeb/box64) | LGPL-2.1 / Zlib / MIT | Wine Hangover 11.16, DXVK 2.7.1 / 3.2.1 `arm64ec`, Box64 `v0.4.5 c1e220fd6` |
 | `container/steam/*` (`u2604-install-steam`, `steam-panvk`, `compat-hangover`) | GPL-3.0-or-later | Original online installer scripts; zero Valve binaries bundled |
-| `kbd-grab`, `touchpad-bridge`, `gpufreq-boost`, `powersave`, `wine-polish` | GPL-3.0 | Original host/container daemons & scripts (`PECABOO/Droidspaces-Xring-O1`) |
-| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | **Undeclared (未声明)** — **NOT bundled** | Referenced only for `anland-consumer-compat-5.19.apk` (user-installed on host) and optional user-supplied `GPU_STACK=bridge`; both `u2604-mali-bridge` and `/opt/mali-stack/` are **excluded** from v1.2.0 archives |
+| `kbd-grab`, `touchpad-bridge`, `gpufreq-boost`, `powersave`, `fps-lock`, `wine-polish` | GPL-3.0 | Original host/container daemons & scripts (`PECABOO/Droidspaces-Xring-O1`) |
+| [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | **Undeclared (未声明)** — **NOT bundled** | Referenced only for `anland-consumer-compat-5.19.apk` (user-installed on host); all undeclared third-party bridge components are **excluded** from v1.2.1 archives |
 | Ubuntu 26.04.1 LTS packages | See `/usr/share/doc/<pkg>/copyright` | System, GNOME 50, PipeWire, Flatpak, and open-source desktop apps |
 
 Full license details, acknowledgements, and upstream source links: <https://github.com/PECABOO/Droidspaces-Xring-O1> (`LICENSES.md`, `ACKNOWLEDGEMENTS.md`, `DISCLAIMER.md`).

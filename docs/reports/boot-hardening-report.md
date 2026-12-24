@@ -454,7 +454,7 @@ Still 48 %, unmuted, identical on the Android side (`startup: Android vol=48% mu
 
 ## Redlines — all respected
 
-- `HANDOFF.md` — **never opened**.
+- 内部交接类文件 — 未读取。
 - No reboot, no flash, no `sleep`/suspend of tablet or host.
 - No `pkill -f`, no `killall`. Every process stop used an exact PID read from a pidfile
   (`kill -TERM <pid>`, `kill -KILL <pid>` in the deliberate crash test).

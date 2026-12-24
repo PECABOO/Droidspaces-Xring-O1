@@ -121,8 +121,8 @@ droidspaces --name=ubuntu2604 run -- sh /usr/local/bin/u2604-v760-preflight.sh
 **Issue #438 CLI workaround** (bypasses the App's `rootfs_jail.sh`):
 
 ```sh
-tar -xzf u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz -C /data/local/tmp
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/host/create-ubuntu2604.sh \
+# first push host/create-ubuntu2604.sh from this repo to /data/local/tmp/u2604-host/
+su -c 'sh /data/local/tmp/u2604-host/create-ubuntu2604.sh \
   --stage /data/local/tmp/ds-u2604-stage --name ubuntu2604 --no-start'
 # --stage needs rootfs.tar.xz and post_extract_fixes.sh from the APK (v7.4.0/v7.6.0 both accepted)
 # Or import manually via docs/README-IMPORT.md §3.3 (losetup + tar); v7.6.0-style needs machine-id:
@@ -149,7 +149,7 @@ Default behavior (`version=v1.2.1`, `versionCode=1210`):
 - The four aarch64 static daemons (`u2604-brightnessd`, `u2604-gpufreq-boostd`, `u2604-kbd-grabd`, `u2604-touchpad-grabd`) plus `u2604-powersave-watch.sh` and `anland-sock-watch.sh` include the idle fixes; the module also ships the read-only helper `u2604-v760-host-preflight.sh`.
 - The module root includes `post-fs-data.sh` (0755), which replays the module's `sepolicy.rule` after KernelSU has loaded every module policy; `sepolicy.rule` remains the minimal three `allow` rules.
 
-**Upgrading existing `v1.1.0` / `v1.2.0` / `v1.2.1`**: run `u2604-upgrade-to-v122.sh` for a non-destructive in-place upgrade to `v1.2.2` (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`); the v1.2.0 hotfix pack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` also still works. After upgrading, confirm the module contains root-level `post-fs-data.sh` (0755), and confirm `capslock-led@u2604` is enabled (`gnome-extensions enable capslock-led@u2604`).
+**Upgrading existing `v1.1.0` / `v1.2.0` / `v1.2.1`**: run `u2604-upgrade-to-v122.sh` for a non-destructive in-place upgrade to `v1.2.2` (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`); the `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` bundle is attached to the `v1.2.2` Release. After upgrading, confirm the module contains root-level `post-fs-data.sh` (0755), and confirm `capslock-led@u2604` is enabled (`gnome-extensions enable capslock-led@u2604`).
 
 **Physical Caps Lock LED and bidirectional inheritance**: for the Xiaomi Keyboard only (`name="Xiaomi Keyboard"` and sysfs HID `0006:15d9:00a3`), `u2604-kbd-grabd` writes the HyperOS-verified 66-byte Nanosic frame to `/dev/nanodev0` (OFF `2E 01 FC 62` / ON `2E 01 FD 63`) while keeping standard `EV_LED/LED_CAPSL`; on focus transitions Caps Lock is inherited bidirectionally between HyperOS and Ubuntu (at most one `dumpsys input` MetaState `0x00100000` read per transition, zero idle polling; one on-demand `KEY_CAPSLOCK` write or synthetic key on exit/entry), closing the loop via the `capslock-led@u2604` extension → `u2604-kbd-bridge` → host daemon.
 

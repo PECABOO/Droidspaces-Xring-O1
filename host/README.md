@@ -92,9 +92,9 @@ adb shell su -c 'sh /data/local/tmp/create-ubuntu2604.sh \
 
 ## 3. 一键顺序与 v7.6.0 升级
 
-1. 选内核路线（默认锁 BL：`v1.2.6-antibrick` LKM；可选解锁 BL：`boot.img`）→ 安装 Droidspaces v7.4.0+ 与 Anland 5.19 compat → KernelSU 安装 `u2604-host-oneclick-1.2.1.zip` 并重启。
-2. 通过 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz`，应用 `container.config.template`（或按上文脚本自建容器）。详细步骤见 [`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
-3. 已有 v1.2.0 用户升级：解包 `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` 到 `/data/local/tmp`，执行 `apply-hotfix.sh --dry-run` 再 `--apply`（热修复工具安装到 `/data/adb/u2604-mali-host/tools/`）。
+1. 选内核路线（默认锁 BL：`v1.2.6-antibrick` LKM；可选解锁 BL：`boot.img`）→ 安装 Droidspaces v7.4.0+ 与 Anland 5.19 compat → KernelSU 安装最新宿主模块 `u2604-host-oneclick-1.2.2.zip`（仓库 `module.prop` 为 `v1.2.3` / `versionCode=1230`）并重启。
+2. 通过 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`，应用 `container.config.template`（或按上文脚本自建容器）。详细步骤见 [`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
+3. 已有 v1.1.0 / v1.2.0 / v1.2.1 用户升级：运行 `container/upgrade/u2604-upgrade-to-v122.sh`（见 `v1.2.2` Release 的 `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` 与 [`../container/upgrade/README-UPGRADE.md`](../container/upgrade/README-UPGRADE.md)）；仅修复随机重启可单独安装 `xring-o1-ftun-fix-ksu-v1.0.zip`。
 4. 升级 Droidspaces v7.6.0 前后按顺序预检/迁移：
 
 ```sh

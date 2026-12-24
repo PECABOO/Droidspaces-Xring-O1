@@ -17,7 +17,7 @@
 ## 第 1 步：宿主侧（Host / KernelSU）
 
 1. 在平板的 KernelSU 管理器中选择 **模块 → 安装**，选中并覆盖安装：
-   - `u2604-host-oneclick-1.2.2.zip`（`version=1.2.2`，`versionCode=122`）
+   - `u2604-host-oneclick-1.2.2.zip`（Release 包内 `version=1.2.2`；仓库当前 `module.prop` 为 `version=v1.2.3`、`versionCode=1230`，`versionCode` 必须单调递增）
    - 该模块已包含全部宿主守护进程、`post-fs-data.sh`、`service.sh`（顶部同步运行 `u2604-ftun-guard.sh --unload`）、`persist/u2604-ftun-guard.sh`（已修复 BusyBox `ASH_STANDALONE=1` 单参数 `readlink` 兼容）、`sepolicy.rule`、`system.prop` 以及相关 supervisor 脚本，覆盖安装不会清除现有容器镜像或数据。
    - **适用模式（真机已验）**：
      - **永久 KSU**：重启后 `post-fs-data.sh` 在 Android 启动前自动安全卸载 `ftun.ko`，`service.sh` 看到 `ALREADY_ABSENT` 自动跳过。
@@ -69,7 +69,7 @@ sudo bash u2604-upgrade-to-v122.sh --apply
 - 对 `/opt/u2604-panvk`、`/opt/u2604-panfrost-exp`、`/opt/u2604-xwayland-kbase`、`/opt/u2604-box64-exp` 执行**同分区 `rename(2)` 原子目录切换**：先把新目录暂存在同级 `<目录>.new.<pid>`，再把旧目录整体移入 `/var/backups/u2604-upgrade-pre-v122/opt/`，最后原子换入新目录。
 - 安装 `/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard`（`0755`，Layer 2 条件生成器：当宿主已安全卸载 `ftun.ko` 且 `/proc/net/ftun_stat` 不存在时零写入、保留原生沙箱；若仍存在则临时生成 9 个 `PrivateNetwork=no` 易失 drop-in）。
 - 安装 `v1.2.2` 的 `/usr/local/bin/*`、`/usr/local/sbin/xring-card0.sh`、systemd 单元与 drop-in、PipeWire 48 kHz 配置、字体/Chromium/触控板/键盘/dconf/udev/polkit 配置，并叠加最新键盘/触控板桥接与 UX 脚本。
-- 把 3 个 u2604 GNOME Shell 扩展安装到 `/usr/share/gnome-shell/extensions/`，执行 `glib-compile-schemas` 与 `dconf update`；若 `/home/ubuntu/.local/share/gnome-shell/extensions/` 中存在这 3 个 UUID 的旧副本，会将其备份为 `.bak-pre-v122` 并让系统级新版本生效，**其他所有用户扩展原样保留**。
+- 把发布包 payload 内的 u2604 GNOME Shell 扩展（升级脚本动态遍历 payload；核心为 `android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604` 3 个，仓库 `container/gnome-extensions/` 共 4 个，另含 `capslock-led@u2604`）安装到 `/usr/share/gnome-shell/extensions/`，执行 `glib-compile-schemas` 与 `dconf update`；若 `/home/ubuntu/.local/share/gnome-shell/extensions/` 中存在这些 UUID 的旧副本，会将其备份为 `.bak-pre-v122` 并让系统级新版本生效，**其他所有用户扩展原样保留**。
 - **v1.1.0 的 `libmutter-18.so.0.0.0` 受保护升级**：仅当 `dpkg-query` 显示 `mutter` 为 `50.x` 且现有文件 SONAME 为 `libmutter-18.so.0` 时，才替换为新版，并把旧文件保留为 `<路径>.bak-pre-v122` 与备份副本；`v1.2.0` 与 `v1.2.1` 已有同版本库，自动跳过。条件不满足时只告警、不替换。
 - 清理 `v1.1.0` 遗留的 `/opt/mali-stack` 与 `u2604-mali-bridge` 服务（移动到备份目录）；旧版 systemd `USER_NS` 执行目录 drop-in **仅在内核 `PIDFD_GET_USER_NAMESPACE` 探测成功时**才移除，否则原样保留以兼容旧 LKM。
 - 写入 `/etc/u2604-release`（`VERSION=1.2.2`、`UPGRADED_FROM=...` 与时间戳）。

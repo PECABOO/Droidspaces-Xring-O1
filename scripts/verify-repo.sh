@@ -10,8 +10,11 @@
 #   2. relative link targets and #fragments in every tracked .md
 #   3. trailing whitespace and CRLF in tracked .md / .sh files
 #   4. privacy and tracking scan: host home paths, serial-like tokens,
-#      handover-document names, cloud keys, private-key blocks and
-#      campaign/referral parameters
+#      handover-document names and mentions, cloud keys, private-key blocks,
+#      campaign/referral/share-token parameters, home-relative personal
+#      paths, stale hotfix asset names, module.prop versionCode >= 1230,
+#      .py compile + .json parse, and a hard FAIL on binary/non-UTF-8
+#      tracked files
 #   5. structural validation of every tracked .patch
 #
 # USAGE
@@ -291,6 +294,7 @@ PY
 # --------------------------------------------------------------------- check 4
 check_privacy() {
     python3 - "$ROOT" <<'PY'
+import json
 import re
 import subprocess
 import sys
@@ -332,6 +336,10 @@ TRACKING = [
 ]
 HANDOVER_NAME = re.compile(
     r'(?:^|/)(?:HAN' + r'DOFF|hand' + r'off|交接)', re.I)
+HANDOVER_BODY = re.compile(r'HAN' + r'DOFF')
+TILDE_DOCS = re.compile(r'~/' + '文' + '档')
+COOLAPK_TOKEN = re.compile(r'coolapk\.com/[^\s)>`]*\?s=')
+STALE_HOTFIX = re.compile(r'u2604-hot' + r'fix-v1\.2\.0-to-v1\.2\.1')
 HANDOVER_LINK = re.compile(
     r'\]\([^)]*(?:HAN' + r'DOFF|hand' + r'off)[^)]*\)', re.I)
 
@@ -346,10 +354,34 @@ for f in files:
     try:
         with open('%s/%s' % (root, f), encoding='utf-8') as fh:
             text = fh.read()
-    except (OSError, UnicodeDecodeError):
+    except OSError as exc:
+        errors.append('%s: unreadable (%s)' % (f, exc))
+        continue
+    except UnicodeDecodeError:
+        errors.append('%s: binary or non-UTF-8 tracked file' % f)
+        continue
+    if '\0' in text:
+        errors.append('%s: NUL byte in tracked text file' % f)
         continue
     scanned += 1
     lines = text.split('\n')
+    if f.endswith('.py'):
+        try:
+            compile(text, f, 'exec')
+        except SyntaxError as exc:
+            errors.append('%s:%s: python syntax error: %s' % (f, exc.lineno, exc.msg))
+    elif f.endswith('.json'):
+        try:
+            json.loads(text)
+        except ValueError as exc:
+            errors.append('%s: invalid JSON: %s' % (f, exc))
+    elif f.endswith('module.prop'):
+        props = dict(l.split('=', 1) for l in lines if '=' in l and not l.startswith('#'))
+        try:
+            if int(props.get('versionCode', '0').strip()) < 1230:
+                errors.append('%s: versionCode must be >= 1230' % f)
+        except ValueError:
+            errors.append('%s: versionCode is not an integer' % f)
     for number, line in enumerate(lines, 1):
         for m in HOME_RE.finditer(line):
             if m.group(1) not in HOME_ALLOW:
@@ -374,6 +406,14 @@ for f in files:
         for label, rx in TRACKING:
             if rx.search(line):
                 errors.append('%s:%d: %s' % (f, number, label))
+        if TILDE_DOCS.search(line):
+            errors.append('%s:%d: personal home-relative path' % (f, number))
+        if COOLAPK_TOKEN.search(line):
+            errors.append('%s:%d: Coolapk share token (?s=)' % (f, number))
+        if STALE_HOTFIX.search(line):
+            errors.append('%s:%d: reference to a non-existent hotfix asset' % (f, number))
+        if HANDOVER_BODY.search(line):
+            errors.append('%s:%d: handover document mention' % (f, number))
         if HANDOVER_LINK.search(line):
             errors.append('%s:%d: link to a handover document' % (f, number))
 

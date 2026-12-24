@@ -205,7 +205,7 @@ ctx.process_key_event(0x20,0,0); ctx.process_key_event(0x20,0,RELEASE_MASK)
 
 | 红线 | 状态 |
 |---|---|
-| 未读 `HANDOFF.md` | ✅ 从未打开 |
+| 未读内部交接类文件 | ✅ 未读取 |
 | 未重启 / 未刷机平板 | ✅ 未执行任何 reboot/flash 命令（见 §8 说明） |
 | 未 sleep/suspend 平板或主机 | ✅ 未执行 |
 | 未用 `pkill -f` / `killall` | ✅ 全程未用 |

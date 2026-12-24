@@ -19,7 +19,7 @@
 > - **Preferred locked-BL / zero-partition-flash route**: keep the stock `boot` partition untouched and load the runtime LKM from [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick` (or `stable-nouserns-v1.2.6`); all changes stay in `/data`, the container `rootfs.img`, and the existing `init_boot` KernelSU. The optional `boot.img` (`v1.2.1` Release) is **for unlocked-BL devices only**; pick exactly one kernel route, never mix them or mix LKM tiers/CI artifacts.
 > - **Never mix KernelSU `android17-6.18` `kg5` and `kg6`**: XRING O1 `6.18.21` is **`kg5`**; `kg6` targets `6.18.65`. A mismatched build can panic the kernel at boot, prevent booting, or hard-brick the device. Always verify a `main`/CI artifact is `kg5` before installing.
 > - **Anland must be `anland-consumer-compat-5.19.apk`** (from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)); stock 5.23/5.24/6.x cannot be launched directly by Droidspaces and hit `stride=0` on `xring_gralloc`.
-> - **Use at your own risk**: this is an unofficial community research project, unaffiliated with Xiaomi, XRING, Google, or any upstream. Flashing, LKMs, temporary root, SELinux and GPU-stack changes can brick the device, lose data, void warranty, break OTA/DRM/anti-cheat, or weaken security; never use it on a primary device. Using any material means you accept [`DISCLAIMER.md`](DISCLAIMER.md). If a locked-BL temporary-root setup prints `exit code: 0` and bounces back to Start, fails after reboot, or only starts with `noseccomp`, check the privilege-escalation method first; see this [community post](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670) (third-party, evaluate independently).
+> - **Use at your own risk**: this is an unofficial community research project, unaffiliated with Xiaomi, XRING, Google, or any upstream. Flashing, LKMs, temporary root, SELinux and GPU-stack changes can brick the device, lose data, void warranty, break OTA/DRM/anti-cheat, or weaken security; never use it on a primary device. Using any material means you accept [`DISCLAIMER.md`](DISCLAIMER.md). If a locked-BL temporary-root setup prints `exit code: 0` and bounces back to Start, fails after reboot, or only starts with `noseccomp`, check the privilege-escalation method first; see this [community post](https://www.coolapk.com/feed/75269099) (third-party, evaluate independently).
 
 ## Hardware and Version Support Matrix
 
@@ -28,7 +28,7 @@
 | Device | Xiaomi Pad 7 Ultra `jinghu` / `25032RP42C`, 3200×2136 @ 120 Hz, density 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1, Vulkan 1.3.278, kbase r49p1 (CSF) |
 | OS / Kernel | Android 17 (SDK 37, 4K pages); GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k` (also `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`), **VA_BITS=39**; 2,786/2,786 zero CRC drift, all 286 stock modules load |
-| DRM / Root | Only `/dev/dri/card0` (226:0, no `renderD*`); KernelSU `ksud 3.3.1` LKM in `init_boot`; host module `u2604_mali_host` v1.2.1 |
+| DRM / Root | Only `/dev/dri/card0` (226:0, no `renderD*`); KernelSU `ksud 3.3.1` LKM in `init_boot`; host module `u2604_mali_host` v1.2.3 |
 | Container / Desktop | Ubuntu 26.04.1 ARM64 (sparse ext4, systemd PID 1); GNOME 50 + `mutter-anland` 50.1 (built-in GNOME Shell Xwayland); legacy `niri-anland` 26.4.0 optional |
 | Runtime / Display | Droidspaces v7.4.0 (compatible with v7.2.0+ and v7.6.0); Anland `5.19 compat` 120 Hz zero-copy presentation |
 | Graphics stack | Mesa `main@1d45bee2` + 3 XRING O1 patches (`patches-kbase-20261218/`; old `kbase-20261208` 12-patch set kept as history); `xwayland-kbase` v1.2.0 + 2 audit-hardening patches; Zink OpenGL 4.6 / GLES 3.2 |
@@ -54,7 +54,7 @@
 **Step 1 · Pick the kernel route and install client apps**
 
 - **Route A (recommended, locked BL / zero partition flashing)**: install [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) (enhanced tier, real `USER_NS`/`bwrap`, `droidspaces check` 35/35) or `stable-nouserns-v1.2.6` (no `USER_NS`, stable tier, 34/35) from [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) in KernelSU; see [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md).
-- **Route B (unlocked BL)**: download `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` from the [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0); back up stock `boot_b`, verify SHA256, then flash `boot`; keep the `init_boot` KernelSU LKM untouched.
+- **Route B (unlocked BL)**: download `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` from the [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1); back up stock `boot_b`, verify SHA256, then flash `boot`; keep the `init_boot` KernelSU LKM untouched.
 - Install **Droidspaces App v7.4.0+** (v7.6.0 compatible) and the **Anland 5.19 compat** package `anland-consumer-compat-5.19.apk`, and whitelist `com.droidspaces.app` / `com.anland.consumer` from HyperOS battery optimization.
 
 ```bash
@@ -68,14 +68,12 @@ uname -r   # expected: 6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **Step 2 · Install the host module and import the container**
 
-- Download and verify `SHA256SUMS` from the [`v1.2.0` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.0); install `u2604-host-oneclick-1.2.1.zip` in KernelSU and reboot.
-- Existing `v1.1.0` / `v1.2.0` / `v1.2.1` users can upgrade non-destructively in place to `v1.2.2` with `u2604-upgrade-to-v122.sh` (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`; full guide: [`container/upgrade/README-UPGRADE.en.md`](container/upgrade/README-UPGRADE.en.md)); v1.2.0 users can also unpack `u2604-hotfix-v1.2.0-to-v1.2.1.tar.gz` to `/data/local/tmp`, then run `--dry-run` followed by `--apply`.
-- Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.0.tar.xz` (1.895 GiB, 64 GB sparse ext4) via Droidspaces App **Import rootfs**, then apply `container.config.template` (keep `unprivileged=0`); manual CLI import and de-identification details are in [`docs/README-IMPORT.md`](docs/README-IMPORT.md).
+- **Fresh install**: from the [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) download the full rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`, `container.config.template` and `SHA256SUMS`, and verify them; then take the latest host module `u2604-host-oneclick-1.2.2.zip` (with the `ftun.ko` guard) from the [`v1.2.2` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.2), install it in KernelSU and reboot (the repo `module.prop` is currently `v1.2.3` / `versionCode=1230`).
+- **Existing `v1.1.0` / `v1.2.0` / `v1.2.1` users**: run `u2604-upgrade-to-v122.sh` for a non-destructive in-place upgrade (no rootfs re-download, no partition flashing, existing configuration kept, installs `u2604-ftun-netns-guard`; the `u2604-upgrade-v1.1.0-v1.2.1-to-v1.2.2.tar.xz` bundle is in the `v1.2.2` Release; full guide: [`container/upgrade/README-UPGRADE.en.md`](container/upgrade/README-UPGRADE.en.md)). If you only want the random-reboot fix, the universal `xring-o1-ftun-fix-ksu-v1.0.zip` KernelSU module can be installed on its own.
+- Import `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` (64 GB sparse ext4) via Droidspaces App **Import rootfs**, then apply `container.config.template` (keep `unprivileged=0`); manual CLI import and de-identification details are in [`docs/README-IMPORT.md`](docs/README-IMPORT.md).
 
 ```bash
 sha256sum -c SHA256SUMS
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/apply-hotfix.sh --dry-run'
-su -c 'sh /data/local/tmp/u2604-hotfix-v1.2.0-to-v1.2.1/apply-hotfix.sh --apply'
 su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-host-preflight.sh'
 ```
 
@@ -127,7 +125,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # Chinese primary doc / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # Unlocked-BL kernel route: kABI patch, CRC gate, repack
-├── host/                           # Host install, container builder, snapshots, KSU module v1.2.1, v7.6 compat
+├── host/                           # Host install, container builder, snapshots, KSU module v1.2.3, v7.6 compat
 ├── container/                      # GPU/Mesa, mutter-anland, xwayland, input, powersave, perf-trim, Wine, Steam
 ├── docs/                           # Reports, import/LKM guides, known issues, maintainer guide, guides/
 ├── repro/                          # dma-buf and PanVK reproduction experiments
@@ -161,5 +159,5 @@ This project stands on the public work below. Undeclared-license repositories ar
 ## License
 
 - Original repository code and docs: **GPL-3.0** (see [`LICENSE`](LICENSE)).
-- Third-party patches retain their upstream licenses: kernel patch `GPL-2.0-only`, mutter patches `GPL-2.0-or-later`, Mesa/Xwayland patches `MIT`, xwayland-satellite-related `MPL-2.0`; see [`LICENSES.md`](LICENSES.md) for the per-path map.
+- Third-party patches retain their upstream licenses: kernel patch (sysvipc kABI) `GPL-3.0-only`, mutter patches `GPL-2.0-or-later`, Mesa/Xwayland patches `MIT`, xwayland-satellite-related `MPL-2.0`; see [`LICENSES.md`](LICENSES.md) for the per-path map.
 - Full disclaimer: [`DISCLAIMER.md`](DISCLAIMER.md). Issues and PRs welcome; please include `uname -r`, `droidspaces version`, and `kernel/verify-kernel-artifact.py` output.

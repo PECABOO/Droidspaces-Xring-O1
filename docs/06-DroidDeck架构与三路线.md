@@ -1,7 +1,7 @@
 # DroidDeck × XRING O1（jinghu）GPU 适配 · 开局简报
 
 > 给「新会话」用。目标：**让 DroidDeck 在小米平板 7 Ultra（jinghu / XRING O1 / Mali-G925）上真正跑通 GPU 加速**。
-> 本文件只写与本目标有关的事实、已验证结论、可动手的杠杆与红线；更广的项目背景见 `HANDOFF-2026-11-23.md`。
+> 本文件只写与本目标有关的事实、已验证结论、可动手的杠杆与红线；更广的项目背景见 `docs/07-五条硬墙与运维坑.md`。
 
 ---
 
@@ -186,7 +186,7 @@ adb shell "su -c 'cat /proc/$(pidof kwin_wayland)/environ | tr \"\\0\" \"\\n\" |
 
 ## 8. 参考（仓库内）
 
-- `HANDOFF-2026-11-23.md` —— 整个项目的完整交接（WinPlay + 容器 GPU 全链路）。
+- [`07-五条硬墙与运维坑.md`](07-五条硬墙与运维坑.md) —— 早期阶段（WinPlay + 容器 GPU 全链路）的历史会话记录。
 - `container/PANVK.md`、`container/PANVK-AHB.md` —— panvk 4 字节修复、caps、AHB 直出与 GPU_SHAREABILITY_FAULT 现象。
 - `container/ICD-MERGE.md`、`docs/present/INDEX.md` —— 我们 8 个补丁各解决什么、收益、开关。
 - `container/VKBRIDGE-AUDIT.md` —— core 名字跳地址 0 的根因（GIPA/GDPA 门控不对称）。
