@@ -407,7 +407,7 @@ fetch_manifest() {
 
   for url in "${candidates[@]}"; do
     info "获取 manifest: $url"
-    if curl -fsSL --connect-timeout 15 --max-time 90 \
+    if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 90 \
          --retry 2 --retry-delay 2 -o "$out" "$url"; then
       MANIFEST_USED="$url"
       ok "manifest 已下载（$(human_size "$(wc -c <"$out" | tr -d ' ')")）"
@@ -629,7 +629,7 @@ download_one() {
   if [ -s "$dest" ]; then
     resume=(-C -)
   fi
-  if ! curl -fL --globoff ${resume[@]+"${resume[@]}"} \
+  if ! curl -fL --proto '=https' --tlsv1.2 --globoff ${resume[@]+"${resume[@]}"} \
         --connect-timeout 20 --max-time 3600 \
         --retry 3 --retry-delay 2 \
         --speed-limit 4096 --speed-time 120 \
@@ -1271,7 +1271,7 @@ ensure_hangover_and_dxvk() {
     else
       tar_path="$TMP_WORK/hangover_${HANGOVER_VERSION}_ubuntu2604_resolute_arm64.tar"
       info "下载 Hangover ${HANGOVER_VERSION} 官方发布包（~292 MiB）: $HANGOVER_TAR_URL"
-      if ! curl -fL --connect-timeout 20 --max-time 3600 --retry 3 --retry-delay 2 \
+      if ! curl -fL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 3600 --retry 3 --retry-delay 2 \
             -o "$tar_path" "$HANGOVER_TAR_URL"; then
         warn "Hangover ${HANGOVER_VERSION} 下载失败（网络受限时可用 --hangover-tar 指定本地包）；Steam 客户端已完成安装"
         return 0
@@ -1581,6 +1581,14 @@ run_install() {
 # ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
+# This installer ships arm64-only components (Hangover/FEX/Box64 thunks, ARM64
+# Steam runtime): refuse to run on any other dpkg architecture.
+require_arm64() {
+  local arch=""
+  arch=$(dpkg --print-architecture 2>/dev/null || true)
+  [ "$arch" = "arm64" ] || die "仅支持 arm64（dpkg --print-architecture 报告 '${arch:-unknown}'）"
+}
+
 main() {
   parse_args "$@"
 
@@ -1604,10 +1612,12 @@ main() {
       exit $?
       ;;
     dryrun)
+      require_arm64
       require_deps
       run_dryrun
       ;;
     install)
+      require_arm64
       require_deps
       run_install
       ;;

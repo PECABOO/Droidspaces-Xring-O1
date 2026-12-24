@@ -126,6 +126,7 @@ def main():
     print(f"After g1d099 fallback (+{g1d_added}, g1d099-vs-g284 diffs skipped={g1d_diff}): {len(symvers)} total")
     if conflicts:
         print("CONFLICTS:", conflicts[:10])
+        print(f"ERROR: {len(conflicts)} CRC conflict(s) detected; outputs written for inspection but exit status is non-zero", file=sys.stderr)
 
     out_sym = stage / "g284.Module.symvers"
     out_prov = stage / "g284.symvers.provenance.tsv"
@@ -140,5 +141,7 @@ def main():
     for s in sorted(usb_syms)[:8]:
         print(f"  0x{symvers[s][0]:08x}  {s}")
 
+    return 1 if conflicts else 0
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

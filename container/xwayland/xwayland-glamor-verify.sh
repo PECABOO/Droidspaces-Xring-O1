@@ -189,7 +189,10 @@ u2604-gpu-stack status 2>&1 | head -n 22
 # BUILD THE CLIENT ENV FROM THE LIVE gnome-shell ENVIRONMENT
 # =====================================================================
 hr "2h. BUILD CLIENT RUNNER (real desktop session env)"
-GSENV=/tmp/xw_gsenv
+# private 0600 temp file (readable by the session user only after the chown below)
+GSENV=$(mktemp /tmp/xw_gsenv.XXXXXX)
+trap 'rm -f "$GSENV"' EXIT
+chmod 600 "$GSENV"
 : > "$GSENV"
 if [ -n "${GS0:-}" ]; then
   tr '\0' '\n' < /proc/$GS0/environ 2>/dev/null \
@@ -203,7 +206,7 @@ WAYLAND_DISPLAY="wayland-anland"
 __EGL_VENDOR_LIBRARY_FILENAMES="/opt/u2604-panvk/share/glvnd/egl_vendor.d/50_mesa.json"
 __GLX_VENDOR_LIBRARY_NAME="mesa"
 EOF
-chmod 644 "$GSENV"
+chmod 600 "$GSENV"
 echo "--- $GSENV ---"
 cat "$GSENV"
 
@@ -319,12 +322,14 @@ hr "5. WPS OFFICE LIVE LAUNCH + WINDOW ADOPTION + CLEAN SHUTDOWN"
 setsid /usr/bin/wps </dev/null > /tmp/xw_wps.out 2>&1 &
 echo "wps launcher (session leader) pid=$!"
 W=""
+waited=0
 for _ in $(seq 1 15); do
   sleep 1
+  waited=$((waited + 1))
   W=$(pgrep -x wpsoffice 2>/dev/null | head -n 1 || true)
   [ -n "$W" ] && break
 done
-echo "wpsoffice main pid=${W:-NONE} after ${i}s"
+echo "wpsoffice main pid=${W:-NONE} after ${waited}s"
 if [ -z "${W:-}" ]; then
   echo "!! wpsoffice did not appear; wrapper output:"; head -n 30 /tmp/xw_wps.out 2>/dev/null
 fi

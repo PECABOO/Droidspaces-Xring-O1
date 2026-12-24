@@ -9,8 +9,8 @@
 #     converted to unprivileged, the helper fails soft and this script logs
 #     why instead of burning the 60 s wait and the Anland 90 s notify timeout
 #     on a node that can never appear.
-#   * the wait loop now also stops early when the Anland socket is gone for
-#     good, so a stopped broker cannot hold the unit in "activating".
+#   * the Anland wait below is a bounded 60 x 0.5 s loop (it does NOT exit
+#     early when the socket disappears); the unit start timeout bounds it.
 #
 # Everything else (GPU stack selection, environment, GNOME defaults) is
 # unchanged from the v1.2.0 desktop-config entry.
@@ -34,11 +34,14 @@ if { [ ! -c /dev/mali0 ] || [ ! -c /dev/dri/card0 ]; } && [ -x /usr/local/sbin/x
     /usr/local/sbin/xring-card0.sh || true
 fi
 
-if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
-    GPU_STACK="bridge"
-fi
+# Degrade in dependency order: panfrost -> panvk -> bridge. The panfrost check must
+# run first so a missing panfrost stack can still fall through to bridge when
+# panvk is unavailable as well.
 if [ "$GPU_STACK" = "panfrost" ] && { [ ! -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] || [ ! -c /dev/mali0 ]; }; then
     GPU_STACK="panvk"
+fi
+if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
+    GPU_STACK="bridge"
 fi
 
 if [ "$GPU_STACK" != "bridge" ] && [ ! -c /dev/mali0 ]; then
@@ -86,6 +89,8 @@ if [ "$GPU_STACK" = "panvk" ]; then
     export PANVK_KBASE_DDR_BOOST="0"
     export PANVK_KBASE_MEM_GROUP="0"
     unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
+    # panfrost-only variables must not leak into a panfrost -> panvk fallback
+    unset PANFROST_ROOT PANFROST_KBASE_DEVICE || true
 elif [ "$GPU_STACK" = "panfrost" ]; then
     export PANFROST_ROOT="/opt/u2604-panfrost-exp"
     export LD_LIBRARY_PATH="/opt/u2604-panfrost-exp/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -110,6 +115,7 @@ elif [ "$GPU_STACK" = "panfrost" ]; then
     export PANVK_KBASE_MEM_GROUP="0"
     unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
 else
+    unset PANFROST_ROOT PANFROST_KBASE_DEVICE || true
     unset PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
           GBM_BACKENDS_PATH PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
           PANVK_KBASE_DRI3_IDLE_FENCE PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST \

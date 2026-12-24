@@ -396,26 +396,48 @@ apply_opt_stacks() {
             chown -Rh 0:0 "$stage" 2>/dev/null || true
         fi
         rel="opt/$name"
+        brel="opt/$name"
+        # Recover from an earlier interrupted swap: the old directory was moved
+        # into the backup but the staged one never landed and nothing was
+        # recorded in manifest.tsv, so put the original back first.
+        if [ ! -e "$dest" ] && [ ! -L "$dest" ] && [ -d "$BACKUP_ROOT/$brel" ] \
+            && ! manifest_has_entry optdir "$rel"; then
+            warn "recovering /opt/$name from an interrupted earlier swap"
+            mv -- "$BACKUP_ROOT/$brel" "$dest" || { rm -rf -- "$stage"; die "cannot restore /opt/$name from $BACKUP_ROOT/$brel"; }
+        fi
+        had_old=0
         if [ -e "$dest" ] || [ -L "$dest" ]; then
             if manifest_has_entry optdir "$rel"; then
                 rm -rf -- "$stage"
                 die "backup already recorded for /$rel but target still exists; inspect $BACKUP_ROOT or run --rollback"
             fi
-            brel="opt/$name"
             ensure_backup_subdir "opt"
             rm -rf -- "${BACKUP_ROOT:?}/$brel"
-            mv -- "$dest" "$BACKUP_ROOT/$brel"
-            record optdir "$rel" 1 "$brel"
-        else
-            record optdir "$rel" 0 "-"
+            if ! mv -- "$dest" "$BACKUP_ROOT/$brel"; then
+                # A cross-device move can fail half way: never leave /opt/$name
+                # missing or partial.
+                if [ ! -e "$dest" ] && [ -d "$BACKUP_ROOT/$brel" ]; then
+                    mv -- "$BACKUP_ROOT/$brel" "$dest" || true
+                fi
+                rm -rf -- "$stage"
+                die "cannot move /opt/$name into the backup (same filesystem and free space required)"
+            fi
+            had_old=1
         fi
         if ! mv -- "$stage" "$dest"; then
             warn "failed to move staged /opt/$name into place; restoring previous directory"
-            if [ -e "$BACKUP_ROOT/opt/$name" ]; then
-                mv -- "$BACKUP_ROOT/opt/$name" "$dest" || true
+            if [ "$had_old" = 1 ] && [ -e "$BACKUP_ROOT/$brel" ]; then
+                mv -- "$BACKUP_ROOT/$brel" "$dest" || true
             fi
             rm -rf -- "$stage"
             die "atomic swap failed for /opt/$name"
+        fi
+        # Only now is the swap complete: write the manifest record last so a
+        # failed swap never leaves a corrupt/incomplete optdir entry behind.
+        if [ "$had_old" = 1 ]; then
+            record optdir "$rel" 1 "$brel"
+        else
+            record optdir "$rel" 0 "-"
         fi
         say "swapped /opt/$name (old directory preserved in backup)"
     done
@@ -801,8 +823,28 @@ run_user_systemctl_daemon_reload() {
         systemctl --user daemon-reload >/dev/null 2>&1 || true
 }
 
+# Safety net: once the desktop has been stopped for a live upgrade/rollback, any
+# unexpected exit (die, ENOSPC, failed glib-compile-schemas, perf-trim error...)
+# must not leave the user on a black screen.
+SERVICES_STOPPED=0
+DESKTOP_RESTORED=0
+restore_desktop_on_exit() {
+    local rc=$?
+    trap - EXIT
+    if [ "$SERVICES_STOPPED" = 1 ] && [ "$DESKTOP_RESTORED" = 0 ]; then
+        printf '%s\n' "[upgrade] unexpected exit (rc=$rc) after stopping the desktop; restarting desktop session" >&2
+        systemctl start desktop-session.service >/dev/null 2>&1 || true
+        systemctl start ubuntu2604-desktop-session.service >/dev/null 2>&1 || true
+    fi
+    exit "$rc"
+}
+
 stop_live_services() {
     [ "$IS_LIVE" = 1 ] || return 0
+    if [ "$SERVICES_STOPPED" = 0 ]; then
+        SERVICES_STOPPED=1
+        trap restore_desktop_on_exit EXIT
+    fi
     say "stopping desktop session and u2604 services via systemd (no process-name kills)..."
     systemctl stop desktop-session.service 2>/dev/null || true
     systemctl stop ubuntu2604-desktop-session.service 2>/dev/null || true
@@ -821,6 +863,7 @@ stop_live_services() {
 
 live_refresh_after_change() {
     [ "$IS_LIVE" = 1 ] || return 0
+    DESKTOP_RESTORED=1
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed >/dev/null 2>&1 || true
     local u
@@ -945,7 +988,7 @@ dry_run_flow() {
             uptodate=$((uptodate + 1))
         else
             changed=$((changed + 1))
-            if [ "$rel" != "etc/ubuntu2604-release" ]; then
+            if [ "$rel" != "etc/u2604-release" ]; then
                 plan_line "install /$rel"
             fi
         fi

@@ -105,6 +105,8 @@ ANLAND_OVERLAY="$ANLAND_GNOME/anland_backend/mutter"
 # Order matters: the scroll-invert patch touches the same file as the touchpad
 # bridge client patch, and the bridge client adds the protocol header.
 log "4. applying the u2604 patches"
+# NOTE: the 5th (keyboard-bridge) patch is NOT in the repo yet; see README.md
+# "已知缺口". A rebuild from this list is pre-keyboard-bridge.
 U2604_PATCHES=(
   u2604-anland-scroll-invert.patch
   u2604-touchpad-seat-wrappers.patch

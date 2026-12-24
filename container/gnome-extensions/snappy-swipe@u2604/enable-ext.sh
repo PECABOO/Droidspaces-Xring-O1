@@ -4,16 +4,25 @@
 set -e
 SRC=${1:-/root/snappy-swipe}
 sh "$SRC/install.sh" "$SRC"
-run() {
-    su ubuntu -c "XDG_RUNTIME_DIR=/run/user/1000 \
-        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus $*"
+
+UUID='snappy-swipe@u2604'
+# Run a command as the desktop user without composing a shell string
+# (no `su -c "... $*"` quoting/injection issues).
+as_user() {
+    runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"
 }
-CUR=$(run "gsettings get org.gnome.shell enabled-extensions")
+
+CUR=$(as_user gsettings get org.gnome.shell enabled-extensions)
 case "$CUR" in
-*"snappy-swipe@u2604"*) ;;
+*"$UUID"*) ;;
 *)
-    NEW=$(printf '%s' "$CUR" | sed "s/]$/, 'snappy-swipe@u2604']/")
-    run "gsettings set org.gnome.shell enabled-extensions \"$NEW\""
+    # `@as []` (empty typed array) must become `['uuid']`, not `@as [, 'uuid']`.
+    case "$CUR" in
+    "@as []"|"[]") NEW="['$UUID']" ;;
+    *) NEW=$(printf '%s' "$CUR" | sed "s/]\$/, '$UUID']/") ;;
+    esac
+    as_user gsettings set org.gnome.shell enabled-extensions "$NEW"
     ;;
 esac
-echo "enabled-extensions: $(run 'gsettings get org.gnome.shell enabled-extensions')"
+echo "enabled-extensions: $(as_user gsettings get org.gnome.shell enabled-extensions)"

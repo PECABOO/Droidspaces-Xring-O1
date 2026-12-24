@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# ubuntu2604-desktop-session (LEGACY niri-anland variant).
+#
+# NOTE: this is the legacy Niri-only session wrapper kept for the optional
+# niri-anland route. The maintained, current entry point is
+# container/desktop-config/usr/local/bin/ubuntu2604-desktop-session (GNOME 50 +
+# mutter-anland, panfrost/panvk/bridge fallback chain, v7.6.0 handling). Do not
+# deploy this file over the desktop-config one. It only carries the subset of
+# the desktop-config logic needed here (PanVK env, MediaTek-probe disables and
+# the xring-card0.sh retry).
 set -euo pipefail
 
 DESKTOP_SESSION="gnome"
@@ -9,6 +18,13 @@ XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export XDG_RUNTIME_DIR
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
+
+# Give xring-card0 one more chance before GPU stack degradation / the Anland
+# wait (same retry as the desktop-config entry; fails soft when mknod is not
+# permitted, e.g. an unprivileged container).
+if { [ ! -c /dev/mali0 ] || [ ! -c /dev/dri/card0 ]; } && [ -x /usr/local/sbin/xring-card0.sh ]; then
+    /usr/local/sbin/xring-card0.sh || true
+fi
 
 if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
     GPU_STACK="bridge"
@@ -43,10 +59,18 @@ if [ "$GPU_STACK" = "panvk" ]; then
     export PAN_KMOD_RESTRICT_TO_BACKENDS="kbase"
     export PANVK_KBASE_DRI3_IDLE_FENCE="${PANVK_KBASE_DRI3_IDLE_FENCE:-1}"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
+    # XRING O1 is not MediaTek: disable MediaTek-only powerd/sysfs probing.
+    export PANVK_KBASE_MTK_PROFILE="off"
+    export PANVK_KBASE_MTK_BOOST="0"
+    export PANVK_KBASE_DDR_BOOST="0"
+    export PANVK_KBASE_MEM_GROUP="0"
+    unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
 else
     unset PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
           GBM_BACKENDS_PATH PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
-          PANVK_KBASE_DRI3_IDLE_FENCE || true
+          PANVK_KBASE_DRI3_IDLE_FENCE PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST \
+          PANVK_KBASE_DDR_BOOST PANVK_KBASE_MEM_GROUP PANVK_KBASE_POWERD \
+          PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
     export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
     export GALLIUM_DRIVER="zink"

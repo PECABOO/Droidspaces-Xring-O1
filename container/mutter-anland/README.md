@@ -11,7 +11,7 @@
 | `mutter 50.1-0ubuntu2.5` 源码 | Ubuntu archive（`ports.ubuntu.com`） | GPL-2.0-or-later |
 | `mutter.patch`（27 文件，Anland 选项/symbols/后端胶水） | [`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland) `producers/gnome/Ubuntu2604_v5/` | GPL-3.0 |
 | `anland_backend/mutter` overlay（`backends/anland/**` + `libdisplay_producer`） | 同上 | GPL-3.0 |
-| `u2604-*.patch`（本目录 4 个） | 本仓库 | GPL-3.0 |
+| `u2604-*.patch`（本目录 4 个；第 5 个 keyboard-bridge 补丁尚未入库，见下） | 本仓库 | GPL-3.0 |
 
 Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**其源码，只在
 `prepare-source.sh` 里从上游 clone 并叠加 overlay。
@@ -31,6 +31,25 @@ Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**
 **可复现性验证**：在「Ubuntu 源码 + Debian quilt series + Anland patch + Anland
 overlay」的干净基线上按 1→2→3→4 应用，`diff -rq src <验证通过的编译树>` 结果为
 **完全一致**；四个补丁的 `patch -p1 -R --dry-run` 也全部通过。
+
+## 二·补、⚠️ 已知缺口：第 5 个 keyboard-bridge 补丁**不在本仓库**
+
+已部署的 `libmutter-18.so.0.0.0`（`v1.2.0`~`v1.2.2` 随升级包发布，SHA-256 前缀 `8f3df504`）还包含一个 **Mutter 侧 keyboard-bridge 补丁**：
+让 mutter 作为客户端连 `/run/u2604-kbd-mutter.sock`，接收容器内 `u2604-kbd-bridge`
+（见 [`../input-bridges/`](../input-bridges/)）投递的键盘事件（磁吸键盘 / 消费键 / Caps Lock 闭环）。
+
+**该补丁的源码 diff 没有保存在任何 PC 端仓库或暂存目录**（已搜索本机全部构建 / 暂存 / 仓库目录中的
+`*.patch` / `*.diff` / `*.c`，只有 `u2604-kbd-bridge` 这一侧的代码命中 `u2604-kbd-mutter.sock`；
+Mutter 侧实现只存在于平板容器内的构建目录）。因此：
+
+- 仅用本目录的 4 个补丁 + `prepare-source.sh` + `mutter-anland-rebuild.sh` 重建出的
+  `libmutter-18.so.0.0.0` 是 **pre-keyboard-bridge** 构建，**不能**复现 `8f3df504…` 产物；
+  用它替换线上库会让 `u2604-kbd-bridge` 无法向 mutter 投递键盘事件。
+- `mutter-anland-rebuild.sh` 的 `MARKERS` 目前**故意不含** `u2604-kbd-mutter.sock`（否则重建必然报
+  `markers missing` 并拒绝部署）。待补丁入库后再把它加入 `MARKERS` 与 `prepare-source.sh` 的
+  `U2604_PATCHES`（建议文件名 `u2604-kbd-bridge-client.patch`，顺序在 #3 之后）。
+- **待办**：从平板容器的 mutter 构建目录（`git diff` / `diff -ru` 相对干净的 #1–#4 基线）导出该补丁，
+  审计隐私与 SPDX 头后入库；在此之前**不要用本目录脚本重建并覆盖**已部署的 `libmutter-18.so.0.0.0`。
 
 ## 三、⚠️ 必读：`--prefix=/usr` 不可省略
 
