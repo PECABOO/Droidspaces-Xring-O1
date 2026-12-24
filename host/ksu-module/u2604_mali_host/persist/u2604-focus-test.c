@@ -1675,8 +1675,8 @@ test_sim (void)
 	ok ("D1 full screen: grabbed on tick 1, dumpsys never executed");
 
 	/* D2: small window, focus on anland -> grabbed within 400 ms. */
-	CHECK (sim_until (&s, 101, 1, 1, 400),
-	       "small window with focus must grab within 400 ms");
+	CHECK (sim_until (&s, 101, 1, 1, 1500),
+	       "small window with focus must grab within 1500 ms");
 	CHECK (script_runs () > runs_before, "probe did not run");
 	ok ("D2 small window (oom=101) + focus=anland: grabbed");
 
@@ -1705,8 +1705,8 @@ test_sim (void)
 		                    "  mCurrentFocus=Window{9 u0 com.android.systemui/.StatusBar}",
 		                    same, sizeof (same));
 	}
-	CHECK (sim_until (&s, 101, 1, 0, 800),
-	       "focus on systemui must release within 800 ms");
+	CHECK (sim_until (&s, 101, 1, 0, 2000),
+	       "focus on systemui must release within 2000 ms");
 	ok ("D4 small window, focus stolen by systemui: released");
 
 	/* D5: focus comes back -> grabbed again. */
@@ -1717,8 +1717,8 @@ test_sim (void)
 		                    "  mCurrentFocus=Window{1 u0 com.anland.consumer/.Main}",
 		                    same, sizeof (same));
 	}
-	CHECK (sim_until (&s, 101, 1, 1, 800),
-	       "focus returning must re-grab within 800 ms");
+	CHECK (sim_until (&s, 101, 1, 1, 2000),
+	       "focus returning must re-grab within 2000 ms");
 	ok ("D5 focus returns: re-grabbed");
 
 	/* D6: screen off -> released on the very next tick. */
@@ -1835,8 +1835,8 @@ test_sim_fullscreen (void)
 
 	/* --- D10: real fullscreen task grabs -------------------------- */
 	sim_fs_setup (&s, hyperos_dump ("fullscreen"), exe, sizeof (exe));
-	CHECK (sim_until (&s, 0, 1, 1, 600),
-	       "mode=fullscreen at oom=0 must grab within 600 ms");
+	CHECK (sim_until (&s, 0, 1, 1, 1500),
+	       "mode=fullscreen at oom=0 must grab within 1500 ms");
 	ok ("D10 real dump, mode=fullscreen at oom=0: grabbed");
 
 	/* --- D11: fullscreen -> small window (oom stays 0) ------------ */
@@ -1846,8 +1846,8 @@ test_sim_fullscreen (void)
 		write_fake_dumpsys ("dump-fs", hyperos_dump ("freeform"),
 		                    same, sizeof (same));
 	}
-	CHECK (sim_until (&s, 0, 1, 0, 800),
-	       "shrinking the window at a constant oom=0 must release within 800 ms");
+	CHECK (sim_until (&s, 0, 1, 0, 2500),
+	       "shrinking the window at a constant oom=0 must release within 2500 ms");
 	CHECK (!sim_grabbed_during (&s, 0, 1, 300),
 	       "it grabbed again after the window had become a small one");
 	ok ("D11 fullscreen -> freeform at oom=0: released and stayed released");
@@ -1859,7 +1859,7 @@ test_sim_fullscreen (void)
 		write_fake_dumpsys ("dump-fs", hyperos_dump ("fullscreen"),
 		                    same, sizeof (same));
 	}
-	CHECK (sim_until (&s, 0, 1, 1, 600), "precondition: grabbed");
+	CHECK (sim_until (&s, 0, 1, 1, 1500), "precondition: grabbed");
 	sim_tick (&s, 101, 1);
 	CHECK (s.grabbed == 0, "oom=101 must release on the very same tick");
 	sim_tick (&s, 0, 1);
@@ -1900,7 +1900,7 @@ test_sim_fullscreen (void)
 		sleep_ms (50);
 		CHECK (script_runs () == runs0,
 		       "kbd: the oom=0 fast path forked a probe");
-		CHECK (sim_until (&s, 101, 1, 1, 400),
+		CHECK (sim_until (&s, 101, 1, 1, 1500),
 		       "kbd: a focused small window must still grab");
 		u2604_focus_shutdown (&s.f);
 	}

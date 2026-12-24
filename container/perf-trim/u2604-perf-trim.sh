@@ -515,10 +515,8 @@ Hidden=true
     say "--- 7. GNOME Shell / Mutter / PanVK memory & keepalive ---"
     local gs_dropin
     gs_dropin="[Service]
-Environment=MALLOC_ARENA_MAX=2
-Environment=MALLOC_TRIM_THRESHOLD_=131072
-Environment=MALLOC_MMAP_THRESHOLD_=131072
-Environment=MESA_SHADER_CACHE_MAX_SIZE=256M
+Environment=MALLOC_TRIM_THRESHOLD_=1048576
+Environment=MESA_SHADER_CACHE_MAX_SIZE=2G
 Environment=ANLAND_IDLE_KEEPALIVE_MS=${ANLAND_KEEPALIVE_MS}
 "
     write_managed_file "/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf" "0644" "root:root" "$gs_dropin"

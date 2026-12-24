@@ -1,0 +1,474 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+# u2604-anland-partial-redraw-pacing.patch
+#
+# 7th u2604 patch — Anland frame pacing + env-gated per-slot partial redraw.
+# Applies LAST, after u2604-anland-freeze-hardening.patch (it extends the
+# on-demand present / keepalive / rotating-target state from patches #4 and #6).
+#
+#  1. ANLAND_TRAILING_TICKS (clamped 0..2, default 1): the original v2 fix
+#     hard-coded trailing_release_ticks = 2. That keeps the Wayland FIFO
+#     wl_buffer.release / frame-clock handshake moving after every real frame,
+#     but 0 falls back to the 2000ms idle keepalive and stalls vkcube/vkmark
+#     FIFO to ~4 FPS (v1 regression). One 8ms follow-up present is the minimum
+#     that keeps that handshake alive; a second one only adds a redundant
+#     full-screen present. Set =2 to restore the v1.2.4 empirically verified
+#     value, =0 to reproduce the old stall for A/B tests.
+#  2. ANLAND_KEEPALIVE_MODE=smart|legacy (default smart): when a frame-clock
+#     tick is already scheduled because the stage view has a queued redraw
+#     clip (e.g. a Wayland client commit), do not arm the 8ms g_timeout_add().
+#     That timer races the next frame tick and adds phase drift plus a
+#     redundant full-screen keepalive. legacy/timer restores the unconditional
+#     v1.2.4 timer for A/B testing.
+#  3. ANLAND_PARTIAL_REDRAW=1 (default 0, safe A/B): rotating SDR consumer
+#     slots each carry their own buffer history. backend->buffer_damage[i]
+#     already tracks the per-slot debt for the HDR final-copy path; reuse the
+#     same array for SDR: every frame unions the scene damage into all valid
+#     slots, and the current target slot hands its accumulated union clip to
+#     Clutter instead of meta-stage-impl forcing is_full_redraw = TRUE.
+#     Any slot without valid history (first use, resize/realloc, layout
+#     change, region growing to the full output or >64 rectangles) falls back
+#     to a full redraw and resets its history, so stale regions can never be
+#     exposed. HDR keeps its persistent-scene copy path unchanged.
+#
+--- a/clutter/clutter/clutter-stage-view-private.h
++++ b/clutter/clutter/clutter-stage-view-private.h
+@@ -67,6 +67,23 @@
+ CLUTTER_EXPORT
+ void clutter_stage_view_queue_anland_hdr_copy (ClutterStageView *view);
+ 
++/* Anland rotating SDR targets: extend the frame's redraw clip with the current
++ * target slot's accumulated damage. Called for every frame, including full
++ * stage redraws (redraw_clip == NULL) so the backend can advance its per-slot
++ * damage state. Returns a new region owned by the caller, or NULL to keep a
++ * full redraw. */
++typedef MtkRegion * (* MetaStageViewAdjustClipFunc) (ClutterStageView *view,
++                                                     const MtkRegion  *redraw_clip,
++                                                     gpointer          user_data);
++CLUTTER_EXPORT
++void clutter_stage_view_set_anland_partial_redraw_func (ClutterStageView            *view,
++                                                        MetaStageViewAdjustClipFunc  func,
++                                                        gpointer                     user_data);
++CLUTTER_EXPORT
++void clutter_stage_view_adjust_anland_redraw_clip (ClutterStageView  *view,
++                                                   MtkRegion        **redraw_clip,
++                                                   gboolean          *is_full_redraw);
++
+ CLUTTER_EXPORT
+ void clutter_stage_view_set_present_func (ClutterStageView        *view,
+                                            MetaStageViewPresentFunc present_func,
+@@ -83,6 +100,7 @@
+ 
+ gboolean clutter_stage_view_has_full_redraw_clip (ClutterStageView *view);
+ 
++CLUTTER_EXPORT
+ gboolean clutter_stage_view_has_redraw_clip (ClutterStageView *view);
+ 
+ CLUTTER_EXPORT
+--- a/clutter/clutter/clutter-stage-view.c
++++ b/clutter/clutter/clutter-stage-view.c
+@@ -94,6 +94,8 @@
+   gpointer present_user_data;
+   MetaStageViewCopyRegionFunc anland_hdr_copy_func;
+   gpointer anland_hdr_copy_data;
++  MetaStageViewAdjustClipFunc anland_partial_redraw_func;
++  gpointer anland_partial_redraw_data;
+ 
+   float refresh_rate;
+   int64_t vblank_duration_us;
+@@ -1244,6 +1246,50 @@
+     }
+ }
+ 
++void
++clutter_stage_view_set_anland_partial_redraw_func (ClutterStageView            *view,
++                                                   MetaStageViewAdjustClipFunc  func,
++                                                   gpointer                     user_data)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  priv->anland_partial_redraw_func = func;
++  priv->anland_partial_redraw_data = user_data;
++}
++
++void
++clutter_stage_view_adjust_anland_redraw_clip (ClutterStageView  *view,
++                                              MtkRegion        **redraw_clip,
++                                              gboolean          *is_full_redraw)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++  g_autoptr (MtkRegion) adjusted_clip = NULL;
++  const MtkRegion *frame_clip = *redraw_clip;
++
++  if (!priv->anland_partial_redraw_func)
++    return;
++
++  adjusted_clip = priv->anland_partial_redraw_func (
++    view, frame_clip, priv->anland_partial_redraw_data);
++  if (!frame_clip)
++    {
++      /* Full-stage redraw: the backend only observed it to invalidate slots. */
++      return;
++    }
++
++  if (!adjusted_clip)
++    {
++      *is_full_redraw = TRUE;
++      return;
++    }
++
++  g_clear_pointer (redraw_clip, mtk_region_unref);
++  *redraw_clip = g_steal_pointer (&adjusted_clip);
++  *is_full_redraw = FALSE;
++}
++
+ static void
+ clutter_stage_view_set_transform (ClutterStageView    *view,
+                                   MtkMonitorTransform  transform)
+--- a/src/backends/meta-stage-impl.c
++++ b/src/backends/meta-stage-impl.c
+@@ -537,6 +537,10 @@
+   else
+     is_full_redraw = FALSE;
+ 
++  clutter_stage_view_adjust_anland_redraw_clip (stage_view,
++                                                &redraw_clip,
++                                                &is_full_redraw);
++
+   damage_history = meta_stage_view_get_damage_history (view);
+ 
+   if (has_buffer_age)
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
+@@ -126,6 +126,13 @@
+   gboolean initial_frame_presented;
+   gboolean keepalive_in_flight;
+   guint trailing_release_ticks;
++  /* u2604 partial redraw & frame pacing (7th patch) */
++  guint trailing_release_ticks_max;
++  gboolean keepalive_coalesce;
++  gboolean partial_redraw;
++  gboolean buffer_damage_valid[ANLAND_DEVICE_MAX_BUFS];
++  MtkRectangle partial_redraw_layout;
++  gboolean partial_redraw_layout_valid;
+   /* u2604 freeze hardening */
+   guint frame_watchdog_ms;
+   guint frame_watchdog_source_id;
+@@ -979,11 +986,176 @@
+       !backend->target_ready || backend->frame_pending)
+     return;
+ 
++  /* Coalesce with a frame-clock tick that is already pending: when the stage
++   * view has a redraw clip queued (e.g. a Wayland client commit), the next
++   * frame-clock tick will paint and present it. Arming the 8 ms timer here
++   * races that tick and drifts the presentation phase with redundant
++   * full-screen keepalive frames. ANLAND_KEEPALIVE_MODE=legacy restores the
++   * unconditional timer for A/B testing. */
++  if (backend->keepalive_coalesce && backend->stage_view &&
++      clutter_stage_view_has_redraw_clip (CLUTTER_STAGE_VIEW (backend->stage_view)))
++    return;
++
+   guint delay_ms = (backend->trailing_release_ticks > 0) ? 8 : backend->idle_keepalive_ms;
+   backend->idle_keepalive_source_id =
+     g_timeout_add (delay_ms, idle_keepalive_cb, backend);
+ }
+ 
++#define ANLAND_PARTIAL_REDRAW_MAX_RECTS 64
++
++static void
++invalidate_partial_redraw_slots (MetaBackendAnland *backend)
++{
++  for (uint32_t i = 0; i < ANLAND_DEVICE_MAX_BUFS; i++)
++    backend->buffer_damage_valid[i] = FALSE;
++  backend->partial_redraw_layout_valid = FALSE;
++}
++
++static void
++reset_partial_redraw_slot (MetaBackendAnland *backend,
++                           uint32_t           slot)
++{
++  g_clear_pointer (&backend->buffer_damage[slot], mtk_region_unref);
++  backend->buffer_damage[slot] = mtk_region_create ();
++  backend->buffer_damage_valid[slot] = TRUE;
++}
++
++/* ANLAND_PARTIAL_REDRAW: rotating SDR buffers each carry their own history.
++ * buffer_damage[i] records every scene damage accumulated while slot i was
++ * not the render target; when the slot comes back, that union is the region
++ * that must be repainted instead of the whole output. Any slot without valid
++ * history (first use, resize/realloc, overflow) forces a full redraw. */
++static MtkRegion *
++get_partial_redraw_region (ClutterStageView *view,
++                           const MtkRegion  *scene_damage,
++                           gpointer          user_data)
++{
++  MetaBackendAnland *backend = user_data;
++  MtkRectangle layout;
++  g_autoptr (MtkRegion) clipped = NULL;
++  gboolean full_frame = scene_damage == NULL;
++  gboolean scene_empty = FALSE;
++  uint32_t current;
++  uint32_t i;
++
++  if (!backend->partial_redraw || backend->hdr_enabled ||
++      !backend->consumer_active ||
++      backend->stage_view != CLUTTER_STAGE_VIEW (view) ||
++      backend->current_buffer < 0 ||
++      (uint32_t) backend->current_buffer >= backend->buffer_count ||
++      backend->buffer_count > ANLAND_DEVICE_MAX_BUFS)
++    return NULL;
++
++  current = (uint32_t) backend->current_buffer;
++
++  clutter_stage_view_get_layout (view, &layout);
++  if (layout.width <= 0 || layout.height <= 0)
++    return NULL;
++
++  /* Resize / reallocation invalidates the per-slot damage history. Rebuild
++   * the regions and force full redraws until each slot has been painted. */
++  if (!backend->partial_redraw_layout_valid ||
++      !mtk_rectangle_equal (&backend->partial_redraw_layout, &layout))
++    {
++      for (i = 0; i < backend->buffer_count; i++)
++        {
++          g_clear_pointer (&backend->buffer_damage[i], mtk_region_unref);
++          backend->buffer_damage[i] = mtk_region_create_rectangle (&layout);
++          backend->buffer_damage_valid[i] = FALSE;
++        }
++      backend->partial_redraw_layout = layout;
++      backend->partial_redraw_layout_valid = TRUE;
++    }
++
++  for (i = 0; i < backend->buffer_count; i++)
++    {
++      if (!backend->buffer_damage[i])
++        backend->buffer_damage_valid[i] = FALSE;
++    }
++
++  if (full_frame)
++    {
++      /* A full-stage redraw painted this slot completely. Every other slot is
++       * stale relative to the new scene and takes the safe full path next. */
++      reset_partial_redraw_slot (backend, current);
++      for (i = 0; i < backend->buffer_count; i++)
++        {
++          if (i != current)
++            backend->buffer_damage_valid[i] = FALSE;
++        }
++      return NULL;
++    }
++
++  if (mtk_region_is_empty (scene_damage))
++    {
++      scene_empty = TRUE;
++    }
++  else
++    {
++      clipped = mtk_region_copy (scene_damage);
++      mtk_region_intersect_rectangle (clipped, &layout);
++      if (mtk_region_is_empty (clipped))
++        scene_empty = TRUE;
++    }
++
++  if (!backend->buffer_damage_valid[current])
++    {
++      /* First use of a slot (or invalid history): paint it fully. Keep the
++       * other valid slots in sync with the damage this frame applied. */
++      if (!scene_empty)
++        {
++          for (i = 0; i < backend->buffer_count; i++)
++            {
++              if (i != current && backend->buffer_damage_valid[i] &&
++                  backend->buffer_damage[i])
++                mtk_region_union (backend->buffer_damage[i], clipped);
++            }
++        }
++      reset_partial_redraw_slot (backend, current);
++      return NULL;
++    }
++
++  if (scene_empty)
++    {
++      MtkRegion *debt;
++
++      if (mtk_region_is_empty (backend->buffer_damage[current]))
++        return mtk_region_create ();
++
++      /* No new scene damage, but this slot still owes repairs: repaint its
++       * accumulated debt without touching the other slots. */
++      debt = g_steal_pointer (&backend->buffer_damage[current]);
++      backend->buffer_damage[current] = mtk_region_create ();
++      return debt;
++    }
++
++  /* Fold this frame's scene damage into every valid slot, including the
++   * current one, then hand the current slot's accumulated union to Clutter. */
++  for (i = 0; i < backend->buffer_count; i++)
++    {
++      if (backend->buffer_damage_valid[i] && backend->buffer_damage[i])
++        mtk_region_union (backend->buffer_damage[i], clipped);
++    }
++
++  if (mtk_region_contains_rectangle (backend->buffer_damage[current],
++                                     &layout) == MTK_REGION_OVERLAP_IN ||
++      mtk_region_num_rectangles (backend->buffer_damage[current]) >
++        ANLAND_PARTIAL_REDRAW_MAX_RECTS)
++    {
++      /* The union grew to the whole output (or too many rectangles): a full
++       * redraw is both cheaper and simpler. */
++      reset_partial_redraw_slot (backend, current);
++      return NULL;
++    }
++
++  {
++    MtkRegion *result = g_steal_pointer (&backend->buffer_damage[current]);
++
++    backend->buffer_damage[current] = mtk_region_create ();
++    return result;
++  }
++}
++
+ static void
+ deactivate_consumer (MetaBackendAnland *backend)
+ {
+@@ -1017,6 +1189,8 @@
+     {
+       g_object_set_data (G_OBJECT (backend->stage_view),
+                          "anland-rotating-target", NULL);
++      clutter_stage_view_set_anland_partial_redraw_func (
++        CLUTTER_STAGE_VIEW (backend->stage_view), NULL, NULL);
+       clutter_stage_view_set_anland_hdr_copy_func (
+         CLUTTER_STAGE_VIEW (backend->stage_view), NULL, NULL);
+       clutter_stage_view_set_present_func (
+@@ -1039,6 +1213,7 @@
+       g_clear_object (&backend->buffer_framebuffers[i]);
+       g_clear_pointer (&backend->buffer_damage[i], mtk_region_unref);
+     }
++  invalidate_partial_redraw_slots (backend);
+ 
+   backend->consumer_active = FALSE;
+   backend->current_buffer = -1;
+@@ -1427,7 +1602,7 @@
+   arm_frame_watchdog (backend);
+   cancel_idle_keepalive (backend);
+   if (!backend->keepalive_in_flight)
+-    backend->trailing_release_ticks = 2;
++    backend->trailing_release_ticks = backend->trailing_release_ticks_max;
+   backend->keepalive_in_flight = FALSE;
+   backend->target_ready = FALSE;
+   backend->initial_frame_presented = TRUE;
+@@ -1884,17 +2059,30 @@
+              ? "BT.2020/PQ 10bit, linear FP16 scene, 1000-nit peak"
+              : "sRGB 8bit", backend->hdr_sdr_white_nits);
+ 
+-  for (i = 0; i < n_buffers; i++)
+-    {
+-      MtkRectangle layout;
+-      clutter_stage_view_get_layout (CLUTTER_STAGE_VIEW (backend->stage_view), &layout);
+-      backend->buffer_framebuffers[i] = framebuffers[i];
+-      backend->buffer_damage[i] = mtk_region_create_rectangle (&layout);
+-    }
++  {
++    MtkRectangle layout;
++
++    clutter_stage_view_get_layout (CLUTTER_STAGE_VIEW (backend->stage_view), &layout);
++    for (i = 0; i < n_buffers; i++)
++      {
++        backend->buffer_framebuffers[i] = framebuffers[i];
++        backend->buffer_damage[i] = mtk_region_create_rectangle (&layout);
++      }
++    backend->partial_redraw_layout = layout;
++    backend->partial_redraw_layout_valid = TRUE;
++  }
++  for (i = 0; i < ANLAND_DEVICE_MAX_BUFS; i++)
++    backend->buffer_damage_valid[i] = FALSE;
+   g_object_set_data (G_OBJECT (backend->stage_view),
+                      "anland-rotating-target",
+                      (backend->on_demand_present && !backend->hdr_enabled)
+                        ? GINT_TO_POINTER (1) : NULL);
++  clutter_stage_view_set_anland_partial_redraw_func (
++    CLUTTER_STAGE_VIEW (backend->stage_view),
++    (backend->on_demand_present && backend->partial_redraw &&
++     !backend->hdr_enabled)
++      ? get_partial_redraw_region : NULL,
++    backend);
+   backend->target_ready = FALSE;
+   backend->initial_frame_presented = FALSE;
+   backend->consumer_active = TRUE;
+@@ -2178,11 +2366,47 @@
+   const char *hdr_policy = g_getenv ("ANLAND_HDR");
+   const char *on_demand_env = g_getenv ("ANLAND_ON_DEMAND_PRESENT");
+   const char *keepalive_env = g_getenv ("ANLAND_IDLE_KEEPALIVE_MS");
++  const char *trailing_env = g_getenv ("ANLAND_TRAILING_TICKS");
++  const char *keepalive_mode_env = g_getenv ("ANLAND_KEEPALIVE_MODE");
++  const char *partial_redraw_env = g_getenv ("ANLAND_PARTIAL_REDRAW");
+ 
+   backend_anland->hdr_allowed = !anland_hdr_environment_disabled (hdr_policy);
+   backend_anland->on_demand_present =
+     (!on_demand_env || g_strcmp0 (on_demand_env, "0") != 0);
+   backend_anland->idle_keepalive_ms = 2000;
++
++  /* Default 1: one 8 ms follow-up present after every real frame is the
++   * minimum that keeps the Wayland FIFO buffer-release handshake moving.
++   * 0 parks the next present on the 2 s idle timer and stalls vkcube/vkmark
++   * FIFO to ~4 FPS; 2 only adds a redundant full-screen present. Clamp the
++   * override to 0..2 so it can be A/B tested safely. */
++  backend_anland->trailing_release_ticks_max = 1;
++  if (trailing_env && *trailing_env)
++    {
++      char *end = NULL;
++      gint64 v = g_ascii_strtoll (trailing_env, &end, 10);
++
++      if (end != trailing_env)
++        backend_anland->trailing_release_ticks_max =
++          (guint) CLAMP (v, (gint64) 0, (gint64) 2);
++    }
++
++  /* smart (default) skips the 8 ms timeout when a frame-clock tick is
++   * already scheduled; legacy/timer always arms it like v1.2.4. */
++  backend_anland->keepalive_coalesce = TRUE;
++  if (keepalive_mode_env && *keepalive_mode_env &&
++      (g_ascii_strcasecmp (keepalive_mode_env, "legacy") == 0 ||
++       g_ascii_strcasecmp (keepalive_mode_env, "timer") == 0 ||
++       g_strcmp0 (keepalive_mode_env, "0") == 0))
++    backend_anland->keepalive_coalesce = FALSE;
++
++  backend_anland->partial_redraw = FALSE;
++  if (partial_redraw_env && *partial_redraw_env &&
++      (g_strcmp0 (partial_redraw_env, "1") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "true") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "yes") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "on") == 0))
++    backend_anland->partial_redraw = TRUE;
+   backend_anland->frame_watchdog_ms = 4000;
+   {
+     const char *wd_env = g_getenv ("ANLAND_FRAME_WATCHDOG_MS");
+--- a/debian/libmutter-18-0.symbols
++++ b/debian/libmutter-18-0.symbols
+@@ -2024,6 +2024,7 @@
+  clutter_stage_set_key_focus@Base 43.0
+  clutter_stage_view_accumulate_redraw_clip@Base 43.0
+  clutter_stage_view_add_redraw_clip@Base 43.0
++ clutter_stage_view_adjust_anland_redraw_clip@Base 50.1
+  clutter_stage_view_after_paint@Base 43.0
+  clutter_stage_view_assign_next_scanout@Base 43.0
+  clutter_stage_view_before_swap_buffer@Base 43.0
+@@ -2042,6 +2043,7 @@
+  clutter_stage_view_get_scale@Base 43.0
+  clutter_stage_view_get_transform@Base 47.0
+  clutter_stage_view_get_type@Base 43.0
++ clutter_stage_view_has_redraw_clip@Base 50.1
+  clutter_stage_view_has_shadowfb@Base 43.0
+  clutter_stage_view_notify_presented@Base 43.0
+  clutter_stage_view_notify_ready@Base 43.0
+@@ -2052,6 +2054,7 @@
+  clutter_stage_view_schedule_update@Base 43.0
+  clutter_stage_view_schedule_update_now@Base 44.0
+  clutter_stage_view_set_anland_hdr_copy_func@Base 50.1
++ clutter_stage_view_set_anland_partial_redraw_func@Base 50.1
+  clutter_stage_view_set_color_state@Base 47.0
+  clutter_stage_view_set_output_color_state@Base 47.0
+  clutter_stage_view_set_present_func@Base 50.1

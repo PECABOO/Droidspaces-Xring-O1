@@ -11,7 +11,7 @@
 | `container/xwayland/patches-hardening/*.patch` | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) `v1.2.0`（`5be94cc4`）/ [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | **MIT** | v1.2.1 的 2 个审计加固补丁（`CloseScreen` 清理、AFBC pitch 越界等）；已带 SPDX 头 |
 | `container/xwayland/`（`Xwayland`、`Xwayland-kbase`、`xwayland-glamor-verify.sh`） | 本仓库原创；上游 `eMoonT/xwayland-kbase`（MIT）与 `SuperTurtleDev/anland`（GPL-3.0）单独构建，不随仓分发 | **GPL-3.0** | 启动包装与验证脚本 |
 | `container/panvk/`（`u2604-gpu-stack`、`panvk-run`、`panfrost-run`、`README.md`） | 本仓库原创 | **GPL-3.0-or-later** | 容器内 GPU 栈切换与隔离运行包装（默认关闭 MTK-only PanVK powerd/sysfs 探测） |
-| `container/mutter-anland/*.patch` | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)（基于 Ubuntu 26.04 `50.1-0ubuntu2.5`） | **GPL-2.0-or-later** | 对 mutter 的 6 个 `u2604-*` 补丁，沿用 mutter 许可 |
+| `container/mutter-anland/*.patch` | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)（基于 Ubuntu 26.04 `50.1-0ubuntu2.5`） | **GPL-2.0-or-later** | 对 mutter 的 7 个 `u2604-*` 补丁，沿用 mutter 许可 |
 | `container/niri-anland/*`（`config.kdl`、`ubuntu2604-desktop-session`、`build-*.sh`） | 本仓库原创（受 [YaLTeR/niri](https://github.com/YaLTeR/niri) 配置格式影响） | **GPL-3.0** | legacy 对比路线脚本 |
 | `container/input-bridges/*` | 本仓库原创（部分文件带 `GPL-3.0-or-later` SPDX 头） | **GPL-3.0** | 容器侧触控板/键盘桥接守护、CLI、协议/状态机头（含 3-finger 原始 MT 协议头 `u2604_tp_{proto,raw,mt,3fg}.h`）、systemd unit 与单测（无二进制） |
 | `container/powersave/*` | 本仓库原创 | **GPL-3.0** | T22 亮熄屏省电闭环守护、CLI、`devfreq` 钩子与离线单测 |

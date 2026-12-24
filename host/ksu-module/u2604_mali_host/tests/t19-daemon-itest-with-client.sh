@@ -47,6 +47,7 @@ say() { echo; echo "########## $* ##########"; }
 ok()  { PASS=$((PASS + 1)); echo "  ok   $*"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $*"; }
 
+# shellcheck disable=SC2329  # invoked through trap
 cleanup() {
     if [ -n "$CLIENT_PID" ] && [ -d "/proc/$CLIENT_PID" ]; then
         kill -TERM "$CLIENT_PID" 2>/dev/null
@@ -382,8 +383,11 @@ for kind in kbd tp; do
         r=$(ctl "$sock" off)
         case "$r" in OK*) ok "$kind/ctl: 'off' accepted";; *) bad "$kind/ctl: 'off' -> $r";; esac
         r=$(ctl "$sock" status)
-        [ "$(field "$r" enabled)" = "0" ] && ok "$kind/ctl: enabled=0 after off" \
-                                          || bad "$kind/ctl: enabled=$(field "$r" enabled)"
+        if [ "$(field "$r" enabled)" = "0" ]; then
+            ok "$kind/ctl: enabled=0 after off"
+        else
+            bad "$kind/ctl: enabled=$(field "$r" enabled)"
+        fi
         r=$(ctl "$sock" on)
         case "$r" in OK*) ok "$kind/ctl: 'on' accepted";; *) bad "$kind/ctl: 'on' -> $r";; esac
         r=$(ctl "$sock" bogus)
@@ -435,8 +439,11 @@ for kind in kbd tp; do
     # it must not touch a pidfile
     rm -f "$WORK/probe.pid"
     U2604_FOCUS_CMD="$FOCUSED" "$bin" --probe-focus --pidfile "$WORK/probe.pid" >/dev/null 2>&1
-    [ -f "$WORK/probe.pid" ] && bad "$kind/probe-focus wrote a pidfile" \
-                             || ok "$kind/probe-focus wrote no pidfile"
+    if [ -f "$WORK/probe.pid" ]; then
+        bad "$kind/probe-focus wrote a pidfile"
+    else
+        ok "$kind/probe-focus wrote no pidfile"
+    fi
 done
 
 say "STEP 9 — the shipped default command line is dumpsys, not window (Wave 2B P0)"
@@ -490,18 +497,26 @@ if $OOM0; then
     if start_daemon tp oom0-fullscreen U2604_FOCUS_CMD="$FULL"; then
         sleep 0.5
         line=$(status_of "$WORK/sock/tp-ctl.sock")
-        [ "$(field "$line" anland_fg)" = "1" ] \
-            && ok "tp/oom0-fullscreen: anland_fg=1" \
-            || bad "tp/oom0-fullscreen: anland_fg=$(field "$line" anland_fg), want 1 ($line)"
-        [ "$(field "$line" window_mode)" = "fullscreen" ] \
-            && ok "tp/oom0-fullscreen: window_mode=fullscreen" \
-            || bad "tp/oom0-fullscreen: window_mode=$(field "$line" window_mode)"
-        [ "$(field "$line" focus)" = "fullscreen" ] \
-            && ok "tp/oom0-fullscreen: focus=fullscreen" \
-            || bad "tp/oom0-fullscreen: focus=$(field "$line" focus)"
-        [ "$(field "$line" require_fullscreen)" = "1" ] \
-            && ok "tp/oom0-fullscreen: require_fullscreen=1" \
-            || bad "tp/oom0-fullscreen: require_fullscreen=$(field "$line" require_fullscreen)"
+        if [ "$(field "$line" anland_fg)" = "1" ]; then
+            ok "tp/oom0-fullscreen: anland_fg=1"
+        else
+            bad "tp/oom0-fullscreen: anland_fg=$(field "$line" anland_fg), want 1 ($line)"
+        fi
+        if [ "$(field "$line" window_mode)" = "fullscreen" ]; then
+            ok "tp/oom0-fullscreen: window_mode=fullscreen"
+        else
+            bad "tp/oom0-fullscreen: window_mode=$(field "$line" window_mode)"
+        fi
+        if [ "$(field "$line" focus)" = "fullscreen" ]; then
+            ok "tp/oom0-fullscreen: focus=fullscreen"
+        else
+            bad "tp/oom0-fullscreen: focus=$(field "$line" focus)"
+        fi
+        if [ "$(field "$line" require_fullscreen)" = "1" ]; then
+            ok "tp/oom0-fullscreen: require_fullscreen=1"
+        else
+            bad "tp/oom0-fullscreen: require_fullscreen=$(field "$line" require_fullscreen)"
+        fi
         stop_daemon
     fi
     scenario tp oom0-freeform 0 0 freeform U2604_FOCUS_CMD="$FREEFORM"

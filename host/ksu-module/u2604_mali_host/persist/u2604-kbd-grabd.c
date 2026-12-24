@@ -2564,6 +2564,28 @@ int main(int argc, char **argv)
 		if (bp && *bp)
 			g_backlight_path = bp;
 	}
+	/*
+	 * T62: both grab daemons share the focus probe cache so only one
+	 * `dumpsys window displays` (WMS lock) runs per interval.  The default
+	 * location is $RUN_DIR/focus.cache; the supervisor passes our --log
+	 * file inside $RUN_DIR, so derive the directory from it when the
+	 * operator did not set U2604_FOCUS_CACHE_PATH explicitly.
+	 */
+	if (!getenv("U2604_FOCUS_CACHE_PATH") && g_log_path) {
+		const char *sl = strrchr(g_log_path, '/');
+
+		if (sl && sl != g_log_path) {
+			char cpath[256];
+			size_t dl = (size_t)(sl - g_log_path);
+
+			if (dl + sizeof("/focus.cache") <= sizeof(cpath)) {
+				memcpy(cpath, g_log_path, dl);
+				memcpy(cpath + dl, "/focus.cache",
+				       sizeof("/focus.cache"));
+				(void)setenv("U2604_FOCUS_CACHE_PATH", cpath, 1);
+			}
+		}
+	}
 
 	for (i = 0; i < MAX_CTL_CONNS; i++)
 		g_ctl_conns[i].fd = -1;

@@ -30,7 +30,7 @@
  *      owns the focus, by running `dumpsys window displays` and parsing
  *      mCurrentFocus / mFocusedApp (falling back to `dumpsys input`'s
  *      FocusedWindow / FocusedApplication). That fork is rate limited
- *      (default: at most one per 300 ms) and hard timed out (default 200 ms),
+ *      (default: at most one per 800 ms) and hard timed out (default 200 ms),
  *      and its answer is cached for ttl_ms so the common case costs nothing.
  *
  * FULLSCREEN-ONLY MODE (require_fullscreen)
@@ -86,10 +86,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
 
 /*
  * One dumpsys dump.
@@ -113,6 +118,19 @@
  * argv = {"/system/bin/dumpsys", "window", "displays", NULL}.
  */
 #define U2604_FOCUS_CMD_DEFAULT  "dumpsys window displays"
+
+/*
+ * T62: shared focus cache.  Both grab daemons run `dumpsys window displays`
+ * (which takes the WMS lock), so a real probe publishes its parsed verdict to
+ * a small root-only 0600 file; the other daemon reuses a fresh entry instead
+ * of forking dumpsys again.  U2604_FOCUS_CACHE_PATH overrides the path and an
+ * empty value disables the cache.  The default is the gate's
+ * $RUN_DIR/focus.cache.
+ */
+#define U2604_FOCUS_CACHE_PATH_DEFAULT "/data/adb/u2604-mali-host/run/focus.cache"
+#define U2604_FOCUS_CACHE_BUF          256
+#define U2604_FOCUS_CACHE_FRESH_SLACK  50
+#define U2604_FOCUS_INTERVAL_DEFAULT   800
 
 /* ---------------------------------------------------------------- */
 /* Probe outcomes                                                    */
@@ -238,6 +256,216 @@ u2604_focus_env_int (const char *name, int dflt, int lo, int hi)
 	if (v > hi)
 		v = hi;
 	return (int) v;
+}
+
+/* ---------------------------------------------------------------- */
+/* Shared focus cache file (T62)                                     */
+/* ---------------------------------------------------------------- */
+
+/*
+ * Cache file format (one line):
+ *
+ *   u2604fc1 ts=<CLOCK_MONOTONIC ms> status=focused|other window=<mode> pkg=<pkg>
+ *
+ * `ts` is CLOCK_MONOTONIC in milliseconds.  An entry is usable only when it
+ * is not from the future, no older than interval_ms - 50, carries the same
+ * package, and holds a valid focused/other status.  A focused entry with an
+ * unknown windowing mode is not usable when require_fullscreen is set: that
+ * would force a release on a guess instead of letting the fullscreen-only
+ * daemon run a real probe.
+ */
+
+static inline const char *
+u2604_focus_cache_status_name (int status)
+{
+	switch (status) {
+	case U2604_FOCUS_PROBE_FOCUSED: return "focused";
+	case U2604_FOCUS_PROBE_OTHER:   return "other";
+	default:                        return NULL;
+	}
+}
+
+static inline int
+u2604_focus_cache_parse (const char *buf, const char *pkg,
+                         int require_fullscreen, int interval_ms,
+                         int64_t now_ms, int *status_out, int *window_out,
+                         int64_t *ts_out)
+{
+	long long ts = -1;
+	char st[16];
+	char win[32];
+	char cpkg[64];
+	char extra;
+	int status;
+	int wmode;
+	int fresh;
+	int r;
+
+	if (!buf || !pkg || !*pkg)
+		return 0;
+	st[0] = '\0';
+	win[0] = '\0';
+	cpkg[0] = '\0';
+	extra = '\0';
+	r = sscanf (buf, "u2604fc1 ts=%lld status=%15s window=%31s pkg=%63s %c",
+	            &ts, st, win, cpkg, &extra);
+	if (r != 4)
+		return 0;
+	if (ts < 0 || (int64_t) ts > now_ms)
+		return 0;
+	fresh = interval_ms - U2604_FOCUS_CACHE_FRESH_SLACK;
+	/*
+	 * "fresher than interval_ms - 50": an entry whose age has reached the
+	 * threshold is stale.  A non-positive threshold means no entry can be
+	 * fresher, so the cache is unusable.
+	 */
+	if (fresh <= 0 || now_ms - (int64_t) ts >= (int64_t) fresh)
+		return 0;
+
+	if (strcmp (st, "focused") == 0) {
+		status = U2604_FOCUS_PROBE_FOCUSED;
+	} else if (strcmp (st, "other") == 0) {
+		status = U2604_FOCUS_PROBE_OTHER;
+	} else {
+		return 0;
+	}
+
+	if (strcmp (win, "fullscreen") == 0) {
+		wmode = U2604_FOCUS_WIN_FULLSCREEN;
+	} else if (strcmp (win, "freeform") == 0) {
+		wmode = U2604_FOCUS_WIN_FREEFORM;
+	} else if (strcmp (win, "multi-window") == 0) {
+		wmode = U2604_FOCUS_WIN_MULTI_WINDOW;
+	} else if (strcmp (win, "pinned") == 0) {
+		wmode = U2604_FOCUS_WIN_PINNED;
+	} else if (strcmp (win, "unknown") == 0) {
+		wmode = U2604_FOCUS_WIN_UNKNOWN;
+	} else {
+		return 0;
+	}
+
+	if (strcmp (cpkg, pkg) != 0)
+		return 0;
+	if (status == U2604_FOCUS_PROBE_OTHER) {
+		wmode = U2604_FOCUS_WIN_UNKNOWN;
+	} else if (require_fullscreen &&
+	           wmode == U2604_FOCUS_WIN_UNKNOWN) {
+		return 0;
+	}
+
+	if (status_out)
+		*status_out = status;
+	if (window_out)
+		*window_out = wmode;
+	if (ts_out)
+		*ts_out = (int64_t) ts;
+	return 1;
+}
+
+static inline int
+u2604_focus_cache_read (const char *path, const char *pkg,
+                        int require_fullscreen, int interval_ms,
+                        int64_t now_ms, int *status_out, int *window_out,
+                        int64_t *ts_out)
+{
+	char buf[U2604_FOCUS_CACHE_BUF];
+	int fd;
+	ssize_t n;
+
+	if (!path || !*path)
+		return 0;
+	fd = open (path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	n = read (fd, buf, sizeof (buf) - 1);
+	close (fd);
+	if (n <= 0 || (size_t) n >= sizeof (buf) - 1)
+		return 0;
+	buf[n] = '\0';
+	return u2604_focus_cache_parse (buf, pkg, require_fullscreen,
+	                                interval_ms, now_ms, status_out,
+	                                window_out, ts_out);
+}
+
+/*
+ * Publish one parsed real-probe answer atomically: write a 0600 temp file in
+ * the same directory, fsync it, then rename(2) over the cache path.  Readers
+ * therefore always see either the previous complete line or the new one.
+ * Best effort: any failure (missing run dir, read-only fs) is ignored.
+ */
+static inline int
+u2604_focus_cache_write (const char *path, const char *pkg, int status,
+                         int window_mode, int64_t ts_ms)
+{
+	char line[U2604_FOCUS_CACHE_BUF];
+	char tmp[300];
+	const char *st;
+	const char *win;
+	size_t len;
+	size_t off;
+	size_t i;
+	int fd;
+	int n;
+	ssize_t w;
+
+	if (!path || !*path || !pkg || !*pkg || ts_ms < 0)
+		return -1;
+	st = u2604_focus_cache_status_name (status);
+	if (!st)
+		return -1;
+	if (strlen (pkg) >= 64)
+		return -1;
+	for (i = 0; pkg[i]; i++) {
+		if (pkg[i] == ' ' || pkg[i] == '\t' || pkg[i] == '\n' ||
+		    pkg[i] == '\r')
+			return -1;
+	}
+	if (status == U2604_FOCUS_PROBE_FOCUSED) {
+		win = u2604_focus_window_mode_name (window_mode);
+	} else {
+		win = "unknown";
+	}
+	n = snprintf (line, sizeof (line),
+	              "u2604fc1 ts=%lld status=%s window=%s pkg=%s\n",
+	              (long long) ts_ms, st, win, pkg);
+	if (n <= 0 || (size_t) n >= sizeof (line))
+		return -1;
+	n = snprintf (tmp, sizeof (tmp), "%s.tmp.%ld", path,
+	              (long) getpid ());
+	if (n <= 0 || (size_t) n >= sizeof (tmp))
+		return -1;
+	fd = open (tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	(void) fchmod (fd, 0600);
+	len = strlen (line);
+	off = 0;
+	while (off < len) {
+		w = write (fd, line + off, len - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			close (fd);
+			unlink (tmp);
+			return -1;
+		}
+		if (w == 0) {
+			close (fd);
+			unlink (tmp);
+			return -1;
+		}
+		off += (size_t) w;
+	}
+	(void) fsync (fd);
+	if (close (fd) != 0) {
+		unlink (tmp);
+		return -1;
+	}
+	if (rename (tmp, path) != 0) {
+		unlink (tmp);
+		return -1;
+	}
+	return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -925,6 +1153,13 @@ typedef struct {
 	int     status;
 	int     window_mode;             /* U2604_FOCUS_WIN_* of `status`  */
 	int     require_fullscreen;      /* wait for the `* Task{` block   */
+
+	/* T62: shared focus cache (optional; U2604_FOCUS_CACHE_PATH) */
+	char    cache_path[256];
+	int     cache_disable;           /* 1: never read/write the cache  */
+	int     from_cache;              /* answer came from the cache     */
+	int64_t cache_ts_ms;             /* CLOCK_MONOTONIC ms of entry    */
+	int     interval_ms;             /* U2604_FOCUS_INTERVAL_MS, 800   */
 	char    buf[U2604_FOCUS_BUF_CAP];
 } u2604_focus_dumpsys;
 
@@ -1109,6 +1344,25 @@ u2604_focus_dumpsys_init (u2604_focus_dumpsys *d, const char *package,
 	d->pid = -1;
 	d->status = U2604_FOCUS_PROBE_NONE;
 	d->window_mode = U2604_FOCUS_WIN_UNKNOWN;
+	d->interval_ms = u2604_focus_env_int ("U2604_FOCUS_INTERVAL_MS",
+	                                      U2604_FOCUS_INTERVAL_DEFAULT,
+	                                      50, 5000);
+	{
+		const char *cp = getenv ("U2604_FOCUS_CACHE_PATH");
+
+		d->cache_path[0] = '\0';
+		if (cp) {
+			if (*cp && strlen (cp) < sizeof (d->cache_path))
+				snprintf (d->cache_path, sizeof (d->cache_path),
+				          "%s", cp);
+		} else {
+			snprintf (d->cache_path, sizeof (d->cache_path), "%s",
+			          U2604_FOCUS_CACHE_PATH_DEFAULT);
+		}
+	}
+	d->cache_disable = 0;
+	d->from_cache = 0;
+	d->cache_ts_ms = 0;
 	/*
 	 * The daemon's own default is applied afterwards through
 	 * u2604_focus_dumpsys_require_fullscreen(); reading the environment
@@ -1211,6 +1465,8 @@ u2604_focus_dumpsys_start (void *ctx, int timeout_ms)
 
 	u2604_focus_dumpsys_cancel (ctx);
 	d->window_mode = U2604_FOCUS_WIN_UNKNOWN;
+	d->from_cache = 0;
+	d->cache_ts_ms = 0;
 
 	/*
 	 * Forced (test / on-device stub) results never fork anything.
@@ -1240,6 +1496,29 @@ u2604_focus_dumpsys_start (void *ctx, int timeout_ms)
 	if (access (d->exe, X_OK) != 0) {
 		d->status = U2604_FOCUS_PROBE_FAILED;
 		return -1;
+	}
+	if (d->cache_path[0] && !d->cache_disable) {
+		int cstatus = U2604_FOCUS_PROBE_NONE;
+		int cwindow = U2604_FOCUS_WIN_UNKNOWN;
+		int64_t cts = 0;
+
+		if (u2604_focus_cache_read (d->cache_path, d->package,
+		                            d->require_fullscreen,
+		                            d->interval_ms,
+		                            u2604_focus_mono_ms (),
+		                            &cstatus, &cwindow, &cts)) {
+			d->status = cstatus;
+			d->window_mode = cwindow;
+			d->cache_ts_ms = cts;
+			d->from_cache = 1;
+			d->instant = 1;
+			d->active = 1;
+			d->pid = -1;
+			d->rfd = -1;
+			d->len = 0;
+			d->buf[0] = '\0';
+			return 0;
+		}
 	}
 	if (pipe (pfd) < 0) {
 		d->status = U2604_FOCUS_PROBE_FAILED;
@@ -1301,6 +1580,19 @@ u2604_focus_dumpsys_parse_result (u2604_focus_dumpsys *d)
 	d->window_mode = (d->status == U2604_FOCUS_PROBE_FOCUSED)
 		? u2604_focus_parse_window_mode (d->buf, d->len, d->package)
 		: U2604_FOCUS_WIN_UNKNOWN;
+}
+
+/* Publish a completed real dumpsys answer to the shared cache (best effort). */
+static inline void
+u2604_focus_dumpsys_publish (u2604_focus_dumpsys *d)
+{
+	if (!d->cache_path[0] || d->cache_disable || d->from_cache)
+		return;
+	if (d->status != U2604_FOCUS_PROBE_FOCUSED &&
+	    d->status != U2604_FOCUS_PROBE_OTHER)
+		return;
+	(void) u2604_focus_cache_write (d->cache_path, d->package, d->status,
+	                                d->window_mode, u2604_focus_mono_ms ());
 }
 
 /*
@@ -1389,6 +1681,7 @@ u2604_focus_dumpsys_poll (void *ctx, int *verdict, int *status)
 			     : u2604_focus_buf_ready (d->buf, d->len)) ||
 			    d->len >= U2604_FOCUS_BUF_CAP - 1) {
 				u2604_focus_dumpsys_parse_result (d);
+				u2604_focus_dumpsys_publish (d);
 				u2604_focus_dumpsys_reap (d, 1);
 				*verdict = u2604_focus_status_verdict (d->status);
 				if (status)
@@ -1399,6 +1692,7 @@ u2604_focus_dumpsys_poll (void *ctx, int *verdict, int *status)
 		}
 		if (n == 0) {
 			u2604_focus_dumpsys_parse_result (d);
+			u2604_focus_dumpsys_publish (d);
 			u2604_focus_dumpsys_reap (d, 0);
 			*verdict = u2604_focus_status_verdict (d->status);
 			if (status)
@@ -1466,7 +1760,7 @@ typedef struct {
 	int  oom_fast;      /* 0: the full-screen fast path              */
 	int  oom_lo;        /* U2604_FOCUS_OOM_MIN, default 1            */
 	int  oom_hi;        /* U2604_FOCUS_OOM_MAX, default 250          */
-	int  interval_ms;   /* U2604_FOCUS_INTERVAL_MS, default 300      */
+	int  interval_ms;   /* U2604_FOCUS_INTERVAL_MS, default 800      */
 	int  timeout_ms;    /* U2604_FOCUS_TIMEOUT_MS, default 200       */
 	int  ttl_ms;        /* U2604_FOCUS_TTL_MS, default 600           */
 	int  require_fullscreen; /* U2604_FOCUS_REQUIRE_FULLSCREEN, default 0 */
@@ -1517,7 +1811,8 @@ u2604_focus_init (u2604_focus *f, const char *package)
 	f->oom_fast    = 0;
 	f->oom_lo      = u2604_focus_env_int ("U2604_FOCUS_OOM_MIN", 1, 0, 1000);
 	f->oom_hi      = u2604_focus_env_int ("U2604_FOCUS_OOM_MAX", 250, 0, 1000);
-	f->interval_ms = u2604_focus_env_int ("U2604_FOCUS_INTERVAL_MS", 300,
+	f->interval_ms = u2604_focus_env_int ("U2604_FOCUS_INTERVAL_MS",
+	                                      U2604_FOCUS_INTERVAL_DEFAULT,
 	                                      50, 5000);
 	f->timeout_ms  = u2604_focus_env_int ("U2604_FOCUS_TIMEOUT_MS", 200,
 	                                      20, 2000);
@@ -1639,7 +1934,7 @@ u2604_focus_forget (u2604_focus *f)
  * keeps a focused Freeform window at oom_score_adj 0, exactly like a
  * fullscreen one, so "cached fullscreen" can outlive a window-mode change
  * nobody else reports. A positive fullscreen verdict therefore lives only one
- * probe interval (interval_ms, 300 ms by default) - the cadence the probe is
+ * probe interval (interval_ms, 800 ms by default) - the cadence the probe is
  * already rate-limited to - instead of a whole ttl. Negative answers keep the
  * full ttl: they can only ever cost a delayed grab, never a stuck pointer.
  */
@@ -1959,8 +2254,13 @@ u2604_focus_report (u2604_focus_dumpsys *d, u2604_focus *f, FILE *out)
 	char detail[256];
 	char task[512];
 	int i;
+	int saved_cache_disable = d->cache_disable;
 
+	/* the diagnostic always runs a real probe; never let the cache answer
+	 * it or have the diagnostic overwrite the shared entry. */
+	d->cache_disable = 1;
 	verdict = u2604_focus_probe_sync (f, &status);
+	d->cache_disable = saved_cache_disable;
 
 	fprintf (out, "package: %s\n", d->package);
 	fprintf (out, "command: %s", d->exe[0] ? d->exe : "(unresolved)");

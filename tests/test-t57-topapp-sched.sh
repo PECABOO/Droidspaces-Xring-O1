@@ -1,0 +1,475 @@
+#!/bin/sh
+# tests/test-t57-topapp-sched.sh -- PC-side unit/integration tests for:
+#   * T57 foreground-only top-app cgroup scheduling + Mali CSF priority in
+#     u2604-powersave-watch.sh, plus Nice=-5 on u2604-touchpad-bridge.service;
+#   * T60 relaxed gnome-shell malloc thresholds / restored 2G shader cache in
+#     u2604-perf-trim.sh (tight malloc settings stay on portal services).
+#
+# Runs entirely on the PC in a scratch directory with fake sysfs/proc paths;
+# never touches a device, /dev/cpuset, /dev/cpuctl or /sys.
+
+# shellcheck shell=sh
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+WATCH=${WATCH:-$ROOT/host/ksu-module/u2604_mali_host/persist/u2604-powersave-watch.sh}
+PERF_TRIM=${PERF_TRIM:-$ROOT/container/perf-trim/u2604-perf-trim.sh}
+TOUCHPAD_SVC=${TOUCHPAD_SVC:-$ROOT/container/input-bridges/u2604-touchpad-bridge.service}
+WATCH_SH=${WATCH_SH:-sh}
+ORIG_PATH=$PATH
+
+PASS=0
+FAIL=0
+FAILED=""
+T=""
+WPID=""
+
+ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); FAILED="$FAILED | $1"; printf '  FAIL %s\n' "$1"; }
+check() { if [ "$2" = "1" ]; then ok "$1"; else bad "$1"; fi; }
+
+cleanup() {
+    stop_watch_kill
+    [ -n "$T" ] && rm -rf "$T"
+    PATH=$ORIG_PATH
+}
+trap cleanup EXIT INT TERM
+
+stop_watch_kill() {
+    if [ -n "$WPID" ] && [ -d "/proc/$WPID" ]; then
+        kill -KILL "$WPID" 2>/dev/null
+    fi
+    if [ -n "$WPID" ]; then
+        wait "$WPID" 2>/dev/null
+    fi
+    WPID=""
+}
+
+has_line() {
+    [ -f "$1" ] || return 1
+    grep -Fxq -- "$2" "$1" 2>/dev/null
+}
+
+line_count() {
+    if [ -f "$1" ]; then
+        wc -l < "$1" | tr -d ' '
+    else
+        printf '0'
+    fi
+}
+
+state_of() {
+    sed -n 's/^state=//p' "$U2604_PS_SOCK_DIR/powersave.state" 2>/dev/null | head -n 1
+}
+
+state_field() {
+    sed -n "s/^$1=//p" "$U2604_PS_SOCK_DIR/powersave.state" 2>/dev/null | head -n 1
+}
+
+make_proc() {
+    _mp_pid=$1
+    _mp_comm=$2
+    _mp_root=$3
+    mkdir -p "$T/proc/$_mp_pid"
+    printf '%s\n' "$_mp_comm" > "$T/proc/$_mp_pid/comm"
+    ln -sfn "$_mp_root" "$T/proc/$_mp_pid/root"
+}
+
+setup() {
+    T=$(mktemp -d "${TMPDIR:-/tmp}/u2604-t57.XXXXXX")
+    mkdir -p "$T/persist" "$T/sock" "$T/run" "$T/bin" "$T/gate" \
+             "$T/proc" "$T/ctrroot" "$T/hostroot"
+
+    unset U2604_TOPAPP_SCHED RENICE_FAIL
+    unset U2604_PS_CPUSET_DIR U2604_PS_CPUCTL_DIR
+    unset U2604_PS_MALI_DIR U2604_PS_MALI_PRIO_DIR
+    unset U2604_PS_TOPAPP_CPUSET U2604_PS_TOPAPP_CPUCTL
+    unset U2604_PS_MALI_ADD_PRIO U2604_PS_MALI_REMOVE_PRIO
+    unset U2604_PS_CONTAINER_PIDFILE U2604_PS_CTR_ROOT
+    unset U2604_PS_CONTAINER_ROOT
+    unset U2604_PS_RENICE_CMD
+
+    export U2604_PS_PERSIST=$T/persist
+    export U2604_PS_SOCK_DIR=$T/sock
+    export U2604_PS_RUN_DIR=$T/run
+    export U2604_PS_BACKLIGHT=$T/backlight
+    export U2604_PS_PROC=$T/proc
+    export U2604_PS_TICKS_FILE=$T/ticks
+    export U2604_PS_CLOCK=$T/bin/fakeclock
+    export U2604_PS_SLEEP_CMD=$T/bin/gatetick
+    export U2604_PS_POLL=1
+    export U2604_PS_SAVER_POLL=0.25
+    export U2604_PS_IDLE_THRESHOLD=60
+    export U2604_PS_SOFF_CONFIRM=1
+    export U2604_PS_HB=10
+    export U2604_PS_PID_RESCAN=10
+    export U2604_PS_ANLAND_PID=400
+    export U2604_PS_DS_PIDFILE=$T/ds.pid
+    export U2604_PS_DS_MOUNT=$T/no-mount
+    export U2604_PS_CPUSET_TOPAPP=$T/cpuset.top
+    export U2604_PS_CPUCTL_TOPAPP=$T/cpuctl.top
+    export U2604_PS_CPUSET_ROOT=$T/cpuset.root
+    export U2604_PS_CPUCTL_ROOT=$T/cpuctl.root
+    export U2604_PS_MALI_PRIO_ADD=$T/mali.add
+    export U2604_PS_MALI_PRIO_REMOVE=$T/mali.remove
+    export U2604_PS_TOPAPP_NO_SENTINEL=$T/persist/no-topapp-sched
+    export U2604_PS_RENICE_CMD=$T/bin/renice
+    export FAKE_CLOCK=$T/clock
+    export GATE_DIR=$T/gate
+    export RENICE_LOG=$T/renice.log
+
+    printf '255\n' > "$T/backlight"
+    printf '0\n' > "$T/clock"
+    : > "$T/cpuset.top"
+    : > "$T/cpuctl.top"
+    : > "$T/cpuset.root"
+    : > "$T/cpuctl.root"
+    : > "$T/mali.add"
+    : > "$T/mali.remove"
+    : > "$T/renice.log"
+    rm -f "$T/gate/go" "$T/gate/done"
+
+    cat > "$T/bin/fakeclock" <<'EOF'
+#!/bin/sh
+cat "$FAKE_CLOCK"
+EOF
+    cat > "$T/bin/gatetick" <<'EOF'
+#!/bin/sh
+_c=$(cat "$FAKE_CLOCK")
+echo $((_c + 1)) > "$FAKE_CLOCK"
+: > "$GATE_DIR/done"
+while [ ! -e "$GATE_DIR/go" ]; do sleep 0.005; done
+rm -f "$GATE_DIR/go"
+EOF
+    cat > "$T/bin/renice" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$RENICE_LOG"
+[ "${RENICE_FAIL:-0}" = "1" ] && exit 1
+exit 0
+EOF
+    chmod +x "$T/bin/fakeclock" "$T/bin/gatetick" "$T/bin/renice"
+    printf '#!/bin/sh\nexit 0\n' > "$T/persist/u2604-fps-lock.sh"
+    chmod +x "$T/persist/u2604-fps-lock.sh"
+
+    make_proc 100 systemd "$T/ctrroot"
+    printf '100\n' > "$T/ds.pid"
+    make_proc 200 gnome-shell "$T/ctrroot"
+    make_proc 201 Xwayland "$T/ctrroot"
+    make_proc 202 u2604-touchpad- "$T/ctrroot"
+    make_proc 203 u2604-kbd-bridg "$T/ctrroot"
+    # Host-side decoys with identical comm names: must never be touched.
+    make_proc 300 gnome-shell "$T/hostroot"
+    make_proc 301 Xwayland "$T/hostroot"
+    make_proc 302 u2604-touchpad- "$T/hostroot"
+    make_proc 303 u2604-kbd-bridg "$T/hostroot"
+    make_proc 400 com.anland.consumer "$T/hostroot"
+    printf '0\n' > "$T/proc/400/oom_score_adj"
+
+    PATH=$T/bin:$ORIG_PATH
+    export PATH
+}
+
+teardown() {
+    stop_watch_kill
+    PATH=$ORIG_PATH
+    [ -n "$T" ] && rm -rf "$T"
+    T=""
+    unset U2604_TOPAPP_SCHED RENICE_FAIL
+}
+
+start_watch() {
+    rm -f "$GATE_DIR/done"
+    "$WATCH_SH" "$WATCH" >"$T/watcher.out" 2>"$T/watcher.err" &
+    WPID=$!
+    _i=0
+    while [ "$_i" -lt 800 ]; do
+        if [ -f "$GATE_DIR/done" ] && [ -f "$U2604_PS_SOCK_DIR/powersave.state" ]; then
+            return 0
+        fi
+        sleep 0.01
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+advance() {
+    _i=0
+    while [ "$_i" -lt "$1" ]; do
+        rm -f "$GATE_DIR/done"
+        : > "$GATE_DIR/go"
+        _j=0
+        while [ ! -e "$GATE_DIR/done" ] && [ "$_j" -lt 2000 ]; do
+            sleep 0.005
+            _j=$((_j + 1))
+        done
+        [ -e "$GATE_DIR/done" ] || return 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+block_has() {
+    printf '%s\n' "$1" | grep -Fq -- "$2"
+}
+
+printf '== T57 top-app scheduling verification ==\n'
+
+# A. Foreground activation, container scoping, steady state, PID change,
+#    background revert, re-arm and screen-off revert.
+setup
+start_watch || bad "A: watcher never started"
+check "A: foreground state is active" \
+      "$([ "$(state_of)" = "active" ] && echo 1 || echo 0)"
+check "A: state records anland_fg=1" \
+      "$([ "$(state_field anland_fg)" = "1" ] && echo 1 || echo 0)"
+for _p in 200 201 202 203; do
+    check "A: container pid $_p moved to cpuset top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
+    check "A: container pid $_p moved to cpuctl top-app" \
+          "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+for _p in 300 301 302 303; do
+    check "A: host decoy $_p never moved to top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" || has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 0 || echo 1)"
+done
+check "A: root cgroups untouched on activation" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 0 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 0 ] && echo 1 || echo 0)"
+check "A: renice -n -5 applied to gnome-shell 200" \
+      "$(has_line "$RENICE_LOG" "-n -5 200" && echo 1 || echo 0)"
+check "A: Mali priority add received gnome-shell 200" \
+      "$(has_line "$U2604_PS_MALI_PRIO_ADD" "200" && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && echo 1 || echo 0)"
+check "A: Mali priority remove untouched on activation" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_REMOVE")" -eq 0 ] && echo 1 || echo 0)"
+
+# Steady active state: a new container gnome-shell appearing must not trigger
+# a rescan/reapply while the tracked PID is alive.
+make_proc 210 gnome-shell "$T/ctrroot"
+advance 5 || bad "A: gate stalled in steady active state"
+check "A: steady active does not rescan/reapply new pid 210" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "210" && echo 1 || echo 0)"
+check "A: steady active keeps cpuset writes at 4" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 4 ] && echo 1 || echo 0)"
+check "A: steady active keeps cpuctl writes at 4" \
+      "$([ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 4 ] && echo 1 || echo 0)"
+check "A: steady active keeps renice at 1 call" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && echo 1 || echo 0)"
+check "A: steady active keeps Mali add at 1 write" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && echo 1 || echo 0)"
+
+# Tracked gnome-shell PID change: old 200 disappears, new 210 is picked up.
+rm -rf "$T/proc/200"
+advance 1 || bad "A: gate stalled on gnome-shell PID change"
+check "A: PID change moves replacement gnome-shell 210 to top-app" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "210" && has_line "$U2604_PS_CPUCTL_TOPAPP" "210" && echo 1 || echo 0)"
+check "A: PID change removes old gnome-shell 200 from Mali priority" \
+      "$(has_line "$U2604_PS_MALI_PRIO_REMOVE" "200" && echo 1 || echo 0)"
+check "A: PID change adds new gnome-shell 210 to Mali priority" \
+      "$(has_line "$U2604_PS_MALI_PRIO_ADD" "210" && echo 1 || echo 0)"
+check "A: PID change reniced new gnome-shell 210" \
+      "$(has_line "$RENICE_LOG" "-n -5 210" && echo 1 || echo 0)"
+check "A: PID change does not touch root cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 0 ] && echo 1 || echo 0)"
+
+# Background: anland_fg becomes 0 -> immediate revert.
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "A: gate stalled on background transition"
+for _p in 201 202 203 210; do
+    check "A: background returns pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+    check "A: background returns pid $_p to root cpuctl" \
+          "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "A: background removes gnome-shell 210 from Mali priority" \
+      "$(has_line "$U2604_PS_MALI_PRIO_REMOVE" "210" && echo 1 || echo 0)"
+check "A: background does not rewrite top-app cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 8 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 8 ] && echo 1 || echo 0)"
+check "A: background stays active below the idle threshold" \
+      "$([ "$(state_of)" = "active" ] && echo 1 || echo 0)"
+
+# Steady background: no extra scans/reverts.
+advance 3 || bad "A: gate stalled in background"
+check "A: steady background performs no extra root writes" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 4 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 4 ] && echo 1 || echo 0)"
+check "A: steady background performs no extra Mali writes" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_REMOVE")" -eq 2 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 2 ] && echo 1 || echo 0)"
+check "A: steady background performs no extra renice calls" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 2 ] && echo 1 || echo 0)"
+
+# Re-foreground: inactive -> active transition applies again.
+printf '0\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "A: gate stalled on re-foreground"
+check "A: re-foreground reapplies top-app cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 12 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 12 ] && echo 1 || echo 0)"
+check "A: re-foreground re-adds gnome-shell 210 to Mali priority" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 3 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "210" && echo 1 || echo 0)"
+check "A: re-foreground re-renices gnome-shell 210" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 3 ] && echo 1 || echo 0)"
+
+# Screen-off: immediate revert, then steady screen-off saver does no scans.
+printf '0\n' > "$T/backlight"
+advance 1 || bad "A: gate stalled on screen-off transition"
+check "A: screen-off immediately returns PIDs to root cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 8 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 8 ] && echo 1 || echo 0)"
+check "A: screen-off immediately removes gnome-shell from Mali priority" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_REMOVE")" -eq 3 ] && has_line "$U2604_PS_MALI_PRIO_REMOVE" "210" && echo 1 || echo 0)"
+advance 1 || bad "A: gate stalled entering saver"
+check "A: screen-off enters saver" \
+      "$([ "$(state_of)" = "saver" ] && echo 1 || echo 0)"
+make_proc 220 gnome-shell "$T/ctrroot"
+advance 5 || bad "A: gate stalled in steady saver"
+check "A: steady screen-off does no top-app/root writes" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 12 ] && [ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 8 ] && echo 1 || echo 0)"
+check "A: steady screen-off does no Mali/renice writes" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 3 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_REMOVE")" -eq 3 ] && [ "$(line_count "$RENICE_LOG")" -eq 3 ] && echo 1 || echo 0)"
+check "A: steady screen-off never scans/applies new pid 220" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "220" && echo 1 || echo 0)"
+teardown
+
+# B. Opt-out sentinel: blocks activation while present, reverts when added.
+setup
+: > "$U2604_PS_TOPAPP_NO_SENTINEL"
+start_watch || bad "B: watcher never started"
+advance 2 || bad "B: gate stalled with sentinel"
+check "B: sentinel prevents all top-app actions" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 0 ] && [ "$(line_count "$RENICE_LOG")" -eq 0 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 0 ] && echo 1 || echo 0)"
+rm -f "$U2604_PS_TOPAPP_NO_SENTINEL"
+advance 1 || bad "B: gate stalled after sentinel removal"
+check "B: removing sentinel activates top-app" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "200" && has_line "$U2604_PS_CPUCTL_TOPAPP" "200" && echo 1 || echo 0)"
+: > "$U2604_PS_TOPAPP_NO_SENTINEL"
+advance 1 || bad "B: gate stalled after sentinel re-add"
+check "B: adding sentinel reverts PIDs to root cgroups" \
+      "$(has_line "$U2604_PS_CPUSET_ROOT" "200" && has_line "$U2604_PS_CPUCTL_ROOT" "200" && echo 1 || echo 0)"
+check "B: adding sentinel removes Mali priority" \
+      "$(has_line "$U2604_PS_MALI_PRIO_REMOVE" "200" && echo 1 || echo 0)"
+teardown
+
+# C. Environment opt-out U2604_TOPAPP_SCHED=0.
+setup
+export U2604_TOPAPP_SCHED=0
+start_watch || bad "C: watcher never started"
+advance 3 || bad "C: gate stalled with env opt-out"
+check "C: U2604_TOPAPP_SCHED=0 prevents all top-app actions" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 0 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 0 ] && [ "$(line_count "$RENICE_LOG")" -eq 0 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 0 ] && echo 1 || echo 0)"
+teardown
+
+# D. Non-fatal renice failure and missing Mali priority nodes.
+setup
+rm -f "$U2604_PS_MALI_PRIO_ADD" "$U2604_PS_MALI_PRIO_REMOVE"
+export RENICE_FAIL=1
+start_watch || bad "D: watcher never started"
+check "D: cgroup moves still succeed when renice/Mali fail" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 4 ] && has_line "$U2604_PS_CPUSET_TOPAPP" "200" && echo 1 || echo 0)"
+check "D: renice failure is attempted and non-fatal" \
+      "$(has_line "$RENICE_LOG" "-n -5 200" && [ -d "/proc/$WPID" ] && echo 1 || echo 0)"
+check "D: state remains active after renice/Mali failure" \
+      "$([ "$(state_of)" = "active" ] && echo 1 || echo 0)"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "D: gate stalled after background"
+check "D: revert still works without Mali remove node" \
+      "$(has_line "$U2604_PS_CPUSET_ROOT" "200" && [ -d "/proc/$WPID" ] && echo 1 || echo 0)"
+teardown
+
+# E. TERM/trap revert.
+setup
+start_watch || bad "E: watcher never started"
+check "E: pre-trap activation applied" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "200" && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+kill -TERM "$WPID" 2>/dev/null
+: > "$GATE_DIR/go"
+wait "$WPID" 2>/dev/null || true
+WPID=""
+check "E: TERM returns recorded PIDs to root cpuset" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 4 ] && has_line "$U2604_PS_CPUSET_ROOT" "200" && echo 1 || echo 0)"
+check "E: TERM returns recorded PIDs to root cpuctl" \
+      "$([ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 4 ] && has_line "$U2604_PS_CPUCTL_ROOT" "203" && echo 1 || echo 0)"
+check "E: TERM removes gnome-shell from Mali priority" \
+      "$(has_line "$U2604_PS_MALI_PRIO_REMOVE" "200" && echo 1 || echo 0)"
+check "E: TERM publishes watcher_stop state and removes pidfile" \
+      "$([ "$(state_of)" = "active" ] && [ "$(state_field reason)" = "watcher_stop" ] && [ ! -e "$U2604_PS_PERSIST/u2604-powersave-watch.pid" ] && echo 1 || echo 0)"
+teardown
+
+# F. Container matching via pid/mount namespace fallback (root differs).
+setup
+mkdir -p "$T/proc/100/ns"
+ln -sfn 'pid:[4026539999]' "$T/proc/100/ns/pid"
+ln -sfn 'mnt:[4026539998]' "$T/proc/100/ns/mnt"
+mkdir -p "$T/proc/204/ns" "$T/proc/205/ns"
+printf 'Xwayland\n' > "$T/proc/204/comm"
+ln -sfn "$T/hostroot" "$T/proc/204/root"
+ln -sfn 'pid:[4026539999]' "$T/proc/204/ns/pid"
+printf 'u2604-touchpad-\n' > "$T/proc/205/comm"
+ln -sfn "$T/hostroot" "$T/proc/205/root"
+ln -sfn 'mnt:[4026539998]' "$T/proc/205/ns/mnt"
+start_watch || bad "F: watcher never started"
+check "F: pid-namespace match includes container pid 204" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "204" && echo 1 || echo 0)"
+check "F: mount-namespace match includes container pid 205" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "205" && echo 1 || echo 0)"
+check "F: host decoy 300 still excluded" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "300" && echo 1 || echo 0)"
+teardown
+
+# G. Container root fallback from DS mount path when the pidfile is absent.
+setup
+rm -f "$T/ds.pid"
+mkdir -p "$T/ctrroot/proc/1"
+export U2604_PS_DS_MOUNT=$T/ctrroot/proc/1
+start_watch || bad "G: watcher never started"
+check "G: DS mount fallback scopes container PIDs" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 4 ] && has_line "$U2604_PS_CPUSET_TOPAPP" "200" && echo 1 || echo 0)"
+check "G: DS mount fallback excludes host decoys" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "300" && echo 1 || echo 0)"
+teardown
+
+# H. cmdline fallback when /proc/<pid>/comm is unavailable.
+setup
+rm -f "$T/proc/201/comm"
+printf '/usr/bin/Xwayland\000:0\000' > "$T/proc/201/cmdline"
+mkdir -p "$T/proc/230"
+printf '/usr/bin/other-daemon\000' > "$T/proc/230/cmdline"
+ln -sfn "$T/ctrroot" "$T/proc/230/root"
+start_watch || bad "H: watcher never started"
+check "H: cmdline fallback matches container Xwayland 201" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "201" && echo 1 || echo 0)"
+check "H: cmdline fallback ignores unrelated container daemon 230" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "230" && echo 1 || echo 0)"
+teardown
+
+printf '\n== T60 perf-trim config verification ==\n'
+
+GS_BLOCK=$(awk '/gs_dropin="\[Service\]/{f=1} f{print} f && /^"$/{exit}' "$PERF_TRIM")
+PORTAL_BLOCK=$(awk '/portal_dropin="\[Service\]/{f=1} f{print} f && /^"$/{exit}' "$PERF_TRIM")
+SVC_BLOCK=$(awk '/^\[Service\]/{f=1;next} /^\[/{f=0} f{print}' "$TOUCHPAD_SVC")
+
+check "T60: gnome-shell drop-in block extracted" \
+      "$([ -n "$GS_BLOCK" ] && echo 1 || echo 0)"
+check "T60: gnome-shell MALLOC_TRIM_THRESHOLD_=1048576" \
+      "$(block_has "$GS_BLOCK" "Environment=MALLOC_TRIM_THRESHOLD_=1048576" && echo 1 || echo 0)"
+check "T60: gnome-shell MESA_SHADER_CACHE_MAX_SIZE=2G restored" \
+      "$(block_has "$GS_BLOCK" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G" && echo 1 || echo 0)"
+check "T60: gnome-shell keeps ANLAND_IDLE_KEEPALIVE_MS" \
+      "$(block_has "$GS_BLOCK" 'Environment=ANLAND_IDLE_KEEPALIVE_MS=${ANLAND_KEEPALIVE_MS}' && echo 1 || echo 0)"
+check "T60: gnome-shell no longer forces MALLOC_MMAP_THRESHOLD_" \
+      "$(block_has "$GS_BLOCK" "MALLOC_MMAP_THRESHOLD_" && echo 0 || echo 1)"
+check "T60: gnome-shell no longer forces MALLOC_ARENA_MAX" \
+      "$(block_has "$GS_BLOCK" "MALLOC_ARENA_MAX" && echo 0 || echo 1)"
+check "T60: gnome-shell no longer uses 256M shader cache" \
+      "$(block_has "$GS_BLOCK" "MESA_SHADER_CACHE_MAX_SIZE=256M" && echo 0 || echo 1)"
+check "T60: portal services keep tight MALLOC_ARENA_MAX=2" \
+      "$(block_has "$PORTAL_BLOCK" "Environment=MALLOC_ARENA_MAX=2" && echo 1 || echo 0)"
+check "T60: portal services keep tight MALLOC_TRIM_THRESHOLD_=131072" \
+      "$(block_has "$PORTAL_BLOCK" "Environment=MALLOC_TRIM_THRESHOLD_=131072" && echo 1 || echo 0)"
+check "T60: portal services keep tight MALLOC_MMAP_THRESHOLD_=131072" \
+      "$(block_has "$PORTAL_BLOCK" "Environment=MALLOC_MMAP_THRESHOLD_=131072" && echo 1 || echo 0)"
+check "T57: touchpad bridge service sets Nice=-5" \
+      "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'Nice=-5' && echo 1 || echo 0)"
+check "T57: touchpad bridge ExecStart preserved" \
+      "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'ExecStart=/usr/local/bin/u2604-touchpad-bridge' && echo 1 || echo 0)"
+
+printf '\nt57-t60: pass=%d fail=%d\n' "$PASS" "$FAIL"
+if [ "$FAIL" -ne 0 ]; then
+    printf 'failed:%s\n' "$FAILED"
+    exit 1
+fi
+exit 0

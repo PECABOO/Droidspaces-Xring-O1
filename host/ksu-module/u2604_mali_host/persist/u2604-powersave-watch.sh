@@ -32,6 +32,22 @@
 #   file is rewritten only on a transition or every HB_EVERY seconds, so the loop
 #   does not dirty the tmpfs 86 400 times a day.
 #
+# T57 FOREGROUND-ONLY TOP-APP SCHEDULING
+#   While the screen is on AND com.anland.consumer is foreground, the container
+#   desktop's gnome-shell, Xwayland and both input bridges are moved into
+#   Android's top-app cpuset (cpus 2-9) and top-app cpuctl (shares=5120,
+#   latency_sensitive=1); gnome-shell is reniced to -5 and registered with the
+#   Mali CSF driver via add_prioritized_process.  Process discovery is scoped to
+#   the running container by matching /proc/<pid>/root (or the container's
+#   mount/pid namespace) against the container init PID, so unrelated Android
+#   processes are never touched.  The scan only runs on an inactive -> active
+#   transition or when the tracked gnome-shell PID disappears; steady-state
+#   screen-off/background/idle ticks do no extra fork or /proc scan.  The
+#   instant Anland leaves the foreground, the screen turns off, or the watcher
+#   traps/exits, every recorded PID is returned to the root cgroups and
+#   gnome-shell is removed from the Mali priority list.  Opt out with
+#   $PERSIST/no-topapp-sched or U2604_TOPAPP_SCHED=0.
+#
 # FAULT SAFETY
 #   The container agent must never be left locked in saver. Three independent
 #   mechanisms guarantee that:
@@ -53,6 +69,20 @@ SOCK_DIR=${U2604_PS_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
 RUN_DIR=${U2604_PS_RUN_DIR:-$PERSIST/run}
 BACKLIGHT=${U2604_PS_BACKLIGHT:-/sys/class/backlight/panel0-backlight/brightness}
 PROC=${U2604_PS_PROC:-/proc}
+
+# T57: every path touched by top-app scheduling is overridable for PC tests.
+CPUSET_DIR=${U2604_PS_CPUSET_DIR:-/dev/cpuset}
+CPUCTL_DIR=${U2604_PS_CPUCTL_DIR:-/dev/cpuctl}
+CPUSET_TOPAPP=${U2604_PS_CPUSET_TOPAPP:-${U2604_PS_TOPAPP_CPUSET:-$CPUSET_DIR/top-app/cgroup.procs}}
+CPUCTL_TOPAPP=${U2604_PS_CPUCTL_TOPAPP:-${U2604_PS_TOPAPP_CPUCTL:-$CPUCTL_DIR/top-app/cgroup.procs}}
+CPUSET_ROOT=${U2604_PS_CPUSET_ROOT:-$CPUSET_DIR/cgroup.procs}
+CPUCTL_ROOT=${U2604_PS_CPUCTL_ROOT:-$CPUCTL_DIR/cgroup.procs}
+MALI_DIR=${U2604_PS_MALI_DIR:-${U2604_PS_MALI_PRIO_DIR:-/sys/class/misc/mali0/device}}
+MALI_PRIO_ADD=${U2604_PS_MALI_PRIO_ADD:-${U2604_PS_MALI_ADD_PRIO:-$MALI_DIR/add_prioritized_process}}
+MALI_PRIO_REMOVE=${U2604_PS_MALI_PRIO_REMOVE:-${U2604_PS_MALI_REMOVE_PRIO:-$MALI_DIR/remove_prioritized_process}}
+DS_PID_FILE=${U2604_PS_DS_PIDFILE:-${U2604_PS_CONTAINER_PIDFILE:-/data/local/Droidspaces/Pids/ubuntu2604.pid}}
+DS_MOUNT=${U2604_PS_DS_MOUNT:-/mnt/Droidspaces/ubuntu2604/proc/1}
+CONTAINER_ROOT=${U2604_PS_CONTAINER_ROOT:-${U2604_PS_CTR_ROOT:-}}
 
 # Test / diagnostics hooks. All of them are empty in production, and the code
 # paths they open cost one `[ -n ... ]` test per tick.
@@ -88,6 +118,11 @@ FPS_LOCK_SCRIPT=${U2604_PS_FPS_LOCK_SCRIPT:-$PERSIST/u2604-fps-lock.sh}
 FPS_LOCK_HZ=${U2604_PS_FPS_LOCK_HZ:-120}
 FPS_LOCK_NO_SENTINEL=${U2604_PS_FPS_LOCK_NO_SENTINEL:-$PERSIST/no-fps-lock}
 _fps_lock_state=unknown
+
+# T57 foreground-only top-app scheduling opt-out.
+TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
+TOPAPP_NO_SENTINEL=${U2604_PS_TOPAPP_NO_SENTINEL:-$PERSIST/no-topapp-sched}
+RENICE_CMD=${U2604_PS_RENICE_CMD:-}
 
 # --- numeric guards --------------------------------------------------------
 # A typo in an env override must not turn into a busy loop or a never-idle
@@ -229,6 +264,225 @@ fps_lock_set() {
         _fps_lock_state=0
         log "fps-lock off ($_fl_reason)"
     fi
+}
+
+# --- T57 foreground-only top-app scheduling --------------------------------
+# The scan runs only when the watcher transitions into the foreground state or
+# when the tracked gnome-shell PID disappears.  Steady-state active ticks cost
+# one builtin `-d` test plus one builtin read of /proc/<pid>/comm (no forks);
+# screen-off/background ticks take the early return immediately.
+
+topapp_allowed() {
+    [ "$TOPAPP_SCHED_ENABLE" = "0" ] && return 1
+    [ -e "$TOPAPP_NO_SENTINEL" ] && return 1
+    return 0
+}
+
+# Resolve the running container's reference root and namespaces once per scan.
+topapp_scope_set() {
+    _ic_ref_root=""
+    _ic_ref_pidns=""
+    _ic_ref_mntns=""
+    _ta_ctr_pid=""
+    if [ -r "$DS_PID_FILE" ]; then
+        read -r _ta_ctr_pid < "$DS_PID_FILE" 2>/dev/null
+    fi
+    case "$_ta_ctr_pid" in
+        ''|*[!0-9]*) _ta_ctr_pid="" ;;
+    esac
+    if [ -n "$CONTAINER_ROOT" ]; then
+        _ic_ref_root=$CONTAINER_ROOT
+    elif [ -n "$_ta_ctr_pid" ] && [ -d "$PROC/$_ta_ctr_pid" ]; then
+        _ic_ref_root=$PROC/$_ta_ctr_pid/root
+    elif [ -d "$DS_MOUNT" ]; then
+        _ic_ref_root=${DS_MOUNT%/proc/1}
+        [ "$_ic_ref_root" != "$DS_MOUNT" ] || _ic_ref_root=$DS_MOUNT
+    fi
+    # A container sharing the host root (or host namespaces) gives no
+    # discrimination: drop that reference rather than risk matching Android
+    # processes.  A real Droidspaces container has a distinct rootfs inode and
+    # its own pid/mount namespace.
+    # shellcheck disable=SC3013  # mksh, dash and BusyBox ash all implement -ef
+    if [ -n "$_ic_ref_root" ] && [ "$_ic_ref_root" -ef / ]; then
+        _ic_ref_root=""
+    fi
+    if [ -n "$_ta_ctr_pid" ] && [ -d "$PROC/$_ta_ctr_pid" ]; then
+        _ic_ref_pidns=$(readlink "$PROC/$_ta_ctr_pid/ns/pid" 2>/dev/null)
+        _ic_ref_mntns=$(readlink "$PROC/$_ta_ctr_pid/ns/mnt" 2>/dev/null)
+        _ic_self_pidns=$(readlink "$PROC/self/ns/pid" 2>/dev/null)
+        _ic_self_mntns=$(readlink "$PROC/self/ns/mnt" 2>/dev/null)
+        if [ -n "$_ic_ref_pidns" ] && [ "$_ic_ref_pidns" = "$_ic_self_pidns" ]; then
+            _ic_ref_pidns=""
+        fi
+        if [ -n "$_ic_ref_mntns" ] && [ "$_ic_ref_mntns" = "$_ic_self_mntns" ]; then
+            _ic_ref_mntns=""
+        fi
+    fi
+}
+
+# topapp_is_container_proc <pid>: fail-closed containment test.  A PID is only
+# eligible when its root directory is the same inode as the container root, or
+# when its pid/mount namespace matches the container init PID.
+topapp_is_container_proc() {
+    _ic_pid=$1
+    # shellcheck disable=SC3013  # mksh, dash and BusyBox ash all implement -ef
+    if [ -n "$_ic_ref_root" ] && [ "$PROC/$_ic_pid/root" -ef "$_ic_ref_root" ]; then
+        return 0
+    fi
+    if [ -n "$_ic_ref_pidns" ]; then
+        _ic_ns=$(readlink "$PROC/$_ic_pid/ns/pid" 2>/dev/null)
+        if [ -n "$_ic_ns" ] && [ "$_ic_ns" = "$_ic_ref_pidns" ]; then
+            return 0
+        fi
+    fi
+    if [ -n "$_ic_ref_mntns" ]; then
+        _ic_ns=$(readlink "$PROC/$_ic_pid/ns/mnt" 2>/dev/null)
+        if [ -n "$_ic_ns" ] && [ "$_ic_ns" = "$_ic_ref_mntns" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+topapp_gs_alive() {
+    _ga_pid=$1
+    [ -n "$_ga_pid" ] || return 1
+    [ -d "$PROC/$_ga_pid" ] || return 1
+    _ga_comm=""
+    if [ -r "$PROC/$_ga_pid/comm" ]; then
+        read -r _ga_comm < "$PROC/$_ga_pid/comm" 2>/dev/null
+    fi
+    case "$_ga_comm" in
+        '') return 0 ;;
+        gnome-shell) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# topapp_apply_pids <reason>: scan the container's desktop processes and move
+# them into top-app.  Missing sysfs nodes, a failing renice or an unwritable
+# Mali priority node are all non-fatal.
+topapp_apply_pids() {
+    _ap_reason=$1
+    topapp_scope_set
+    _ap_pids=""
+    _ap_gs=""
+    for _ap_d in "$PROC"/[0-9]*; do
+        [ -d "$_ap_d" ] || continue
+        _ap_p=${_ap_d##*/}
+        [ "$_ap_p" = "$$" ] && continue
+        _ap_comm=""
+        if [ -r "$_ap_d/comm" ]; then
+            read -r _ap_comm < "$_ap_d/comm" 2>/dev/null
+        fi
+        _ap_kind=""
+        case "$_ap_comm" in
+            gnome-shell) _ap_kind=gs ;;
+            Xwayland) _ap_kind=xw ;;
+            u2604-touchpad-*) _ap_kind=tp ;;
+            u2604-kbd-bridg*) _ap_kind=kb ;;
+        esac
+        if [ -z "$_ap_kind" ] && [ -z "$_ap_comm" ] && [ -r "$_ap_d/cmdline" ]; then
+            _ap_cmd=""
+            IFS= read -r _ap_cmd < "$_ap_d/cmdline" 2>/dev/null
+            case "$_ap_cmd" in
+                *gnome-shell*) _ap_kind=gs ;;
+                *Xwayland*) _ap_kind=xw ;;
+                *u2604-touchpad-bridge*) _ap_kind=tp ;;
+                *u2604-kbd-bridge*) _ap_kind=kb ;;
+            esac
+        fi
+        [ -n "$_ap_kind" ] || continue
+        topapp_is_container_proc "$_ap_p" || continue
+        if [ "$_ap_kind" = "gs" ] && [ -z "$_ap_gs" ]; then
+            _ap_gs=$_ap_p
+        fi
+        case " $_ap_pids " in
+            *" $_ap_p "*) ;;
+            *) _ap_pids="$_ap_pids $_ap_p" ;;
+        esac
+    done
+    _ap_pids=${_ap_pids# }
+    # shellcheck disable=SC2086  # deliberate word splitting of the pid list
+    for _ap_p in $_ap_pids; do
+        if [ -w "$CPUSET_TOPAPP" ]; then
+            echo "$_ap_p" >> "$CPUSET_TOPAPP" 2>/dev/null || true
+        fi
+        if [ -w "$CPUCTL_TOPAPP" ]; then
+            echo "$_ap_p" >> "$CPUCTL_TOPAPP" 2>/dev/null || true
+        fi
+    done
+    if [ -n "$_ap_gs" ]; then
+        if [ -n "$RENICE_CMD" ]; then
+            "$RENICE_CMD" -n -5 "$_ap_gs" >/dev/null 2>&1 || true
+        else
+            renice -n -5 "$_ap_gs" >/dev/null 2>&1 || true
+        fi
+        if [ -w "$MALI_PRIO_ADD" ]; then
+            echo "$_ap_gs" >> "$MALI_PRIO_ADD" 2>/dev/null || true
+        fi
+    fi
+    _topapp_pids=$_ap_pids
+    _topapp_gs_pid=$_ap_gs
+    _topapp_state=active
+    log "top-app sched on (reason=$_ap_reason pids=${_ap_pids:-none} gs=${_ap_gs:-none})"
+    return 0
+}
+
+# topapp_sched_revert <reason>: hand every recorded PID back to the root
+# cgroups and drop gnome-shell's Mali priority slot.
+topapp_sched_revert() {
+    _tr_reason=$1
+    if [ "$_topapp_state" != "active" ]; then
+        return 0
+    fi
+    # shellcheck disable=SC2086  # deliberate word splitting of the pid list
+    for _tr_p in $_topapp_pids; do
+        if [ -w "$CPUSET_ROOT" ]; then
+            echo "$_tr_p" >> "$CPUSET_ROOT" 2>/dev/null || true
+        fi
+        if [ -w "$CPUCTL_ROOT" ]; then
+            echo "$_tr_p" >> "$CPUCTL_ROOT" 2>/dev/null || true
+        fi
+    done
+    if [ -n "$_topapp_gs_pid" ] && [ -w "$MALI_PRIO_REMOVE" ]; then
+        echo "$_topapp_gs_pid" >> "$MALI_PRIO_REMOVE" 2>/dev/null || true
+    fi
+    log "top-app sched off (reason=$_tr_reason pids=${_topapp_pids:-none} gs=${_topapp_gs_pid:-none})"
+    _topapp_pids=""
+    _topapp_gs_pid=""
+    _topapp_state=inactive
+    return 0
+}
+
+# topapp_sched_set <want 0|1> <reason>
+topapp_sched_set() {
+    _ts_want=$1
+    _ts_reason=$2
+    if [ "$_ts_want" = "1" ]; then
+        if [ "$_topapp_state" = "active" ]; then
+            if [ -z "$_topapp_gs_pid" ]; then
+                # Nothing was found when activation was attempted; stay in the
+                # active state without rescanning every tick.
+                return 0
+            fi
+            if topapp_gs_alive "$_topapp_gs_pid"; then
+                return 0
+            fi
+            # Tracked gnome-shell disappeared or the PID was reused: drop its
+            # old Mali priority slot and rescan for the replacement PID.
+            if [ -w "$MALI_PRIO_REMOVE" ]; then
+                echo "$_topapp_gs_pid" >> "$MALI_PRIO_REMOVE" 2>/dev/null || true
+            fi
+            _topapp_gs_pid=""
+            topapp_apply_pids "$_ts_reason"
+            return 0
+        fi
+        topapp_apply_pids "$_ts_reason"
+        return 0
+    fi
+    topapp_sched_revert "$_ts_reason"
+    return 0
 }
 
 # --- shared channel --------------------------------------------------------
@@ -395,6 +649,12 @@ _abs_now=0
 _now=0
 PS_POKE_FD=0
 _start_epoch=""
+_topapp_state=inactive
+_topapp_pids=""
+_topapp_gs_pid=""
+_ic_ref_root=""
+_ic_ref_pidns=""
+_ic_ref_mntns=""
 if [ -z "$CLOCK" ]; then
     _start_epoch=$(date +%s 2>/dev/null)
     case "$_start_epoch" in ''|*[!0-9]*) _start_epoch="" ;; esac
@@ -405,6 +665,8 @@ _abs_now=0
 _now=0
 
 finish() {
+    # Clear the traps first: finish() exits, and the EXIT trap must not recurse.
+    trap - 0 INT TERM
     # Fault safety #1: a clean stop must hand the desktop back at full speed.
     # Written before the pidfile is dropped so the agent can never observe
     # "watcher gone" while still being told saver.
@@ -420,12 +682,14 @@ finish() {
     fi
     # Never leave a 120 Hz override behind when the watcher stops cleanly.
     fps_lock_set 0 watcher_stop
+    # T57: never leave container desktop PIDs parked in top-app.
+    topapp_sched_set 0 watcher_stop
     [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
     log "watcher stop (state handed back to active)"
     exit 0
 }
 
-trap finish TERM INT
+trap finish 0 TERM INT
 # HUP/QUIT/PIPE are absorbed, never acted on: this is a daemon, and a session
 # teardown must not silently drop the container out of saver handling.
 trap '' HUP QUIT PIPE
@@ -496,6 +760,7 @@ while [ "$STOP" = "0" ]; do
     # steady state, then the low-overhead loop below costs zero forks.
     if [ "$_screen" = "0" ]; then
         [ "$_fps_lock_state" = "0" ] || fps_lock_set 0 screen_off
+        topapp_sched_set 0 screen_off
     fi
 
     _steady_hb=0
@@ -564,6 +829,16 @@ while [ "$STOP" = "0" ]; do
         _fps_reason=screen_on_anland_fg
     fi
     fps_lock_set "$_fps_want" "$_fps_reason"
+
+    # T57: top-app scheduling + Mali priority only while screen-on + Anland
+    # foreground and not opted out; revert immediately otherwise.
+    _topapp_want=0
+    _topapp_reason=background
+    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] && topapp_allowed; then
+        _topapp_want=1
+        _topapp_reason=screen_on_anland_fg
+    fi
+    topapp_sched_set "$_topapp_want" "$_topapp_reason"
 
     # The very first publication documents that the watcher came up, unless the
     # tablet is already idle, in which case the computed reason is kept.

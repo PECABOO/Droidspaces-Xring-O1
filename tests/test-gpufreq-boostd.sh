@@ -11,7 +11,11 @@
 #     only below 71 C) with no rapid re-entry flapping;
 #   * battery fail-closed guard at >=41.0 C, hold at 40.5 C, resume <=40.0 C;
 #   * SoC fail-closed guard at >=75.0 C, hold at 73.0 C, resume <=72.0 C;
-#   * screen-off restore to stock and container-stopped idle behavior.
+#   * screen-off restore to stock and container-stopped idle behavior;
+#   * v3.3 bright-foreground 70 ms IDLE poll / dvfs_period=20, low-frequency
+#     saturation fast-path (208.9 MHz @ 95% -> ACTIVE_DVFS + 441.6 MHz pulse),
+#     ACTIVE_DVFS intermediate DDR/L3 floors, recalibrated shell thresholds
+#     (45/47/49 C) with soft step-down, env overrides and 50000 mC clamps.
 #
 # Runs entirely on the PC in a temporary directory; never touches a device.
 
@@ -49,10 +53,10 @@ trap cleanup EXIT
 
 echo "== 0. compile and static checks =="
 BIN="$TMP/u2604-gpufreq-boostd-host"
-if gcc -O2 -Wall -Wextra -Werror -o "$BIN" "$SRC"; then
-    ok "host compile -O2 -Wall -Wextra -Werror"
+if gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -o "$BIN" "$SRC"; then
+    ok "host compile -O2 -Wall -Wextra -Werror -fsanitize=address,undefined"
 else
-    bad "host compile -O2 -Wall -Wextra -Werror"
+    bad "host compile -O2 -Wall -Wextra -Werror -fsanitize=address,undefined"
     exit 1
 fi
 if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
@@ -78,6 +82,15 @@ if grep -q 'SOC_TEMP_FAIL_MC.*75000\|SOC_TEMP_FAIL_MC          75000' "$SRC" &&
     ok "hardware-contract thermal thresholds present"
 else
     bad "hardware-contract thermal thresholds missing"
+fi
+if grep -q 'SHELL_TEMP_HIGH_MAX_MC.*45000' "$SRC" &&
+   grep -q 'SHELL_TEMP_MED_MAX_MC.*47000' "$SRC" &&
+   grep -q 'SHELL_TEMP_CUTOFF_MC.*49000' "$SRC" &&
+   grep -q 'SHELL_TEMP_HARD_CEILING_MC.*50000' "$SRC" &&
+   grep -q 'version=3.3' "$SRC"; then
+    ok "v3.3 shell thresholds, 50000 mC ceiling and status version present"
+else
+    bad "v3.3 shell thresholds, ceiling or status version missing"
 fi
 
 ROOT=""
@@ -149,14 +162,20 @@ make_root() {
     setval "$root/sys/class/devfreq/gpufreq/max_freq" 960000000
     setval "$root/sys/class/devfreq/gpufreq/dynamic/user_freq" 0
     setval "$root/sys/class/devfreq/gpufreq/dynamic/user_valid" 0
+    printf '208900000 278500000 441600000 545000000 653000000 806400000 960000000 1200000000 1497000000\n' \
+        > "$root/sys/class/devfreq/gpufreq/available_frequencies"
     setval "$root/sys/devices/platform/soc/e9f80000.gpu/dvfs_period" 100
     setval "$root/sys/devices/virtual/thermal/thermal_message/devfreq_gpu_limit" 2
     setval "$root/sys/class/devfreq/ddr_devfreq/min_freq" 836000000
     setval "$root/sys/class/devfreq/ddr_devfreq/cur_freq" 836000000
     setval "$root/sys/class/devfreq/ddr_devfreq/max_freq" 9600000000
+    printf '836000000 1555000000 2092000000 3197000000 4224000000 5478000000 6400000000 7680000000 9600000000\n' \
+        > "$root/sys/class/devfreq/ddr_devfreq/available_frequencies"
     setval "$root/sys/class/devfreq/l3_devfreq/min_freq" 238740000
     setval "$root/sys/class/devfreq/l3_devfreq/cur_freq" 238740000
     setval "$root/sys/class/devfreq/l3_devfreq/max_freq" 1593600000
+    printf '238740000 384000000 614400000 768000000 1132800000 1593600000\n' \
+        > "$root/sys/class/devfreq/l3_devfreq/available_frequencies"
     setval "$root/sys/class/backlight/panel0-backlight/brightness" 100
     setval "$root/sys/class/power_supply/battery/temp" 380
     printf 'gpu-ss-max\n' > "$root/sys/class/thermal/thermal_zone0/type"
@@ -296,6 +315,129 @@ assert_stock_restored "$ROOT" "container-stopped"
 sleep 0.5
 assert_eq "container-stopped never enters boost under high util" "$(status_val state)" "IDLE"
 assert_eq "container-stopped high_entries=0" "$(status_val high_entries)" "0"
+stop_daemon
+
+echo "== 4. low-frequency saturation fast-path + ACTIVE_DVFS DDR/L3 floors =="
+ROOT="$TMP/root-d"
+STATUS="$TMP/status-d"
+DPIDFILE="$TMP/pid-d"
+make_root "$ROOT"
+setval "$ROOT/sys/class/devfreq/gpufreq/cur_freq" 208900000
+setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 69
+start_daemon "$ROOT"
+if wait_status version 3.3 30; then ok "status version=3.3"; else bad "status version=3.3"; fi
+assert_eq "idle 208.9MHz@69% stays IDLE" "$(status_val state)" "IDLE"
+assert_eq "bright-foreground IDLE keeps dvfs_period=20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+assert_eq "bright-foreground IDLE default poll 70ms" "$(status_val idle_poll_ms)" "70"
+assert_eq "idle keeps stock DDR min" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "836000000"
+assert_eq "idle keeps stock L3 min" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "238740000"
+sleep 0.5
+assert_eq "anti-ping-pong idle still IDLE" "$(status_val state)" "IDLE"
+assert_eq "anti-ping-pong user_valid=0" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_valid")" "0"
+setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 95
+if wait_status state ACTIVE_DVFS 30; then ok "208.9MHz@95% enters ACTIVE_DVFS immediately"; else bad "208.9MHz@95% enters ACTIVE_DVFS immediately"; fi
+assert_eq "low-freq fast-path pulses user_freq=441.6MHz" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_freq")" "441600000"
+assert_eq "low-freq fast-path user_valid=1" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_valid")" "1"
+assert_eq "ACTIVE_DVFS pulse_active=1" "$(status_val pulse_active)" "1"
+assert_eq "ACTIVE_DVFS ddr min=nearest OPP >=2750MHz" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "3197000000"
+assert_eq "ACTIVE_DVFS l3 min=768MHz" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "768000000"
+assert_eq "ACTIVE_DVFS dvfs_period=20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+setval "$ROOT/sys/class/devfreq/gpufreq/cur_freq" 441600000
+setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 60
+if wait_status pulse_active 0 30; then ok "pulse released after kernel follows"; else bad "pulse released after kernel follows"; fi
+assert_eq "pulse release user_valid=0" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_valid")" "0"
+assert_eq "pulse release user_freq=0" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_freq")" "0"
+assert_eq "pulse release keeps ACTIVE_DVFS floors" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "3197000000"
+setval "$ROOT/sys/class/devfreq/gpufreq/cur_freq" 208900000
+setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 69
+if wait_status state IDLE 60; then ok "ACTIVE_DVFS returns to IDLE after hold"; else bad "ACTIVE_DVFS returns to IDLE after hold"; fi
+assert_eq "IDLE release ddr min=stock" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "836000000"
+assert_eq "IDLE release l3 min=stock" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "238740000"
+assert_eq "IDLE still dvfs_period=20 in foreground" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+stop_daemon
+
+echo "== 5. shell thermal recalibration + soft step-down =="
+ROOT="$TMP/root-e"
+STATUS="$TMP/status-e"
+DPIDFILE="$TMP/pid-e"
+make_root "$ROOT"
+start_daemon "$ROOT"
+if wait_status state BOOST_HIGH 60; then ok "shell test reached BOOST_HIGH"; else bad "shell test reached BOOST_HIGH"; fi
+assert_eq "shell thresholds default HIGH/MED/CUTOFF=45000/47000/49000" \
+    "$(status_val shell_high_max_mc)/$(status_val shell_med_max_mc)/$(status_val shell_cutoff_mc)" "45000/47000/49000"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 43500
+sleep 0.5
+assert_eq "shell 43.5C stays BOOST_HIGH (no v3.2 cliff)" "$(status_val state)" "BOOST_HIGH"
+assert_eq "shell 43.5C keeps max_freq=1200MHz" "$(getval "$ROOT/sys/class/devfreq/gpufreq/max_freq")" "1200000000"
+assert_eq "shell 43.5C thermal_guard=0" "$(status_val thermal_guard)" "0"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 45000
+if wait_status state BOOST_MED 30; then ok "shell 45.0C drops HIGH->MED"; else bad "shell 45.0C drops HIGH->MED"; fi
+assert_eq "shell 45C thermal_high_latched=1" "$(status_val thermal_high_latched)" "1"
+assert_eq "shell 45C dvfs_period stays 20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 47000
+if wait_status state ACTIVE_DVFS 30; then ok "shell 47.0C drops MED->ACTIVE_DVFS"; else bad "shell 47.0C drops MED->ACTIVE_DVFS"; fi
+assert_eq "shell 47C thermal_med_latched=1" "$(status_val thermal_med_latched)" "1"
+assert_eq "shell 47C max_freq=stock 960MHz" "$(getval "$ROOT/sys/class/devfreq/gpufreq/max_freq")" "960000000"
+assert_eq "shell 47C gpu_limit=stock 2" "$(getval "$ROOT/sys/devices/virtual/thermal/thermal_message/devfreq_gpu_limit")" "2"
+assert_eq "shell 47C user_valid=0" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_valid")" "0"
+assert_eq "shell 47C dvfs_period=20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+assert_eq "shell 47C ddr min=ACTIVE floor" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "3197000000"
+assert_eq "shell 47C l3 min=768MHz" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "768000000"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 49000
+if wait_status thermal_guard_reason shell_soft 30; then ok "shell 49.0C enters shell_soft"; else bad "shell 49.0C enters shell_soft"; fi
+assert_eq "shell 49C state=ACTIVE_DVFS" "$(status_val state)" "ACTIVE_DVFS"
+assert_eq "shell 49C shell_soft=1" "$(status_val shell_soft)" "1"
+assert_eq "shell 49C thermal_guard=0" "$(status_val thermal_guard)" "0"
+assert_eq "shell 49C max_freq=stock 960MHz" "$(getval "$ROOT/sys/class/devfreq/gpufreq/max_freq")" "960000000"
+assert_eq "shell 49C user_valid=0" "$(getval "$ROOT/sys/class/devfreq/gpufreq/dynamic/user_valid")" "0"
+assert_eq "shell 49C dvfs_period stays 20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+assert_eq "shell 49C ddr min=ACTIVE floor" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "3197000000"
+assert_eq "shell 49C l3 min=768MHz" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "768000000"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 43500
+if wait_status shell_soft 0 30; then ok "shell <44C clears shell_soft"; else bad "shell <44C clears shell_soft"; fi
+if wait_status state BOOST_HIGH 60; then ok "boost re-engages after shell recovery"; else bad "boost re-engages after shell recovery"; fi
+assert_eq "shell recovery dvfs_period=20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
+stop_daemon
+
+echo "== 6. env overrides and safe clamps =="
+ROOT="$TMP/root-f"
+STATUS="$TMP/status-f"
+DPIDFILE="$TMP/pid-f"
+make_root "$ROOT"
+: > "$STATUS"
+U2604_GPUFREQ_IDLE_POLL_MS=999 \
+U2604_GPUFREQ_SHELL_HIGH_MAX_MC=46000 \
+U2604_GPUFREQ_SHELL_CUTOFF_MC=99999 \
+"$BIN" --root "$ROOT" --status "$STATUS" --pidfile "$DPIDFILE" \
+    >/dev/null 2>&1 &
+DPID=$!
+sleep 0.15
+if [ -d "/proc/$DPID" ]; then ok "env-override daemon started (pid=$DPID)"; else bad "env-override daemon failed to start"; fi
+if wait_status version 3.3 30; then ok "env-override status version=3.3"; else bad "env-override status version=3.3"; fi
+assert_eq "IDLE_POLL_MS=999 clamps to 250" "$(status_val idle_poll_ms)" "250"
+assert_eq "shell HIGH_MAX env override 46000" "$(status_val shell_high_max_mc)" "46000"
+assert_eq "shell MED_MAX stays default 47000" "$(status_val shell_med_max_mc)" "47000"
+assert_eq "shell CUTOFF env 99999 clamps to 50000" "$(status_val shell_cutoff_mc)" "50000"
+if wait_status state BOOST_HIGH 60; then ok "env-override daemon reaches BOOST_HIGH"; else bad "env-override daemon reaches BOOST_HIGH"; fi
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 45500
+sleep 0.5
+assert_eq "env HIGH_MAX=46000 keeps 45.5C in BOOST_HIGH" "$(status_val state)" "BOOST_HIGH"
+setval "$ROOT/sys/class/thermal/thermal_zone1/temp" 46000
+if wait_status state BOOST_MED 30; then ok "env HIGH_MAX=46000 demotes at 46.0C"; else bad "env HIGH_MAX=46000 demotes at 46.0C"; fi
+stop_daemon
+ROOT="$TMP/root-g"
+STATUS="$TMP/status-g"
+DPIDFILE="$TMP/pid-g"
+make_root "$ROOT"
+: > "$STATUS"
+U2604_GPUFREQ_IDLE_POLL_MS=5 \
+"$BIN" --root "$ROOT" --status "$STATUS" --pidfile "$DPIDFILE" \
+    >/dev/null 2>&1 &
+DPID=$!
+sleep 0.15
+if [ -d "/proc/$DPID" ]; then ok "lower-clamp daemon started (pid=$DPID)"; else bad "lower-clamp daemon failed to start"; fi
+if wait_status version 3.3 30; then ok "lower-clamp status version=3.3"; else bad "lower-clamp status version=3.3"; fi
+assert_eq "IDLE_POLL_MS=5 clamps to 50" "$(status_val idle_poll_ms)" "50"
 stop_daemon
 
 echo

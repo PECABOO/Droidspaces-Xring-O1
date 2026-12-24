@@ -7,6 +7,7 @@ Type=simple
 ExecStart=/usr/local/bin/u2604-touchpad-bridge
 Restart=always
 RestartSec=2
+Nice=-5
 
 [Install]
 WantedBy=multi-user.target

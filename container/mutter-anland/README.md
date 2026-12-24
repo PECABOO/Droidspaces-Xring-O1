@@ -11,12 +11,12 @@
 | `mutter 50.1-0ubuntu2.5` 源码 | Ubuntu archive（`ports.ubuntu.com`） | GPL-2.0-or-later |
 | `mutter.patch`（27 文件，Anland 选项/symbols/后端胶水） | [`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland) `producers/gnome/Ubuntu2604_v5/` | GPL-3.0 |
 | `anland_backend/mutter` overlay（`backends/anland/**` + `libdisplay_producer`） | 同上 | GPL-3.0 |
-| `u2604-*.patch`（本目录 6 个） | 本仓库 | GPL-2.0-or-later |
+| `u2604-*.patch`（本目录 7 个） | 本仓库 | GPL-2.0-or-later |
 
 Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**其源码，只在
 `prepare-source.sh` 里从上游 clone 并叠加 overlay。
 
-## 二、六个 u2604 补丁（按此顺序应用）
+## 二、七个 u2604 补丁（按此顺序应用）
 
 | # | 补丁 | 落地文件 | 作用 |
 |---|---|---|---|
@@ -26,15 +26,18 @@ Anland 后端本身来自上游 `SuperTurtleDev/anland`，本仓库**不复制**
 | 4 | `u2604-anland-ondemand-present.patch` | `src/backends/meta-stage-impl.c`、`src/backends/anland/meta-backend-anland.c` | 按需呈帧 `ANLAND_ON_DEMAND_PRESENT`（默认开，`0` 一键回退）、空闲保活 `ANLAND_IDLE_KEEPALIVE_MS=2000`（100–3500 钳位，低于 consumer 5s 断连超时）、`anland-rotating-target` 局部重绘升级全屏、**v2 的 2 帧 8ms 尾随释放**（`trailing_release_ticks=2`） |
 | 5 | `u2604-kbd-bridge-client.patch` | `src/backends/anland/meta-anland-input.c`、新增 `src/backends/anland/u2604_kbd_proto.h` / `u2604_kbd_map.h` / `u2604_kbd_remap.h` / `u2604_kbd_state.h` | 非阻塞 `AF_UNIX`/`SOCK_STREAM` 客户端连 `$XDG_RUNTIME_DIR/u2604-kbd-mutter.sock`（回落 `/run/u2604-kbd-mutter.sock`）；64 条残余缓冲整帧对齐；在独立虚拟键盘设备上注入按键（与 text-input 路径的按下计数隔离，`KBD_EV_RELEASE_ALL` 只释放本通道按下的键）；`ANLAND_DISABLE_KBD_BRIDGE` 可一键禁用；2s 自动重连 |
 | 6 | `u2604-anland-freeze-hardening.patch` | `src/backends/anland/meta-backend-anland.c`、`libdisplay_producer/{display_producer.c,display_producer.h,anland_scene_legacy.c}` | 显示卡死加固：①启动后所有重连改用 `defer_connector`（原 `connect_to_deamon()` 在 GLib 主线程 `poll(-1)` 等 `SCREEN_INFO`，无 consumer 时整个合成器冻死）+ 兜底 `display_producer_set_connect_timeout_ms()`；②`on_input_display_refresh()` 失败后补 `schedule_reconnect()`；③按需呈帧 keepalive 在帧完成/丢弃/`on_stage_view_present()` 早退时重新装填；④`frame_pending` 看门狗 `ANLAND_FRAME_WATCHDOG_MS`（默认 4000，`0` 关闭，1000–60000）+ 提交持续被拒保护 → `invalidate_consumer()` 并重连；⑤`anland_scene_legacy_present()` 拒绝交接时丢弃挂起 commit 并关闭 fence（否则 `legacy_submit()` 永久拒绝后续帧 = 活着的 consumer 下永久卡死） |
+| 7 | `u2604-anland-partial-redraw-pacing.patch` | `clutter/clutter/clutter-stage-view.{c,-private.h}`、`debian/libmutter-18-0.symbols`、`src/backends/meta-stage-impl.c`、`src/backends/anland/meta-backend-anland.c` | 帧节奏与缓冲龄局部重绘原型：①`ANLAND_TRAILING_TICKS`（钳位 `0..2`，默认 `1`）配置每帧尾随释放次数（`0` 会退回 4 FPS FIFO 卡顿，`2` 恢复 v1.2.4 实测值）；②`ANLAND_KEEPALIVE_MODE`（默认 `smart`，`legacy`/`timer` 回退）在已有待绘 clip/帧时钟 tick 时不再挂 8ms `g_timeout_add()`，消除相位漂移；③`ANLAND_PARTIAL_REDRAW`（默认 `0`，设 `1` 启用）复用 `buffer_damage[]` 维护旋转 SDR 目标槽的累积 damage，在 Clutter 侧传入 union clip 并替代 `is_full_redraw = TRUE`（首次使用/缩放/重分配/区域溢出自动回退全屏；HDR 路径不变） |
 
-顺序不可调换：#6 必须最后（依赖 #4 的 keepalive/`target_ready` 状态）；#1、#3 与 #5 改同一个文件，#3 依赖 #1 的 `anland_env_flag_enabled()`
-前向声明；#2 必须先于 #3（#3 调用 #2 导出的三个包装）；#5 的 diff 上下文建立在
-#1/#3 之后（`u2604_tp_proto.h` include 与 `touchpad_bridge_*` 函数），因此必须排在
-#3 之后（当前为最后）；#4 独立文件，顺序不依赖其他补丁。
+顺序不可调换：#7 必须最后（扩展 #4 的按需呈帧/keepalive/`rotating-target` 与 #6 的
+提交/看门狗状态）；#6 依赖 #4；#1、#3 与 #5 改同一个文件，#3 依赖 #1 的
+`anland_env_flag_enabled()` 前向声明；#2 必须先于 #3（#3 调用 #2 导出的三个包装）；
+#5 的 diff 上下文建立在 #1/#3 之后（`u2604_tp_proto.h` include 与
+`touchpad_bridge_*` 函数），因此必须排在 #3 之后；#4 与 #1/#2/#3 独立文件。
 
 **可复现性验证**：在「Ubuntu 源码 + Debian quilt series + Anland patch + Anland
-overlay」的干净基线上按 1→2→3→4→5→6 应用，`diff -rq src <验证通过的编译树>` 结果为
-**完全一致**；六个补丁按逆序 `patch -p1 -R` 回放也全部通过。
+overlay」的干净基线上按 1→2→3→4→5→6→7 应用（`patch --fuzz=0` 零 fuzz），
+`diff -rq src <验证通过的编译树>` 结果为**完全一致**；七个补丁按逆序 7→1
+`patch -p1 -R --fuzz=0` 回放也全部通过。
 
 ## 三、⚠️ 必读：`--prefix=/usr` 不可省略
 
@@ -64,7 +67,7 @@ meson setup <build> . \
 
 | 脚本 | 在哪跑 | 作用 |
 |---|---|---|
-| `prepare-source.sh` | 任意 Linux（需 `dpkg-dev` / `quilt` / `patch` / `git`） | 拉 Ubuntu 源码 → quilt series → Anland patch + overlay → 依次打 6 个 u2604 补丁 → 校验 marker → 打包 `mutter-anland-src.tar.gz` |
+| `prepare-source.sh` | 任意 Linux（需 `dpkg-dev` / `quilt` / `patch` / `git`） | 拉 Ubuntu 源码 → quilt series → Anland patch + overlay → 依次打 7 个 u2604 补丁 → 校验 marker → 打包 `mutter-anland-src.tar.gz` |
 | `mutter-anland-rebuild.sh` | 容器内 root | 装编译依赖 → `meson setup --prefix=/usr` → `ninja` → libexecdir 门禁 → marker 门禁 → 备份 + `strip`/`chmod`/`mv -f` 原子替换 → 重启 bridge 与桌面 → 崩溃扫描 / 扩展列表 / 15s 静置 CPU 验收 |
 
 两个脚本都**不使用** `pkill -f` / `killall`，重启只走 `systemctl restart` /
@@ -108,12 +111,15 @@ systemctl restart desktop-session.service
 | `ANLAND_INVERT_HSCROLL` | 未设 | 双指水平滚动反向 |
 | `ANLAND_INVERT_VSCROLL` | 未设 | 双指垂直滚动反向 |
 | `ANLAND_DISABLE_KBD_BRIDGE` | 未设 | 设为 `1` 时禁用键盘桥客户端（不连接 `u2604-kbd-mutter.sock`） |
+| `ANLAND_TRAILING_TICKS` | `1` | 每帧后 8ms 尾随释放次数，钳位 `0..2`；`0` 会重现 Wayland FIFO ~4 FPS 卡顿，`2` 恢复 v1.2.4 实测值 |
+| `ANLAND_KEEPALIVE_MODE` | `smart` | `smart` 在已有待绘 clip（帧时钟 tick 已排期）时不挂 8ms 定时器；`legacy`/`timer` 恢复 v1.2.4 无条件定时器 |
+| `ANLAND_PARTIAL_REDRAW` | `0` | 设 `1` 启用旋转 SDR 目标的每槽累积 damage 局部重绘；首次使用/缩放/重分配/溢出自动回退全屏 |
 
 ## 五、实测验收（本套补丁编译部署后）
 
 | 项 | 结果 |
 |---|---|
-| 七个 marker `strings` 检出 | 全部命中 |
+| 全部 marker `strings` 检出（含第 7 补丁 3 个新开关） | 全部命中 |
 | 部署产物 | `libmutter-18.so.0.0.0` 3,316,584 B，`ELF 64-bit aarch64, stripped` |
 | 静置 15s `gnome-shell` CPU | **2.73%**（补丁前 54.0%） |
 | 静置宿主 `com.anland.consumer` CPU | **1.60%**（补丁前 25.7%） |

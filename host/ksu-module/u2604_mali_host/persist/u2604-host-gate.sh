@@ -27,6 +27,14 @@ DS_PID_FILE=${U2604_GATE_DS_PIDFILE:-/data/local/Droidspaces/Pids/ubuntu2604.pid
 DS_MOUNT=${U2604_GATE_DS_MOUNT:-/mnt/Droidspaces/ubuntu2604/proc/1}
 GATE_POLL=${U2604_GATE_POLL:-3}
 
+# T61: container-scoped memory compaction stall mitigation.  Paths are
+# env-overridable so the whole path can be tested against temp files.
+MM_TUNE=${U2604_MM_TUNE:-1}
+MM_STATE=$RUN_DIR/mm-orig.state
+THP_ENABLED_PATH=${THP_ENABLED_PATH:-/sys/kernel/mm/transparent_hugepage/enabled}
+VM_SWAPPINESS_PATH=${VM_SWAPPINESS_PATH:-/proc/sys/vm/swappiness}
+VM_COMPACT_PATH=${VM_COMPACT_PATH:-/proc/sys/vm/compaction_proactiveness}
+
 PIDFILE=$PERSIST/u2604-host-gate.pid
 LOG=$RUN_DIR/host-gate.log
 GATE_FIFO=$RUN_DIR/host-gate.tick
@@ -55,7 +63,7 @@ fi
 
 gate_sleep() {
     if [ "$GATE_READ_T" = "1" ]; then
-        # shellcheck disable=SC3045  # mksh builtin timeout; zero forks
+        # shellcheck disable=SC3045,SC2162  # mksh builtin timeout; zero forks
         read -t "$GATE_POLL" _gate_tick <&9 2>/dev/null || true
     else
         sleep "$GATE_POLL"
@@ -170,6 +178,117 @@ clean_stale_sockets() {
     done
 }
 
+# ---------------------------------------------------------------------------
+# T61 - container-scoped memory compaction stall mitigation
+# ---------------------------------------------------------------------------
+# While the container is up we ask THP for madvise-only, keep swappiness at
+# 60 and disable proactive compaction (0): the host stays responsive to
+# touch/keyboard input during heavy container page-cache reclaim.  The exact
+# pre-gate values are saved once (restarts must never clobber the originals)
+# and restored when the container stops.
+
+# Read the active [token] out of transparent_hugepage/enabled into _mm_val.
+mm_tune_read_thp() {
+    _mm_val=""
+    [ -r "$1" ] || return 1
+    IFS= read -r _mm_line < "$1" 2>/dev/null || return 1
+    _mm_val=$(printf '%s\n' "$_mm_line" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
+    [ -n "$_mm_val" ] || return 1
+    return 0
+}
+
+# Read a plain non-negative integer sysctl into _mm_val.
+mm_tune_read_int() {
+    _mm_val=""
+    [ -r "$1" ] || return 1
+    IFS= read -r _mm_val < "$1" 2>/dev/null || return 1
+    [ -n "$_mm_val" ] || return 1
+    case "$_mm_val" in
+        *[!0-9]*) _mm_val=""; return 1 ;;
+    esac
+    return 0
+}
+
+# Save the original active values once.  The file is published with a rename
+# so a half-written state can never be mistaken for the real originals.
+mm_tune_save() {
+    if [ -e "$MM_STATE" ]; then
+        return 0
+    fi
+    _mms_tmp=$RUN_DIR/.mm-orig.state.$$
+    _mms_wrote=0
+    # printf, not `: >`: a redirection failure on the special builtin `:`
+    # aborts BusyBox sh, while printf is a normal builtin and is non-fatal.
+    { printf '' > "$_mms_tmp"; } 2>/dev/null || return 0
+    if mm_tune_read_thp "$THP_ENABLED_PATH"; then
+        printf 'thp=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
+        _mms_wrote=1
+    fi
+    if mm_tune_read_int "$VM_SWAPPINESS_PATH"; then
+        printf 'swappiness=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
+        _mms_wrote=1
+    fi
+    if mm_tune_read_int "$VM_COMPACT_PATH"; then
+        printf 'compaction_proactiveness=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
+        _mms_wrote=1
+    fi
+    if [ "$_mms_wrote" = "1" ] && [ ! -e "$MM_STATE" ]; then
+        chmod 0600 "$_mms_tmp" 2>/dev/null || true
+        mv -f "$_mms_tmp" "$MM_STATE" 2>/dev/null || rm -f "$_mms_tmp" 2>/dev/null
+    else
+        rm -f "$_mms_tmp" 2>/dev/null
+    fi
+}
+
+# Write the tuned values.  Missing or unwritable nodes are silently skipped.
+mm_tune_apply() {
+    if [ -e "$THP_ENABLED_PATH" ]; then
+        { printf '%s\n' madvise > "$THP_ENABLED_PATH"; } 2>/dev/null || true
+    fi
+    if [ -e "$VM_SWAPPINESS_PATH" ]; then
+        { printf '%s\n' 60 > "$VM_SWAPPINESS_PATH"; } 2>/dev/null || true
+    fi
+    if [ -e "$VM_COMPACT_PATH" ]; then
+        { printf '%s\n' 0 > "$VM_COMPACT_PATH"; } 2>/dev/null || true
+    fi
+}
+
+# Restore the exact saved values and drop the state file.
+mm_tune_restore() {
+    if [ ! -f "$MM_STATE" ]; then
+        return 0
+    fi
+    while IFS='=' read -r _mmk _mmv; do
+        [ -n "$_mmv" ] || continue
+        case "$_mmk" in
+            thp)
+                if [ -e "$THP_ENABLED_PATH" ]; then
+                    { printf '%s\n' "$_mmv" > "$THP_ENABLED_PATH"; } 2>/dev/null || true
+                fi
+                ;;
+            swappiness)
+                if [ -e "$VM_SWAPPINESS_PATH" ]; then
+                    { printf '%s\n' "$_mmv" > "$VM_SWAPPINESS_PATH"; } 2>/dev/null || true
+                fi
+                ;;
+            compaction_proactiveness)
+                if [ -e "$VM_COMPACT_PATH" ]; then
+                    { printf '%s\n' "$_mmv" > "$VM_COMPACT_PATH"; } 2>/dev/null || true
+                fi
+                ;;
+        esac
+    done < "$MM_STATE"
+    rm -f "$MM_STATE" 2>/dev/null
+}
+
+mm_tune_start() {
+    if [ "$MM_TUNE" = "0" ] || [ -e "$PERSIST/no-mm-tune" ]; then
+        return 0
+    fi
+    mm_tune_save
+    mm_tune_apply
+}
+
 stop_all() {
     # The gpufreq chain is guarded by a STOPMARK: create it first so the
     # watchdog cannot resurrect the supervisor while we stop it.
@@ -194,6 +313,7 @@ stop_all() {
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
+    mm_tune_restore
 }
 
 start_guarded() {
@@ -219,6 +339,7 @@ start_all() {
     # Never leave a stale socket inode from a dead daemon; live listeners are
     # preserved by clean_stale_sockets() so re-running --start-all is safe.
     clean_stale_sockets
+    mm_tune_start
 
     [ -x "$PERSIST/anland-sock-watch.sh" ] && \
         start_guarded "anland-sock-watch.sh" "anland-sock-watch.sh" \

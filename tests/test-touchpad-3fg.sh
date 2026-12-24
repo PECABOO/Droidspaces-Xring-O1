@@ -192,9 +192,11 @@ fi
 echo
 echo "===== 2. extension JS syntax + schema ====="
 if command -v node >/dev/null 2>&1; then
-    node --check "$EXT/extension.js" &&
-        ok "extension.js parses (node --check)" ||
+    if node --check "$EXT/extension.js"; then
+        ok "extension.js parses (node --check)"
+    else
         bad "extension.js syntax error"
+    fi
 else
     bad "node not available for JS syntax check"
 fi
@@ -211,7 +213,7 @@ fi
 echo
 echo "===== 3. extension pure-math tests (Node, extracted from extension.js) ====="
 if command -v node >/dev/null 2>&1; then
-    node - "$ROOT" <<'NODE'
+    if node - "$ROOT" <<'NODE'
 const fs = require('fs');
 const vm = require('vm');
 const path = require('path');
@@ -227,7 +229,7 @@ const body = src.slice(a, b);
 const test = fs.readFileSync(path.join(root, 'tests/tp_ext_math_body.js'), 'utf8');
 new vm.Script(body + '\n' + test, {filename: 'ext-math-test.js'}).runInThisContext();
 NODE
-    if [ $? -eq 0 ]; then
+    then
         ok "extension pure-math simulation (1:1 slow drag / 120ms flick / reversal / lift-off)"
     else
         bad "extension pure-math simulation failed"
@@ -334,11 +336,13 @@ s.connect(sys.argv[1]); s.sendall(b'status\n')
 print(s.recv(4096).decode(errors='replace').strip())
 PY
 )
-            echo "$st" | grep -q 'client_connected=0' &&
-                echo "$st" | grep -q 'require_fullscreen=1' &&
-                echo "$st" | grep -q 'probes=0' &&
-                ok "no-client status: require_fullscreen=1, zero probes (T19-FS + T34 idle)" ||
+            if echo "$st" | grep -q 'client_connected=0' &&
+               echo "$st" | grep -q 'require_fullscreen=1' &&
+               echo "$st" | grep -q 'probes=0'; then
+                ok "no-client status: require_fullscreen=1, zero probes (T19-FS + T34 idle)"
+            else
                 bad "no-client status unexpected: $st"
+            fi
             if grep -q 'focus: require_fullscreen=1' "$WORK/grabd.log"; then
                 ok "daemon startup log confirms T19-FS require_fullscreen=1"
             else
@@ -363,15 +367,17 @@ s.connect(sys.argv[1]); s.sendall(b'status\n')
 print(s.recv(4096).decode(errors='replace').strip())
 PY
 )
-            echo "$st2" | grep -q 'client_connected=1' &&
-                echo "$st2" | grep -q 'anland_fg=0' &&
-                echo "$st2" | grep -q 'focus=freeform' &&
-                echo "$st2" | grep -q 'oom=101' &&
-                echo "$st2" | grep -q 'probes=0' &&
-                echo "$st2" | grep -q 'grabbed=0' &&
-                echo "$st2" | grep -q 'require_fullscreen=1' &&
-                ok "small-window oom=101 releases with no dumpsys probe (T19-FS)" ||
+            if echo "$st2" | grep -q 'client_connected=1' &&
+               echo "$st2" | grep -q 'anland_fg=0' &&
+               echo "$st2" | grep -q 'focus=freeform' &&
+               echo "$st2" | grep -q 'oom=101' &&
+               echo "$st2" | grep -q 'probes=0' &&
+               echo "$st2" | grep -q 'grabbed=0' &&
+               echo "$st2" | grep -q 'require_fullscreen=1'; then
+                ok "small-window oom=101 releases with no dumpsys probe (T19-FS)"
+            else
                 bad "small-window runtime status unexpected: $st2"
+            fi
         else
             bad "daemon control socket did not appear"
         fi

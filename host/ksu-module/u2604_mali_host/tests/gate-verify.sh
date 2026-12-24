@@ -9,6 +9,7 @@
 #   * --start-all / --stop-all helpers used by service.sh/customize.sh.
 
 # shellcheck shell=sh
+# shellcheck disable=SC2329  # cleanup/helpers are invoked via trap or test paths
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 GATE=$(cd "$HERE/.." && pwd)/persist/u2604-host-gate.sh
@@ -98,10 +99,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/u2604-gate.XXXXXX")
 P=$T/persist
 S=$T/sock
 mkdir -p "$P" "$S"
-export U2604_GATE_PERSIST=$P
-export U2604_GATE_SOCK_DIR=$S
-export U2604_GATE_DS_PIDFILE=$T/ubuntu2604.pid
-export U2604_GATE_DS_MOUNT=$T/no-mount
+export U2604_GATE_PERSIST="$P"
+export U2604_GATE_SOCK_DIR="$S"
+export U2604_GATE_DS_PIDFILE="$T/ubuntu2604.pid"
+export U2604_GATE_DS_MOUNT="$T/no-mount"
 export U2604_GATE_POLL=0.5
 
 make_fake_daemon anland-sock-watch.sh anland-sock-watch.pid
