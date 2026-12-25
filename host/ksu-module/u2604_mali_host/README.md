@@ -18,6 +18,7 @@ u2604_mali_host/
 ├── persist/                    # 运行时载荷（模块升级不丢）
 │   ├── anland-sock-watch.sh        # Anland broker socket 别名自愈（零 fork builtin 探测）
 │   ├── u2604-host-gate.sh          # 容器生命周期门控：ubuntu2604 停止时停掉全部宿主守护，启动时按序拉起（零 fork builtin 探测）
+│   ├── u2604-vpn-sync.sh           # 零空转事件驱动 VPN → Droidspaces NAT 路由同步（FIFO + ip monitor，pref 6098）
 │   ├── refresh-display.sh          # 刷新别名 + 确保 consumer 已挂载（见 §3）
 │   ├── brightness-supervisor.sh    # u2604-brightnessd 守护
 │   ├── touchpad-grab-supervisor.sh # u2604-touchpad-grabd 守护（T19-FS 全屏独占）
@@ -40,7 +41,8 @@ u2604_mali_host/
 │   └── u2604-kbd-uinput-test.c     # 键盘 uinput 白名单一致性测试（35 checks）
 └── tests/                      # T34 PC 侧单元 / 集成测试（见 §4）
     ├── daemon-idle-unit.c          # kbd / touchpad 空转策略单测（各 20 checks）
-    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试（14 checks）
+    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试（22 checks）
+    ├── vpn-sync-unit.sh            # VPN 路由同步离线单测：拆分前缀 / 切表 / 清理 / wlan0 误判回归 / FIFO 事件循环（56 checks）
     ├── u2604-kbd-led-unit.c        # Caps Lock LED / Nanosic /dev/nanodev0 单测（104 checks）
     ├── u2604-kbd-caps-sync-unit.c  # HyperOS↔Ubuntu Caps Lock 双向继承单测（87 checks）
     ├── powersave-idle-verify.sh    # 息屏 / Anland 缺失 pidof 限频测试（5 checks）
@@ -90,6 +92,7 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 | 组件 | 作用 | socket / 状态文件（`/data/local/tmp/mb-sock-ubuntu2604/`） |
 |---|---|---|
 | `u2604-host-gate.sh` | **默认常驻门控**：每 3 s 用纯 builtin 检查 `/data/local/Droidspaces/Pids/ubuntu2604.pid` + `/proc/<pid>`；容器未运行时按精确 pidfile+cmdline 停止全部宿主守护（零 uinput 残留），容器启动 ≤3 s 内按序拉起全部守护；`always-on` 哨兵存在时 `service.sh` 回退旧版全量常驻 | `host-gate.log` |
+| `u2604-vpn-sync.sh` | 事件驱动 VPN 路由同步：`ip monitor link rule` 经私有 FIFO 阻塞等待（空闲 0 唤醒），仅当 `tun*`/`wg*`/`tailscale*`/`ds-br0`/`Deleted`/`lookup`/`6098`/`6100` 事件出现时才重新解析 VPN 表并幂等维护 `pref 6098` IPv4/IPv6 策略规则（IPv6 仅当 VPN 表有路由时添加）；容器停止时由门控停止并 `--cleanup` 清空规则；`no-vpn-sync` 哨兵关闭 | `vpn-sync.log`、`vpn-sync.fifo` |
 | `anland-sock-watch.sh` | 每次容器启停后把 `display_daemon.sock` 与 `<ctr>-display.sock` 两个别名重新指向当前 broker socket（以 `/proc/net/unix` 的 `LISTEN` 状态为准） | `anland-sock-watch.log` |
 | `refresh-display.sh` | 刷新别名并确保 `com.anland.consumer` 已挂到当前 broker | — |
 | `brightness-supervisor.sh` | Android 全局亮度与 `STREAM_MUSIC` 音量桥（容器经 `/opt/mb-sock/brightness.sock` 读写） | `brightness.sock` |
@@ -105,8 +108,10 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 
 **按容器生命周期启停（默认）**：`service.sh` 只启动 `u2604-host-gate.sh`。容器未运行时宿主侧只有门控本身，
 0 个键鼠/亮度/升频/功耗/socket 守护、0 个 `u2604-kbd-hyperos` uinput 残留；容器启动后门控在 ≤3 s 内按序拉起
-全部守护（复用各 supervisor 的 pidfile + cmdline 幂等护栏）。如需旧版“开机即全量常驻”，创建
-`/data/adb/u2604-mali-host/always-on` 即可（无需改脚本）。
+全部守护（复用各 supervisor 的 pidfile + cmdline 幂等护栏），包括事件驱动的 `u2604-vpn-sync.sh`。
+如需旧版“开机即全量常驻”，创建 `/data/adb/u2604-mali-host/always-on` 即可（无需改脚本）；
+如需关闭 VPN 路由同步（不创建任何 `pref 6098` 规则），创建
+`/data/adb/u2604-mali-host/no-vpn-sync` 哨兵即可（门控将不再拉起该守护）。
 
 **`refresh-display.sh` 的 `attached()` 判定**
 
@@ -168,8 +173,9 @@ gcc -O2 -Wall -Wextra -Werror -o /tmp/kbd-caps-sync-unit tests/u2604-kbd-caps-sy
 /tmp/kbd-caps-sync-unit
 
 # T34 门控 / 息屏限频离线集成测试：
-sh tests/gate-verify.sh            # 14/14
+sh tests/gate-verify.sh            # 22/22
 sh tests/powersave-idle-verify.sh  # 5/5
+sh tests/vpn-sync-unit.sh          # 56/56
 ```
 
 `tests/idle-runtime-verify.sh` 与 `tests/t19-daemon-itest-with-client.sh` 需要先在
@@ -197,4 +203,5 @@ sh tests/powersave-idle-verify.sh  # 5/5
 | 亮度/音量滑块不动 | `tail /data/local/tmp/mb-sock-ubuntu2604/brightnessd.log` | 确认容器内 `/opt/mb-sock/brightness.sock` 存在且 `srw-rw-rw-` |
 | 守护没起来 | `ls -la /data/adb/u2604-mali-host/*.pid` | `sh /data/adb/modules/u2604_mali_host/service.sh`（幂等，可重复执行） |
 | 只想恢复旧版常驻 | `ls /data/adb/u2604-mali-host/always-on` | 需要常驻时创建该哨兵并重跑 `service.sh`；删除哨兵再重跑即回到门控 |
+| 容器流量不走 VPN（直连 `wlan0`） | `sh /data/adb/u2604-mali-host/u2604-vpn-sync.sh --status` | 确认 `iface`/`table` 非 `none`、`v4_pref_rule` 指向 VPN 表；删除 `no-vpn-sync` 哨兵后重跑 `--once` |
 | USB 转串口未加载 | `sh /data/adb/u2604-mali-host/load-usb-serial.sh status` | `sh /data/adb/u2604-mali-host/load-usb-serial.sh load`（需对应内核的 `ko/*.ko`） |

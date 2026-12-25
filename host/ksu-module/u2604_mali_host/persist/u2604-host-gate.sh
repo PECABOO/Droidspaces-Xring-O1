@@ -3,9 +3,9 @@
 # u2604-host-gate.sh -- container-lifecycle gate for the host daemons.
 #
 # While ubuntu2604 is NOT running there is no reason for the keyboard,
-# touchpad, brightness, powersave, GPU-boost or display-socket daemons to be
-# resident: they only waste CPU, battery and /proc read traffic.  This single
-# lightweight gate replaces them at boot:
+# touchpad, brightness, powersave, GPU-boost, display-socket or VPN-sync
+# daemons to be resident: they only waste CPU, battery and /proc read
+# traffic.  This single lightweight gate replaces them at boot:
 #
 #   * container stopped -> stop every host daemon (exact pidfile + cmdline
 #     verification only) and idle with a zero-fork builtin check every 3 s;
@@ -314,6 +314,13 @@ stop_all() {
     stop_pidfile "anland-sock-watch.sh" anland-sock-watch.pid
     stop_pidfile "u2604-mali-host/supervisor.sh" sup.pid
     stop_pidfile "u2604-mali-bridge" server.pid
+    # VPN -> Droidspaces NAT sync daemon: exact pidfile first, then always
+    # clear any leftover pref 6098 rules so a stopped container never leaves
+    # policy-routing state behind.
+    stop_pidfile "u2604-vpn-sync.sh" u2604-vpn-sync.pid
+    if [ -x "$PERSIST/u2604-vpn-sync.sh" ]; then
+        sh "$PERSIST/u2604-vpn-sync.sh" --cleanup >/dev/null 2>&1 || true
+    fi
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
@@ -398,6 +405,14 @@ start_all() {
        [ -x "$PERSIST/u2604-mali-bridge" ]; then
         start_guarded "u2604-mali-host/supervisor.sh" "supervisor.sh" \
                       "sup.pid"
+    fi
+
+    # Event-driven VPN routing sync for the container NAT subnet.  Opt out
+    # with the no-vpn-sync sentinel; zero processes when the container stops.
+    if [ -x "$PERSIST/u2604-vpn-sync.sh" ] && \
+       [ ! -e "$PERSIST/no-vpn-sync" ]; then
+        start_guarded "u2604-vpn-sync.sh" "u2604-vpn-sync.sh" \
+                      "u2604-vpn-sync.pid"
     fi
 }
 

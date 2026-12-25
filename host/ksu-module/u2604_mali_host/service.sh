@@ -20,7 +20,10 @@ SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 # Payload lives in $PERSIST, not in the module dir, so a module update never
 # deletes a running script. If customize.sh has not run (manual install) or an
 # older payload is missing the gate, seed it from the module directory.
-if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || [ ! -x "$PERSIST/u2604-host-gate.sh" ] || [ ! -x "$PERSIST/u2604-ftun-guard.sh" ]; then
+if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
+   [ ! -x "$PERSIST/u2604-host-gate.sh" ] || \
+   [ ! -x "$PERSIST/u2604-ftun-guard.sh" ] || \
+   [ ! -x "$PERSIST/u2604-vpn-sync.sh" ]; then
     if [ -d "${0%/*}/persist" ]; then
         mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
         chmod 1777 "$SOCK_DIR" 2>/dev/null || true
@@ -79,6 +82,15 @@ if [ -e "$PERSIST/always-on" ]; then
     stop_exact "u2604-host-gate.sh" "u2604-host-gate.pid"
     [ -x "$PERSIST/u2604-host-gate.sh" ] && \
         sh "$PERSIST/u2604-host-gate.sh" --start-all 2>/dev/null
+    # start_all also launches u2604-vpn-sync.sh unless no-vpn-sync exists;
+    # keep an explicit idempotent fallback for installs with an older gate.
+    if [ -x "$PERSIST/u2604-vpn-sync.sh" ] && [ ! -e "$PERSIST/no-vpn-sync" ]; then
+        _vpid=$(cat "$PERSIST/u2604-vpn-sync.pid" 2>/dev/null)
+        if [ -z "$_vpid" ] || [ ! -d "/proc/$_vpid" ] || \
+           ! grep -q "u2604-vpn-sync.sh" "/proc/$_vpid/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/u2604-vpn-sync.sh" </dev/null >/dev/null 2>&1 &
+        fi
+    fi
 else
     _gpid=$(cat "$PERSIST/u2604-host-gate.pid" 2>/dev/null)
     _g_live=0

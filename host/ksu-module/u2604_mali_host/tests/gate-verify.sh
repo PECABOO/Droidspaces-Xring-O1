@@ -66,6 +66,22 @@ EOF
     chmod 755 "$P/$_md_name"
 }
 
+# Fake u2604-vpn-sync.sh: records its pid and, on --cleanup, touches a marker
+# so the gate's start/stop/opt-out wiring can be verified without iproute2.
+make_fake_vpn_sync() {
+    cat > "$P/u2604-vpn-sync.sh" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "--cleanup" ]; then
+    : > "$P/vpn-cleanup.marker"
+    exit 0
+fi
+trap 'exit 0' TERM INT
+echo \$\$ > "$P/u2604-vpn-sync.pid"
+while :; do sleep 0.1; done
+EOF
+    chmod 755 "$P/u2604-vpn-sync.sh"
+}
+
 daemon_pids() {
     for _dp_f in anland-sock-watch.pid brightness-sup.pid touchpad-sup.pid \
                  kbd-sup.pid u2604-powersave-watch.pid gpufreq-boost-wd.pid; do
@@ -95,6 +111,16 @@ all_daemons_down() {
     return 0
 }
 
+vpn_up() {
+    _vp=$(cat "$P/u2604-vpn-sync.pid" 2>/dev/null)
+    case "$_vp" in ''|*[!0-9]*) return 1 ;; esac
+    [ -d "/proc/$_vp" ]
+}
+
+vpn_down() {
+    ! vpn_up
+}
+
 T=$(mktemp -d "${TMPDIR:-/tmp}/u2604-gate.XXXXXX")
 P=$T/persist
 S=$T/sock
@@ -111,6 +137,7 @@ make_fake_daemon touchpad-grab-supervisor.sh touchpad-sup.pid
 make_fake_daemon kbd-grab-supervisor.sh kbd-sup.pid
 make_fake_daemon u2604-powersave-watch.sh u2604-powersave-watch.pid
 make_fake_daemon gpufreq-boost-watchdog.sh gpufreq-boost-wd.pid
+make_fake_vpn_sync
 : > "$P/u2604-kbd-grabd"
 : > "$P/u2604-touchpad-grabd"
 chmod 755 "$P/u2604-kbd-grabd" "$P/u2604-touchpad-grabd"
@@ -147,8 +174,13 @@ _i=0
 while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
 check "container-up: gate starts all 6 daemons" \
       "$(all_daemons_up && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 300 ] && ! vpn_up; do sleep 0.02; _i=$((_i + 1)); done
+check "container-up: gate starts u2604-vpn-sync.sh" \
+      "$(vpn_up && echo 1 || echo 0)"
 
 # Container disappears -> debounce keeps daemons for at least one check.
+rm -f "$P/vpn-cleanup.marker"
 kill -TERM "$CPID" 2>/dev/null
 wait "$CPID" 2>/dev/null
 CPID=""
@@ -160,6 +192,15 @@ _i=0
 while [ "$_i" -lt 400 ] && ! all_daemons_down; do sleep 0.02; _i=$((_i + 1)); done
 check "container-down confirmed: all daemons stopped" \
       "$(all_daemons_down && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 600 ] && { vpn_up || [ ! -e "$P/vpn-cleanup.marker" ]; }; do
+    sleep 0.02
+    _i=$((_i + 1))
+done
+check "container-down confirmed: vpn-sync stopped" \
+      "$(vpn_down && echo 1 || echo 0)"
+check "container-down confirmed: vpn-sync --cleanup invoked" \
+      "$([ -e "$P/vpn-cleanup.marker" ] && echo 1 || echo 0)"
 
 # Container restarts -> daemons come back.
 sleep 60 >/dev/null 2>&1 &
@@ -169,6 +210,10 @@ _i=0
 while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
 check "container-restart: gate starts all daemons again" \
       "$(all_daemons_up && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 300 ] && ! vpn_up; do sleep 0.02; _i=$((_i + 1)); done
+check "container-restart: gate starts vpn-sync again" \
+      "$(vpn_up && echo 1 || echo 0)"
 
 # Gate TERM -> cleanup stops daemons and removes its pidfile.
 kill -TERM "$GPID" 2>/dev/null
@@ -180,6 +225,8 @@ check "gate TERM: daemons stopped" \
       "$(all_daemons_down && echo 1 || echo 0)"
 check "gate TERM: gate pidfile removed" \
       "$([ ! -e "$P/u2604-host-gate.pid" ] && echo 1 || echo 0)"
+check "gate TERM: vpn-sync stopped" \
+      "$(vpn_down && echo 1 || echo 0)"
 GPID=""
 kill -TERM "$CPID" 2>/dev/null
 wait "$CPID" 2>/dev/null
@@ -193,14 +240,29 @@ _i=0
 while [ "$_i" -lt 300 ] && ! all_daemons_up; do sleep 0.02; _i=$((_i + 1)); done
 check "--start-all starts all daemons" \
       "$(all_daemons_up && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 300 ] && ! vpn_up; do sleep 0.02; _i=$((_i + 1)); done
+check "--start-all starts u2604-vpn-sync.sh" \
+      "$(vpn_up && echo 1 || echo 0)"
 check "--start-all clears stale gpufreq-boost.stopping sentinel" \
       "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
 : > "$P/gpufreq-boost.stopping"
 sh "$GATE" --stop-all 2>/dev/null
 check "--stop-all stops all daemons" \
       "$(all_daemons_down && echo 1 || echo 0)"
+check "--stop-all stops u2604-vpn-sync.sh" \
+      "$(vpn_down && echo 1 || echo 0)"
 check "--stop-all removes gpufreq-boost.stopping sentinel" \
       "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
+
+# no-vpn-sync sentinel: --start-all must skip the VPN sync daemon.
+: > "$P/no-vpn-sync"
+sh "$GATE" --start-all 2>/dev/null
+sleep 0.3
+check "--start-all honors no-vpn-sync sentinel" \
+      "$(vpn_down && echo 1 || echo 0)"
+sh "$GATE" --stop-all 2>/dev/null
+rm -f "$P/no-vpn-sync"
 
 printf 'gate: pass=%d fail=%d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
