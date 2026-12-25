@@ -7,11 +7,16 @@
 # daemons to be resident: they only waste CPU, battery and /proc read
 # traffic.  This single lightweight gate replaces them at boot:
 #
-#   * container stopped -> stop every host daemon (exact pidfile + cmdline
-#     verification only) and idle with a zero-fork builtin check every 3 s;
-#   * container started -> start the whole daemon set again in order, reusing
-#     each supervisor's own idempotent pidfile guard, so all sockets exist
-#     before the container's systemd/GNOME finishes coming up.
+#   * ubuntu2604 stopped -> stop every desktop host daemon (exact pidfile +
+#     cmdline verification only) and idle with a zero-fork builtin check
+#     every 3 s;
+#   * ubuntu2604 started -> start the desktop daemon set again in order,
+#     reusing each supervisor's own idempotent pidfile guard, so all sockets
+#     exist before the container's systemd/GNOME finishes coming up;
+#   * u2604-vpn-sync.sh follows ANY running Droidspaces container (ubuntu2604,
+#     test, ...): it starts when any <name>.pid is alive (or a container mount
+#     exists) and stops, with pref 6098 cleanup, after the last container has
+#     been confirmed down for 2 ticks.
 #
 # A `/data/adb/u2604-mali-host/always-on` sentinel makes service.sh fall back
 # to the legacy always-on mode instead of starting this gate.
@@ -25,6 +30,14 @@ SOCK_DIR=${U2604_GATE_SOCK_DIR:-/data/local/tmp/mb-sock-ubuntu2604}
 RUN_DIR=${U2604_GATE_RUN_DIR:-$PERSIST/run}
 DS_PID_FILE=${U2604_GATE_DS_PIDFILE:-/data/local/Droidspaces/Pids/ubuntu2604.pid}
 DS_MOUNT=${U2604_GATE_DS_MOUNT:-/mnt/Droidspaces/ubuntu2604/proc/1}
+DS_PIDS_DIR=${U2604_GATE_DS_PIDS_DIR:-${DS_PID_FILE%/*}}
+DS_MNT_DIR=${U2604_GATE_DS_MNT_DIR:-/mnt/Droidspaces}
+# When only U2604_GATE_DS_MOUNT is overridden (offline tests), keep the
+# container-mount fallback inside the sandbox instead of scanning the host's
+# real /mnt/Droidspaces.
+if [ -n "${U2604_GATE_DS_MOUNT:-}" ] && [ -z "${U2604_GATE_DS_MNT_DIR:-}" ]; then
+    DS_MNT_DIR=${DS_MOUNT%/ubuntu2604/proc/1}
+fi
 GATE_POLL=${U2604_GATE_POLL:-3}
 
 # T61: container-scoped memory compaction stall mitigation.  Paths are
@@ -91,6 +104,28 @@ container_up() {
         return 0
     fi
     [ -d "$DS_MOUNT" ]
+}
+
+# any_container_up: pure shell builtins (glob + read + test -d), zero forks.
+# True when ubuntu2604 is up, OR any exact <name>.pid under $DS_PIDS_DIR
+# records a live PID, OR a container mount exposes /proc/1 under $DS_MNT_DIR.
+# The random-suffix *.pid.XXXXXX leftovers in the Pids directory never match
+# the *.pid glob.
+any_container_up() {
+    container_up && return 0
+    for _ac_pf in "$DS_PIDS_DIR"/*.pid; do
+        [ -f "$_ac_pf" ] || continue
+        _ac_pid=""
+        read -r _ac_pid < "$_ac_pf" 2>/dev/null
+        case "$_ac_pid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ -d "/proc/$_ac_pid" ] && return 0
+    done
+    for _ac_mnt in "$DS_MNT_DIR"/*/proc/1; do
+        [ -d "$_ac_mnt" ] && return 0
+    done
+    return 1
 }
 
 # stop_pidfile <cmdline-substring> <pidfile-basename>
@@ -293,7 +328,7 @@ mm_tune_start() {
     mm_tune_apply
 }
 
-stop_all() {
+stop_desktop_daemons() {
     # The gpufreq chain is guarded by a STOPMARK: create it first so the
     # watchdog cannot resurrect the supervisor while we stop it.
     : > "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
@@ -314,17 +349,26 @@ stop_all() {
     stop_pidfile "anland-sock-watch.sh" anland-sock-watch.pid
     stop_pidfile "u2604-mali-host/supervisor.sh" sup.pid
     stop_pidfile "u2604-mali-bridge" server.pid
-    # VPN -> Droidspaces NAT sync daemon: exact pidfile first, then always
-    # clear any leftover pref 6098 rules so a stopped container never leaves
-    # policy-routing state behind.
-    stop_pidfile "u2604-vpn-sync.sh" u2604-vpn-sync.pid
-    if [ -x "$PERSIST/u2604-vpn-sync.sh" ]; then
-        sh "$PERSIST/u2604-vpn-sync.sh" --cleanup >/dev/null 2>&1 || true
-    fi
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
     mm_tune_restore
+}
+
+# VPN -> Droidspaces NAT sync daemon: exact pidfile stop first, then always run
+# --cleanup so a stopped container never leaves pref 6098 policy-routing state
+# behind.  The no-vpn-sync sentinel is honored by start_vpn_sync(); cleanup
+# still runs so opting out also removes stale rules.
+stop_vpn_sync() {
+    stop_pidfile "u2604-vpn-sync.sh" u2604-vpn-sync.pid
+    if [ -x "$PERSIST/u2604-vpn-sync.sh" ]; then
+        sh "$PERSIST/u2604-vpn-sync.sh" --cleanup >/dev/null 2>&1 || true
+    fi
+}
+
+stop_all() {
+    stop_desktop_daemons
+    stop_vpn_sync
 }
 
 start_guarded() {
@@ -343,7 +387,7 @@ start_guarded() {
     setsid "$PERSIST/$_sg_script" </dev/null >/dev/null 2>&1 &
 }
 
-start_all() {
+start_desktop_daemons() {
     mkdir -p "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
     chmod 0700 "$RUN_DIR" 2>/dev/null
     chmod 1777 "$SOCK_DIR" 2>/dev/null
@@ -406,14 +450,22 @@ start_all() {
         start_guarded "u2604-mali-host/supervisor.sh" "supervisor.sh" \
                       "sup.pid"
     fi
+}
 
-    # Event-driven VPN routing sync for the container NAT subnet.  Opt out
-    # with the no-vpn-sync sentinel; zero processes when the container stops.
+# Event-driven VPN routing sync: follows ANY running Droidspaces container
+# (ubuntu2604, test, ...), not just ubuntu2604.  Opt out with the no-vpn-sync
+# sentinel; when no container is running the gate stops it (0 processes).
+start_vpn_sync() {
     if [ -x "$PERSIST/u2604-vpn-sync.sh" ] && \
        [ ! -e "$PERSIST/no-vpn-sync" ]; then
         start_guarded "u2604-vpn-sync.sh" "u2604-vpn-sync.sh" \
                       "u2604-vpn-sync.pid"
     fi
+}
+
+start_all() {
+    start_desktop_daemons
+    start_vpn_sync
 }
 
 # Best-effort early ftun.ko guard for locked-BL temporary-root setups where
@@ -458,15 +510,19 @@ trap '' HUP QUIT PIPE
 _was_up=0
 _down_count=0
 _cleaned=0
+_vpn_was_up=0
+_vpn_down_count=0
+_vpn_cleaned=0
 log "gate started (pid $$, poll ${GATE_POLL}s)"
 
 while [ "$STOP" = "0" ]; do
+    # Desktop daemons follow ubuntu2604 only.
     if container_up; then
         _down_count=0
         if [ "$_was_up" = "0" ]; then
             log "container up -> starting host daemons"
             run_ftun_guard
-            start_all
+            start_desktop_daemons
             _was_up=1
             _cleaned=1
         fi
@@ -475,15 +531,42 @@ while [ "$STOP" = "0" ]; do
             _down_count=$((_down_count + 1))
             if [ "$_down_count" -ge 2 ]; then
                 log "container stopped (confirmed x$_down_count) -> stopping host daemons"
-                stop_all
+                stop_desktop_daemons
                 _was_up=0
                 _down_count=0
             fi
         elif [ "$_cleaned" = "0" ]; then
             # Cold boot / live upgrade with leftover daemons: clean once.
             run_ftun_guard
-            stop_all
+            stop_desktop_daemons
             _cleaned=1
+        fi
+    fi
+
+    # VPN sync follows ANY running Droidspaces container (ubuntu2604, test,
+    # ...), independent of the desktop daemons above.
+    if any_container_up; then
+        _vpn_down_count=0
+        if [ "$_vpn_was_up" = "0" ]; then
+            log "any container up -> starting vpn-sync"
+            start_vpn_sync
+            _vpn_was_up=1
+            _vpn_cleaned=1
+        fi
+    else
+        if [ "$_vpn_was_up" = "1" ]; then
+            _vpn_down_count=$((_vpn_down_count + 1))
+            if [ "$_vpn_down_count" -ge 2 ]; then
+                log "no container running (confirmed x$_vpn_down_count) -> stopping vpn-sync"
+                stop_vpn_sync
+                _vpn_was_up=0
+                _vpn_down_count=0
+            fi
+        elif [ "$_vpn_cleaned" = "0" ]; then
+            # Cold boot / live upgrade with no container: stop any leftover
+            # vpn-sync and clear pref 6098 rules once.
+            stop_vpn_sync
+            _vpn_cleaned=1
         fi
     fi
     gate_sleep

@@ -41,7 +41,7 @@ u2604_mali_host/
 │   └── u2604-kbd-uinput-test.c     # 键盘 uinput 白名单一致性测试（35 checks）
 └── tests/                      # T34 PC 侧单元 / 集成测试（见 §4）
     ├── daemon-idle-unit.c          # kbd / touchpad 空转策略单测（各 20 checks）
-    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试（22 checks）
+    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试：含多容器 VPN 跟随 / 随机后缀 pidfile 回归（32 checks）
     ├── vpn-sync-unit.sh            # VPN 路由同步离线单测：拆分前缀 / 切表 / 清理 / wlan0 误判回归 / FIFO 事件循环（56 checks）
     ├── u2604-kbd-led-unit.c        # Caps Lock LED / Nanosic /dev/nanodev0 单测（104 checks）
     ├── u2604-kbd-caps-sync-unit.c  # HyperOS↔Ubuntu Caps Lock 双向继承单测（87 checks）
@@ -92,7 +92,7 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 | 组件 | 作用 | socket / 状态文件（`/data/local/tmp/mb-sock-ubuntu2604/`） |
 |---|---|---|
 | `u2604-host-gate.sh` | **默认常驻门控**：每 3 s 用纯 builtin 检查 `/data/local/Droidspaces/Pids/ubuntu2604.pid` + `/proc/<pid>`；容器未运行时按精确 pidfile+cmdline 停止全部宿主守护（零 uinput 残留），容器启动 ≤3 s 内按序拉起全部守护；`always-on` 哨兵存在时 `service.sh` 回退旧版全量常驻 | `host-gate.log` |
-| `u2604-vpn-sync.sh` | 事件驱动 VPN 路由同步：`ip monitor link rule` 经私有 FIFO 阻塞等待（空闲 0 唤醒），仅当 `tun*`/`wg*`/`tailscale*`/`ds-br0`/`Deleted`/`lookup`/`6098`/`6100` 事件出现时才重新解析 VPN 表并幂等维护 `pref 6098` IPv4/IPv6 策略规则（IPv6 仅当 VPN 表有路由时添加）；容器停止时由门控停止并 `--cleanup` 清空规则；`no-vpn-sync` 哨兵关闭 | `vpn-sync.log`、`vpn-sync.fifo` |
+| `u2604-vpn-sync.sh` | 事件驱动 VPN 路由同步：`ip monitor link rule` 经私有 FIFO 阻塞等待（空闲 0 唤醒），仅当 `tun*`/`wg*`/`tailscale*`/`ds-br0`/`Deleted`/`lookup`/`6098`/`6100` 事件出现时才重新解析 VPN 表并幂等维护 `pref 6098` IPv4/IPv6 策略规则（IPv6 仅当 VPN 表有路由时添加）；**对任意运行中的 Droidspaces 容器（`ubuntu2604`、`test` 等 `<name>.pid` 存活即生效）自动启动**；全部容器停止后由门控停止并 `--cleanup` 清空规则；`no-vpn-sync` 哨兵关闭 | `vpn-sync.log`、`vpn-sync.fifo` |
 | `anland-sock-watch.sh` | 每次容器启停后把 `display_daemon.sock` 与 `<ctr>-display.sock` 两个别名重新指向当前 broker socket（以 `/proc/net/unix` 的 `LISTEN` 状态为准） | `anland-sock-watch.log` |
 | `refresh-display.sh` | 刷新别名并确保 `com.anland.consumer` 已挂到当前 broker | — |
 | `brightness-supervisor.sh` | Android 全局亮度与 `STREAM_MUSIC` 音量桥（容器经 `/opt/mb-sock/brightness.sock` 读写） | `brightness.sock` |
@@ -107,8 +107,12 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 | `u2604-v760-host-preflight.sh` | 只读预检：Droidspaces v7.4.0 / v7.6.0 后端、内核能力、`container.config`、`rootfs.img` 挂载状态 | — |
 
 **按容器生命周期启停（默认）**：`service.sh` 只启动 `u2604-host-gate.sh`。容器未运行时宿主侧只有门控本身，
-0 个键鼠/亮度/升频/功耗/socket 守护、0 个 `u2604-kbd-hyperos` uinput 残留；容器启动后门控在 ≤3 s 内按序拉起
-全部守护（复用各 supervisor 的 pidfile + cmdline 幂等护栏），包括事件驱动的 `u2604-vpn-sync.sh`。
+0 个键鼠/亮度/升频/功耗/socket 守护、0 个 `u2604-kbd-hyperos` uinput 残留；`ubuntu2604` 启动后门控在 ≤3 s 内
+按序拉起桌面守护（复用各 supervisor 的 pidfile + cmdline 幂等护栏）。事件驱动的 `u2604-vpn-sync.sh`
+**不限于 `ubuntu2604`**：门控会在任意 Droidspaces 容器（如 `ubuntu2604`、`test` 等，对应
+`/data/local/Droidspaces/Pids/<name>.pid` 存活或 `/mnt/Droidspaces/<name>/proc/1` 存在）运行时自动启动它，
+仅当全部容器停止并确认 2 个轮询周期后才停止该守护并清理 `pref 6098` 规则（此时回到 0 进程 / 0 唤醒）。
+桌面守护仍只跟随 `ubuntu2604`。
 如需旧版“开机即全量常驻”，创建 `/data/adb/u2604-mali-host/always-on` 即可（无需改脚本）；
 如需关闭 VPN 路由同步（不创建任何 `pref 6098` 规则），创建
 `/data/adb/u2604-mali-host/no-vpn-sync` 哨兵即可（门控将不再拉起该守护）。
@@ -173,7 +177,7 @@ gcc -O2 -Wall -Wextra -Werror -o /tmp/kbd-caps-sync-unit tests/u2604-kbd-caps-sy
 /tmp/kbd-caps-sync-unit
 
 # T34 门控 / 息屏限频离线集成测试：
-sh tests/gate-verify.sh            # 22/22
+sh tests/gate-verify.sh            # 32/32
 sh tests/powersave-idle-verify.sh  # 5/5
 sh tests/vpn-sync-unit.sh          # 56/56
 ```
