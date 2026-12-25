@@ -136,7 +136,7 @@ xz -t ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz
 
 **Path A — Droidspaces App (`.tar.xz`, recommended for ease)**
 1. Push the `.tar.xz` archive to `/sdcard/Download/`.
-2. In Droidspaces App, tap **Import rootfs** and select `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz` (creates a 64 GB sparse ext4 image and runs `post_extract_fixes.sh`).
+2. In Droidspaces App, tap **Import rootfs**, select `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`, and **manually set the Sparse Image size to ≥ 16 GB (`64 GB` recommended)** before installing — Droidspaces defaults to `8 GB`, which fails mid-extraction with `tar: write error: No space left on device` because the extracted rootfs is ~9.7 GiB (a sparse ext4 image only allocates actually written blocks; `post_extract_fixes.sh` runs automatically).
    - On **v7.6.0**, if the App's jailed unpacking fails with `mount: can't find .../rootfs in /proc/mounts` (upstream Issue #438), use Path B or the repository's `create-ubuntu2604.sh` host helper.
 
 **Path B — Manual CLI (`.tar.xz`, when preferring manual `losetup` + `tar`)**

@@ -70,7 +70,7 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 - **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.5` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5) 下载最新宿主模块 `u2604-host-oneclick-1.2.5.zip`（含 `ftun.ko` 防护、v1.2.4 显示卡死/重连加固与 v1.2.5 T57–T62 120 Hz 调度/内存优化 + `kbd-grabd` `uid 1000` 热修），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.5` / `versionCode=1250`）。
 - **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` / `v1.2.4` 用户**：运行 `u2604-upgrade-to-v125.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`、自动刷新 T60 `99-perf-trim.conf` 与 `u2604-touchpad-bridge.service` `Nice=-5`；升级包 `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz` 见 `v1.2.5` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
-- 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
+- 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（**务必在导入界面手动把 Sparse Image 大小从默认 `8 GB` 调大到 ≥ 16 GB，推荐 `64 GB`**——解压后约 ~9.7 GiB，默认 8 GB 会报 `tar: write error: No space left on device`；稀疏镜像按实际写入占用），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash
 sha256sum -c SHA256SUMS
