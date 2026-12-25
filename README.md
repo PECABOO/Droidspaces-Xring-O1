@@ -28,7 +28,7 @@
 | 设备 | 小米平板 7 Ultra `jinghu` / `25032RP42C`，3200×2136 @ 120 Hz，密度 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1，Vulkan 1.3.278，kbase r49p1（CSF） |
 | 系统 / 内核 | Android 17（SDK 37，4K 页）；GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`（兼容 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`），**VA_BITS=39**；2,786/2,786 CRC 零漂移，286 个原厂模块正常加载 |
-| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.4 |
+| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.5 |
 | 容器 / 桌面 | Ubuntu 26.04.1 ARM64（稀疏 ext4，systemd PID 1）；GNOME 50 + `mutter-anland` 50.1（GNOME Shell 内建 Xwayland）；legacy `niri-anland` 26.4.0 可选 |
 | 运行时 / 显示 | Droidspaces v7.4.0（兼容 v7.2.0+ 与 v7.6.0）；Anland `5.19 compat` 120 Hz 零拷贝上屏 |
 | 图形栈 | Mesa `main@1d45bee2` + 3 个 XRING O1 补丁（`patches-kbase-20261218/`；旧 `kbase-20261208` 12 补丁保留作历史基线）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁；Zink OpenGL 4.6 / GLES 3.2 |
@@ -39,7 +39,7 @@
 
 - **零空转宿主门控 `u2604-host-gate.sh`**：容器停止时宿主只常驻门控（零 fork builtin 每 3 s 检查 pidfile + `/proc/<pid>`），零 uinput 残留；容器启动 ≤3 s 内按序拉起全部守护，停止时连续两次确认后按精确 pidfile + cmdline 优雅回收；`always-on` 哨兵可回退旧版常驻。
 - **性能裁剪 `u2604-perf-trim.sh`**：可快照回滚的 RAM / CPU / GPU 裁剪；真机空闲 10 s 采样 PSS **816.16 → 451.88 MiB（-44.6%）**、空闲 CPU **89.49% → 2.50%（-97.2%）**、wakeups **-93.0%**，保留 Polkit/sudo、PipeWire 48 kHz、键鼠桥与 USB 直通；配套只读采样器 `u2604-perf-profile.sh`。
-- **120 Hz 前台自动锁频 + v3.2 热保护**：`u2604-fps-lock.sh` 经可逆 SurfaceFlinger 事务 `1035` 锁定内置屏 120 Hz，`u2604-powersave-watch.sh` 仅在亮屏且 Anland 前台时自动锁定、切后台/熄屏/停止立即解锁恢复 LTPO，真机消除 `MI-SF` 60↔120 Hz 周期性抽搐且熄屏空闲 CPU **0.200%**；`u2604-gpufreq-boostd` v3.2 增加 SoC ≥75 °C / 电池 ≥41 °C 滞回 fail-closed 保护与 `--root` 离线单测；容器会话与 `panvk-run` / `panfrost-run` 默认关闭 MTK-only PanVK powerd 探测。
+- **120 Hz 前台自动锁频 + v3.3 低延迟升频 + T57–T62 调度/内存优化**：`u2604-fps-lock.sh` 经可逆 SurfaceFlinger 事务 `1035` 锁定内置屏 120 Hz，`u2604-powersave-watch.sh` 仅在亮屏且 Anland 前台时自动锁定、切后台/熄屏/停止立即解锁恢复 LTPO，真机消除 `MI-SF` 60↔120 Hz 周期性抽搐且熄屏空闲 CPU **0.200%**；`u2604-gpufreq-boostd` v3.3 前台 IDLE 轮询 70 ms、低频快通道、分阶段 DDR/L3 升频、软壳温降档，并保留 SoC ≥75 °C / 电池 ≥41 °C 滞回 fail-closed 保护与 `--root` 离线单测；T57 前台 `top-app` cpuset/cpuctl + Mali 优先进程、T60 `perf-trim` 1 MiB malloc 阈值 + 2G shader cache、T61 容器作用域 THP/swappiness/compaction、T62 800 ms 焦点轮询 + 共享 `focus.cache`；容器会话与 `panvk-run` / `panfrost-run` 默认关闭 MTK-only PanVK powerd 探测。
 - **三指触控板重构 + 平板 UX 润色**：宿主抓取与容器桥改用私有探针 fd 的原始 MT 槽位质心 + 几何推导手势单位（消除 libinput 切换超时与旧 5.24× 过灵敏），修复共享 fd `EVIOCGKEY` 丢失按键事件导致的 1/2 指失效；Stop→Start 增加 ≤300 ms 中性态门控、交接前 drain、按序恢复 absinfo 分辨率与陈旧 socket/`gpufreq-boost.stopping` 清理。`snappy-swipe@u2604` 扩展/schema 默认 `settle-ms=300`、`enable-animations=true`（约 300 ms ease-out-cubic，匹配 x86 GNOME 50 节奏）；`u2604-perf-trim.sh` 默认保留动画（仅 `--disable-animations` 关闭）；`u2604-tablet-ux-polish.sh` 聚合小米平板 5/6/6S Pro/7/8 Pro 社区 Ubuntu 经验（灰阶字体、Chromium `--disable-lcd-text`、触控板/动画配置对账、dconf/书签），全部可回滚。
 - **物理 Caps Lock LED 双向同步（`/dev/nanodev0`）**：`u2604-kbd-grabd` 对 Xiaomi Keyboard（严格 HID `0006:15d9:00a3` 守卫）发送 HyperOS 验证的 66 字节 Nanosic I2C 帧（OFF `FC 62` / ON `FD 63`），并在焦点切换时完成 HyperOS↔Ubuntu 双向继承（退出前按需回写一次 `KEY_CAPSLOCK` 并保留 Ubuntu 状态 LED；进入前读取 HyperOS `dumpsys input` MetaState `0x00100000` 并向容器发送 `SYNC_CAPSLOCK`）；新增 `capslock-led@u2604` GNOME 扩展经 `u2604-kbd-bridge` 同步 GNOME 真实 Caps Lock 状态。
 - **KSU SELinux 规则加载顺序修复**：`u2604_mali_host/post-fs-data.sh`（0755）在所有模块策略加载完成后重新 `ksud sepolicy apply` 本模块 `sepolicy.rule`，确保 `allow untrusted_app_34 droidspacesd fd use` 稳定生效，消除 Codex 输入时 Anland `sync_file` fence 被拒导致的 Dock/顶栏黑闪。
@@ -68,8 +68,8 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **第 2 步 · 安装宿主模块并导入容器**
 
-- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.4` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.4) 下载最新宿主模块 `u2604-host-oneclick-1.2.4.zip`（含 `ftun.ko` 防护、v1.2.3 加固与 v1.2.4 显示卡死/重连加固），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.4` / `versionCode=1240`）。
-- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` 用户**：运行 `u2604-upgrade-to-v124.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`；升级包 `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz` 见 `v1.2.4` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
+- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.5` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5) 下载最新宿主模块 `u2604-host-oneclick-1.2.5.zip`（含 `ftun.ko` 防护、v1.2.4 显示卡死/重连加固与 v1.2.5 T57–T62 120 Hz 调度/内存优化 + `kbd-grabd` `uid 1000` 热修），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.5` / `versionCode=1250`）。
+- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` / `v1.2.4` 用户**：运行 `u2604-upgrade-to-v125.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`、自动刷新 T60 `99-perf-trim.conf` 与 `u2604-touchpad-bridge.service` `Nice=-5`；升级包 `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz` 见 `v1.2.5` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
 - 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（自动建 64 GB 稀疏 ext4），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash
@@ -125,7 +125,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # 中文主文档 / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # 解锁 BL 直刷内核：kABI 补丁、CRC 闸门、重打包
-├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.4、v7.6 兼容
+├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.5、v7.6 兼容
 ├── container/                      # GPU/Mesa、mutter-anland、xwayland、键鼠、功耗、perf-trim、Wine、Steam
 ├── docs/                           # 论证/报告、导入指南、LKM 指南、已知问题、维护指南、guides/
 ├── repro/                          # dma-buf 与 PanVK 复现实验

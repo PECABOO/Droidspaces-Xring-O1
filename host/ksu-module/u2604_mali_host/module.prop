@@ -1,6 +1,6 @@
 id=u2604_mali_host
 name=Ubuntu2604 Host Daemons (Xring-O1 oneclick)
-version=v1.2.4
-versionCode=1240
+version=v1.2.5
+versionCode=1250
 author=PECABOO
-description=Starts the host-side daemons for Droidspaces ubuntu2604 under a zero-idle container-lifecycle gate (u2604-host-gate.sh): Anland socket watch, brightnessd, touchpad-grabd [3-finger geometry + T19-FS fullscreen-only], kbd-grabd [T15+T19], gpufreq-boostd v3.2 [XRING O1 thermal guards], powersave-watch [T22 + integrated 120Hz fps-lock], fps-lock helper, BusyBox-verified 6-gate fail-closed ftun.ko guard (post-fs-data.sh + synchronous service.sh for permanent KSU and locked-BL temp-root), optional v7.6.0 host preflight/migrate helpers, and g284 stock usbserial/ftdi_sio guard; prepares /data/local/tmp/mb-sock-ubuntu2604. Userspace/stock-dlkm only: no boot/init_boot edits. Optional third-party bridge binaries are not bundled.
+description=Starts the host-side daemons for Droidspaces ubuntu2604 under a zero-idle container-lifecycle gate (u2604-host-gate.sh): Anland socket watch, brightnessd [uid 1000 rate-limit], touchpad-grabd [3-finger geometry + T19-FS fullscreen-only + T62 focus.cache], kbd-grabd [T15+T19 + uid 1000 SO_PEERCRED hotfix + T62 focus.cache], gpufreq-boostd v3.3 [T58 + XRING O1 thermal guards], powersave-watch [T22 + integrated 120Hz fps-lock + T57 foreground top-app scheduling], fps-lock helper, T61 container-scoped THP/swappiness/compaction tuning in host-gate, BusyBox-verified 6-gate fail-closed ftun.ko guard (post-fs-data.sh + synchronous service.sh for permanent KSU and locked-BL temp-root), optional v7.6.0 host preflight/migrate helpers, and g284 stock usbserial/ftdi_sio guard; prepares /data/local/tmp/mb-sock-ubuntu2604. Userspace/stock-dlkm only: no boot/init_boot edits. Optional third-party bridge binaries are not bundled.

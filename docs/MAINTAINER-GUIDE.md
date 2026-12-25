@@ -1,7 +1,7 @@
 # Droidspaces-Xring-O1 项目维护者接手文档（公开通用版 · 未解锁 BL 约束）
 
 > **适用对象**：准备接手维护、二次开发或适配新机型/新内核的社区开发者。
-> **基准快照**：2026-12-25（`v1.2.4` 起；含 v1.2.1/v1.2.2/v1.2.3 增量：`u2604-host-gate`、`u2604-perf-trim`、Mesa `main@1d45bee2` 3 补丁、Droidspaces v7.6.0 兼容、`u2604-electron-run`、Xwayland 加固、`ftun.ko` 双层防护、v1.2.3 安全/输入桥接修复与 v1.2.4 显示卡死加固/自愈/重连修复）。
+> **基准快照**：2026-12-25（`v1.2.5` 起；含 v1.2.1/v1.2.2/v1.2.3/v1.2.4 增量：`u2604-host-gate`、`u2604-perf-trim`、Mesa `main@1d45bee2` 3 补丁、Droidspaces v7.6.0 兼容、`u2604-electron-run`、Xwayland 加固、`ftun.ko` 双层防护、v1.2.3 安全/输入桥接修复、v1.2.4 显示卡死加固/自愈/重连修复与 v1.2.5 T57–T62 120 Hz 调度/内存优化 + `kbd-grabd` `uid 1000` 热修）。
 > **说明**：本文档仅包含客观技术架构、已验证的工程事实、构建测试命令、安全规范与开放待办事项，不含任何私人环境路径、设备序列号或个人工具工作流约定。
 
 > [!CAUTION]
@@ -19,7 +19,7 @@
 
 | 仓库 | 地址 | 定位 | 当前 `main` | 最新 Release | 许可 |
 |---|---|---|---|---|---|
-| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.4` 基线及其后修复 | [`v1.2.4`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.4)：`u2604-host-oneclick-1.2.4.zip` + `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 GPL-3.0（按目录遵循上游 MIT / GPL-2.0，见 [`../LICENSES.md`](../LICENSES.md)） |
+| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.5` 基线及其后修复 | [`v1.2.5`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5)：`u2604-host-oneclick-1.2.5.zip` + `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 GPL-3.0（按目录遵循上游 MIT / GPL-2.0，见 [`../LICENSES.md`](../LICENSES.md)） |
 | **内核模块仓（免刷 `boot` LKM · 锁 BL 主路线）** | `https://github.com/PECABOO/XringO1-Droidspaces-LKM` | 面向原厂 `boot` 的防砖运行时内核模块（增强档 `USER_NS` + 稳定档无 `USER_NS`）、完整 C 源码、补丁与预检工具 | `384797d` | [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)（6 个资产） | GPL-2.0（`src/droid_lkm/webui/` 为 MIT） |
 
 ### 1.1 主仓核心目录地图（`Droidspaces-Xring-O1`）
@@ -98,12 +98,12 @@ XringO1-Droidspaces-LKM/
   - 安装于独立前缀 `/opt/u2604-panvk/`（默认主力）与 `/opt/u2604-panfrost-exp/`（实验可切换），不覆盖系统 Mesa；`u2604-gpu-stack panvk|panfrost|bridge` 切换。
   - **日常默认必须是 `GPU_STACK=panvk`**：`panfrost` 在 120Hz 桌面压测中 SurfaceFlinger `missedFrames` 比 `panvk` 差 **11.2×**（67.3 vs 6.0），直连 kbase 存在低频 CSF 上下文回收 `EIO → noop → SIGSEGV`，原厂 kbase 1.30 拒绝 `KCPU_QUEUE_ENQUEUE nr_commands=2`，且竖屏 `2136×3200`（`stride=8544`）不满足 64B 对齐；`panfrost` 仅在纯 OpenGL 吞吐/较低 gnome-shell RSS 上有优势，对 Vulkan（Steam/DXVK/Chromium）无增益。
   - **已知 Android 侧现象（HyperOS `MI-SF` 刷新率投票死锁）**：Anland 前台静止几乎不出帧时 `MI-SF` 的 `setIdleFps`(→60Hz) 与 `isTpIdleScene`(→120Hz) 约 1.0 s 周期互斥切换，肉眼周期性轻度抽搐；已排除渲染错序/撕裂，`min_refresh_rate`/`is_smart_fps` 无效。不允许改 SurfaceFlinger，未来只能从用户态（Anland/mutter 微量心跳帧）缓解。相关高刷/EDID/HWC watchdog 调研参考 `zhentouzz/Xring-144Hz-Unlock`（MIT）与 `liang1228/Midex`（MIT）。
-- **`mutter-anland 50.1`**：基于 Ubuntu 26.04 `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 5 个 `u2604-*` 补丁（`apt-mark hold` 锁定）；已审计上游 `SuperTurtleDev/anland@legacy` 的 `producers/gnome/` 与 `mutter.patch` 逐字节未变，无需跟升。补丁/重建见 [`../container/mutter-anland/README.md`](../container/mutter-anland/README.md)。
+- **`mutter-anland 50.1`**：基于 Ubuntu 26.04 `mutter 50.1-0ubuntu2.5` + `anland@3e7eb52` + 7 个 `u2604-*` 源码补丁（`apt-mark hold` 锁定；发布二进制仍为真机验证的 6 补丁 `d7e7008e...`，第 7 个 `u2604-anland-partial-redraw-pacing.patch` 为 A/B 可选原型）；已审计上游 `SuperTurtleDev/anland@legacy` 的 `producers/gnome/` 与 `mutter.patch` 逐字节未变，无需跟升。补丁/重建见 [`../container/mutter-anland/README.md`](../container/mutter-anland/README.md)。
 - **`xwayland-kbase v1.2.0`（`5be94cc4`）+ 加固**：隔离部署于 `/opt/u2604-xwayland-kbase/`（不覆写系统 `/usr/bin/Xwayland`），配套 `libxshmfence.so.1`，默认开启 flip、7 个 AFBC 修饰符，修复 `FenceFromFD` / Issue #5。v1.2.1 的 `patches-hardening/` 两个 MIT 补丁修复 `CloseScreen` 资源释放、AFBC `devKind` pitch 越界与 `wl_registry_bind` 空指针保护，并将默认 Present 路径改为 copy（`XWL_KBASE_NO_FLIP=1`，`XWL_KBASE_ALLOW_FLIP=1` 可显式测试 flip）。详见 [`../container/xwayland/README.md`](../container/xwayland/README.md)。
 
 ### 3.3 宿主守护、键鼠、音频与功耗（全部驻留 `/data`，零系统分区改动）
 
-- **v1.2.1 按需门控**：宿主模块 `u2604_mali_host`（`versionCode` 现为 `1240`，必须单调递增、不得回退）默认只常驻 `u2604-host-gate.sh`。容器未运行时宿主侧只有门控本身，每 3 s 用纯 shell builtin 检查 `/data/local/Droidspaces/Pids/ubuntu2604.pid` 与 `/proc/<pid>`（稳态近 0 CPU/读流量）；容器启动 ≤3 s 内按序拉起 `anland-sock-watch.sh`、`brightness-supervisor.sh`、`touchpad-grab-supervisor.sh`、`kbd-grab-supervisor.sh`、`u2604-powersave-watch.sh` 与 gpufreq 三层链（watchdog → supervisor → boostd）；停止时连续两次确认（6–10 s 防抖）后按精确 pidfile + `/proc/<pid>/cmdline` 优雅停止。无 `pkill -f` / `killall`；`/data/adb/u2604-mali-host/always-on` 哨兵可回退旧版常驻。
+- **v1.2.1 按需门控**：宿主模块 `u2604_mali_host`（`versionCode` 现为 `1250`，必须单调递增、不得回退）默认只常驻 `u2604-host-gate.sh`。容器未运行时宿主侧只有门控本身，每 3 s 用纯 shell builtin 检查 `/data/local/Droidspaces/Pids/ubuntu2604.pid` 与 `/proc/<pid>`（稳态近 0 CPU/读流量）；容器启动 ≤3 s 内按序拉起 `anland-sock-watch.sh`、`brightness-supervisor.sh`、`touchpad-grab-supervisor.sh`、`kbd-grab-supervisor.sh`、`u2604-powersave-watch.sh` 与 gpufreq 三层链（watchdog → supervisor → boostd）；停止时连续两次确认（6–10 s 防抖）后按精确 pidfile + `/proc/<pid>/cmdline` 优雅停止。无 `pkill -f` / `killall`；`/data/adb/u2604-mali-host/always-on` 哨兵可回退旧版常驻。
 - **全部宿主守护位于 `/data/adb/u2604-mali-host/`**，依赖仅限只读 `/proc`、`/sys`、`dumpsys` 与 `evdev`；4 个 aarch64 静态守护已做空转修复（无 client 时无限阻塞/短路、`poll(-1)`、`/proc` 扫描限流）。**不再捆绑**未声明许可的第三方 GPU 桥二进制或旧 `supervisor.sh`；另带只读 `u2604-v760-host-preflight.sh`。
 - **关键 HyperOS 焦点陷阱（T19 / T19-FS）**：
   1. HyperOS **没有** `/system/bin/window`，焦点探测默认命令为 **`/system/bin/dumpsys window displays`**（`fork+execv+pipe+poll` 异步非阻塞，限频且硬超时）；
@@ -234,4 +234,4 @@ u2604-install-steam --check
 - **Layer 1（宿主）**：`persist/u2604-ftun-guard.sh`。永久 KSU 由 `post-fs-data.sh` 在 Android 启动前安全卸载；锁 BL 临时 Root 由 `service.sh` 顶部同步运行（`--unload`，6 道安全门，BusyBox `ASH_STANDALONE=1` 验证，任一门不满足即 fail-closed `REFUSED`）。通用独立模块：`xring-o1-ftun-fix-ksu-v1.0.zip`。
 - **Layer 2（容器）**：`u2604-ftun-netns-guard` systemd generator。宿主已安全卸载 `ftun.ko` 且 `/proc/net/ftun_stat` 不存在时零写入；否则临时生成 9 个 `PrivateNetwork=no` 易失 drop-in。
 - **红线**：严禁在存在多个动态 `netns` 的活机上 `rmmod ftun`（热卸载会直接触发 UAF）；锁 BL 临时 Root 须在启动任何容器**之前**激活 Root。仍然遵守：默认未解锁 BL，不修改任何系统/启动分区。
-- **版本**：`v1.2.1`（全量 rootfs 基线）→ `v1.2.2`（ftun 防护）→ `v1.2.3`（安全加固 + 输入桥接修复）→ `v1.2.4`（显示卡死加固 + `30-self-heal.conf` 自愈 + `refresh-display.sh` 跨 netns 修复 + 就地升级脚本 `u2604-upgrade-to-v124.sh`）；仓库 `module.prop` 为 `v1.2.4` / `versionCode=1240`。
+- **版本**：`v1.2.1`（全量 rootfs 基线）→ `v1.2.2`（ftun 防护）→ `v1.2.3`（安全加固 + 输入桥接修复）→ `v1.2.4`（显示卡死加固 + `30-self-heal.conf` 自愈 + `refresh-display.sh` 跨 netns 修复）→ `v1.2.5`（T57–T62 120 Hz 调度/帧节奏/内存优化 + `kbd-grabd` `uid 1000` 热修 + T60 自动刷新 + 就地升级脚本 `u2604-upgrade-to-v125.sh`）；仓库 `module.prop` 为 `v1.2.5` / `versionCode=1250`。

@@ -1,6 +1,6 @@
 # host/ — Android 侧（宿主）安装、容器创建与 KernelSU 模块
 
-宿主侧只做三件事：装 Droidspaces/Anland 客户端、创建与管理 Ubuntu 26.04 容器、提供 `/data` 下的宿主守护模块（v1.2.4 默认按容器生命周期门控）。**不刷写 `boot`/`init_boot`、不改系统分区，仅附带 3 条最小 SELinux `allow`（Anland 收 GPU fence + 外接屏内置高刷属性）；仓库不提交 ELF 二进制或 `.ko`**（预编译载荷在 Release zip 中，或按下方源码自行编译）。可选 `boot.img` 路线见 [`../kernel/README.md`](../kernel/README.md)，免刷 `boot` 的锁 BL 主路线见 [`../docs/no-flash-boot-lkm-guide.md`](../docs/no-flash-boot-lkm-guide.md)。
+宿主侧只做三件事：装 Droidspaces/Anland 客户端、创建与管理 Ubuntu 26.04 容器、提供 `/data` 下的宿主守护模块（v1.2.5 默认按容器生命周期门控）。**不刷写 `boot`/`init_boot`、不改系统分区，仅附带 3 条最小 SELinux `allow`（Anland 收 GPU fence + 外接屏内置高刷属性）；仓库不提交 ELF 二进制或 `.ko`**（预编译载荷在 Release zip 中，或按下方源码自行编译）。可选 `boot.img` 路线见 [`../kernel/README.md`](../kernel/README.md)，免刷 `boot` 的锁 BL 主路线见 [`../docs/no-flash-boot-lkm-guide.md`](../docs/no-flash-boot-lkm-guide.md)。
 
 ```text
 host/
@@ -10,8 +10,8 @@ host/
 ├── u2604-v760-host-preflight.sh    # 只读宿主预检（v7.4.0 / v7.6.0 兼容、内核探测、镜像挂载）
 ├── u2604-v760-compat-migrate.sh    # 幂等 container.config 迁移（unprivileged=0 / binds / 占位符 / 音频提示）
 ├── container.config.template       # v1.2.1 脱敏配置模板（unprivileged=0、enable_hw_access=1）
-├── gpufreq-boost/                  # u2604-gpufreq-boostd v3.2（SoC/电池滞回热保护）源码 + 容器内 CLI
-└── ksu-module/u2604_mali_host/     # KernelSU 一键模块 v1.2.1（versionCode=1210，见其 README.md）
+├── gpufreq-boost/                  # u2604-gpufreq-boostd v3.3（T58 前台低延迟升频 + SoC/电池滞回热保护）源码 + 容器内 CLI
+└── ksu-module/u2604_mali_host/     # KernelSU 一键模块 v1.2.5（versionCode=1250，见其 README.md）
     ├── module.prop / customize.sh / service.sh / post-fs-data.sh / sepolicy.rule / system.prop
     ├── tests/                      # T34 PC 侧离线单测/集成测试（空转、门控、息屏限频、T19 回归）
     └── persist/                    # 运行时载荷（升级不丢）：
@@ -92,9 +92,9 @@ adb shell su -c 'sh /data/local/tmp/create-ubuntu2604.sh \
 
 ## 3. 一键顺序与 v7.6.0 升级
 
-1. 选内核路线（默认锁 BL：`v1.2.6-antibrick` LKM；可选解锁 BL：`boot.img`）→ 安装 Droidspaces v7.4.0+ 与 Anland 5.19 compat → KernelSU 安装最新宿主模块 `u2604-host-oneclick-1.2.4.zip`（仓库 `module.prop` 为 `v1.2.4` / `versionCode=1240`）并重启。
+1. 选内核路线（默认锁 BL：`v1.2.6-antibrick` LKM；可选解锁 BL：`boot.img`）→ 安装 Droidspaces v7.4.0+ 与 Anland 5.19 compat → KernelSU 安装最新宿主模块 `u2604-host-oneclick-1.2.5.zip`（仓库 `module.prop` 为 `v1.2.5` / `versionCode=1250`）并重启。
 2. 通过 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`，应用 `container.config.template`（或按上文脚本自建容器）。详细步骤见 [`../docs/README-IMPORT.md`](../docs/README-IMPORT.md)。
-3. 已有 v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 用户升级：运行 `container/upgrade/u2604-upgrade-to-v124.sh`（见 `v1.2.4` Release 的 `u2604-upgrade-v1.1.0-v1.2.3-to-v1.2.4.tar.xz` 与 [`../container/upgrade/README-UPGRADE.md`](../container/upgrade/README-UPGRADE.md)）；仅修复随机重启可单独安装 `xring-o1-ftun-fix-ksu-v1.0.zip`。
+3. 已有 v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 / v1.2.4 用户升级：运行 `container/upgrade/u2604-upgrade-to-v125.sh`（见 `v1.2.5` Release 的 `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz` 与 [`../container/upgrade/README-UPGRADE.md`](../container/upgrade/README-UPGRADE.md)）；仅修复随机重启可单独安装 `xring-o1-ftun-fix-ksu-v1.0.zip`。
 4. 升级 Droidspaces v7.6.0 前后按顺序预检/迁移：
 
 ```sh

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline simulation test suite for u2604-upgrade-to-v124.sh
-# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, and v1.2.3 mock rootfs trees, verifies dry-run/status
+# Offline simulation test suite for u2604-upgrade-to-v125.sh
+# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, and v1.2.4 mock rootfs trees, verifies dry-run/status
 # make zero mutations, apply upgrades every managed path, idempotent re-apply
 # preserves the backup, rollback restores exact pre-upgrade state, and all
 # sentinel user files / credentials stay byte-identical.
@@ -10,10 +10,10 @@ SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 STAGE_DIR=$(CDPATH='' cd -- "$SELF_DIR/.." && pwd)
 if [ -n "${U2604_UPGRADE_SCRIPT:-}" ]; then
     UPGRADER=$U2604_UPGRADE_SCRIPT
-elif [ -x "$SELF_DIR/u2604-upgrade-to-v124.sh" ]; then
-    UPGRADER="$SELF_DIR/u2604-upgrade-to-v124.sh"
+elif [ -x "$SELF_DIR/u2604-upgrade-to-v125.sh" ]; then
+    UPGRADER="$SELF_DIR/u2604-upgrade-to-v125.sh"
 else
-    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v124.sh"
+    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v125.sh"
 fi
 
 if [ -n "${U2604_UPGRADE_PAYLOAD:-}" ]; then
@@ -72,6 +72,14 @@ check_contains() {
         pass "$desc"
     else
         fail "$desc (missing '$needle')"
+    fi
+}
+check_not_contains() {
+    local desc=$1 file=$2 needle=$3
+    if grep -Fq -- "$needle" "$file"; then
+        fail "$desc (unexpected '$needle')"
+    else
+        pass "$desc"
     fi
 }
 sha_of() { sha256sum -- "$1" | awk '{print $1}'; }
@@ -160,11 +168,14 @@ Description: mock mutter common
 
 EOF
 
-    # libmutter: all prior versions (v1.1.0..v1.2.3) shipped earlier builds
-    # than the v1.2.4 6-patch freeze-hardened libmutter (same ELF/SONAME).
+    # libmutter: v1.1.0..v1.2.3 shipped earlier builds than the v1.2.4
+    # 6-patch freeze-hardened libmutter (same ELF/SONAME); v1.2.4 and v1.2.5
+    # already ship the identical d7e7008e... bytes.
     cp -a -- "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
     chmod 0644 "$root/$MUTTER_REL"
-    printf 'OLD_%s_PRE_V124_LIBMUTTER_MARKER\n' "$version" >> "$root/$MUTTER_REL"
+    if [ "$version" != "v1.2.4" ]; then
+        printf 'OLD_%s_PRE_V124_LIBMUTTER_MARKER\n' "$version" >> "$root/$MUTTER_REL"
+    fi
 
     # Old /opt stacks
     mkdir -p "$root/opt/u2604-panvk"
@@ -236,7 +247,7 @@ EOF
         printf 'Serilog config\n' > "$root/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf"
         printf 'DEBUG=1\n' > "$root/etc/ubuntu2604-kbd.conf"
         printf '[Sleep]\nAllowSuspend=yes\n' > "$root/etc/systemd/sleep.conf.d/99-container.conf"
-        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
             printf '#!/bin/sh\necho old-electron-run\n' > "$root/usr/local/bin/u2604-electron-run"
             chmod 0755 "$root/usr/local/bin/u2604-electron-run"
         fi
@@ -244,17 +255,36 @@ EOF
             printf 'VERSION=1.2.1\nUPGRADED_FROM=v1.2.0\nUPGRADED_AT=2026-12-19T00:00:00Z\n' > "$root/etc/u2604-release"
             chmod 0644 "$root/etc/u2604-release"
         fi
-        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ]; then
+        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
             mkdir -p "$root/usr/local/lib/systemd/system-generators"
             cp -a -- "$P_ROOT/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard" \
                 "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
             chmod 0755 "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
             if [ "$version" = "v1.2.2" ]; then
                 printf 'VERSION=1.2.2\nUPGRADED_FROM=v1.2.1\nUPGRADED_AT=2026-12-24T00:00:00Z\n' > "$root/etc/u2604-release"
-            else
+            elif [ "$version" = "v1.2.3" ]; then
                 printf 'VERSION=1.2.3\nUPGRADED_FROM=v1.2.2\nUPGRADED_AT=2026-12-24T15:00:00Z\n' > "$root/etc/u2604-release"
+            else
+                printf 'VERSION=1.2.4\nUPGRADED_FROM=v1.2.3\nUPGRADED_AT=2026-12-25T00:00:00Z\n' > "$root/etc/u2604-release"
             fi
             chmod 0644 "$root/etc/u2604-release"
+        fi
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+            mkdir -p "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d"
+            cat > "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf" <<'EOF'
+[Service]
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+Environment=MESA_SHADER_CACHE_MAX_SIZE=256M
+Environment=ANLAND_IDLE_KEEPALIVE_MS=3200
+EOF
+            chmod 0644 "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
+        fi
+        if [ "$version" = "v1.2.4" ]; then
+            printf '[Unit]\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nRestart=always\nRestartSec=3\n' \
+                > "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
+            chmod 0644 "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
         fi
     fi
 }
@@ -273,13 +303,13 @@ verify_full_apply() {
     local root=$1 version=$2
     local pre_dir=$3
     local manifest="$P_MANIFEST"
-    local payload_only="$root/var/backups/u2604-upgrade-pre-v124"
+    local payload_only="$root/var/backups/u2604-upgrade-pre-v125"
     local rel typ src dst
 
     # Stacks exact
     local name
     for name in u2604-panvk u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp; do
-        check_tree_equal "/opt/$name exact v1.2.4 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
+        check_tree_equal "/opt/$name exact v1.2.5 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
     done
 
     # Every non-stack, non-mutter manifest entry installed
@@ -309,10 +339,15 @@ verify_full_apply() {
         pass "all payload files/symlinks installed identically"
     fi
 
-    # libmutter guarded upgrade (all prior versions v1.1.0..v1.2.3 differ from v1.2.4)
-    check "libmutter upgraded to v1.2.4 bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
-    check "libmutter .bak-pre-v124 sibling created" test -f "$root/$MUTTER_REL.bak-pre-v124"
-    check "libmutter .bak-pre-v124 matches old pre-upgrade file" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL.bak-pre-v124"
+    # libmutter guarded upgrade: v1.1.0..v1.2.3 differ from the payload; v1.2.4
+    # already ships the identical d7e7008e... build and must be left untouched.
+    check "libmutter matches v1.2.5 payload bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
+    if [ "$version" = "v1.2.4" ]; then
+        check "no .bak-pre-v125 created when libmutter already matches" test ! -e "$root/$MUTTER_REL.bak-pre-v125"
+    else
+        check "libmutter .bak-pre-v125 sibling created" test -f "$root/$MUTTER_REL.bak-pre-v125"
+        check "libmutter .bak-pre-v125 matches old pre-upgrade file" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL.bak-pre-v125"
+    fi
 
     # desktop-session 30-self-heal.conf drop-in
     local sh_rel="etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
@@ -321,11 +356,28 @@ verify_full_apply() {
     check_contains "30-self-heal.conf has Restart=always" "$root/$sh_rel" "Restart=always"
     check_contains "30-self-heal.conf has StartLimitBurst=5" "$root/$sh_rel" "StartLimitBurst=5"
 
+    # v1.2.5 T57 touchpad bridge priority
+    local tp_svc="etc/systemd/system/u2604-touchpad-bridge.service"
+    check "u2604-touchpad-bridge.service installed identically" cmp -s "$P_ROOT/$tp_svc" "$root/$tp_svc"
+    check_contains "u2604-touchpad-bridge.service has Nice=-5" "$root/$tp_svc" "Nice=-5"
+
+    # v1.2.5 T60 GNOME Shell perf-trim drop-in refresh for pre-existing installs
+    if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+        local gs_rel="etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
+        check_contains "T60 drop-in MALLOC_TRIM_THRESHOLD_=1048576" "$root/$gs_rel" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
+        check_contains "T60 drop-in MESA_SHADER_CACHE_MAX_SIZE=2G" "$root/$gs_rel" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
+        check_not_contains "T60 drop-in removed 131072 threshold" "$root/$gs_rel" "131072"
+        check_not_contains "T60 drop-in removed MALLOC_ARENA_MAX" "$root/$gs_rel" "MALLOC_ARENA_MAX"
+        check_not_contains "T60 drop-in removed MALLOC_MMAP_THRESHOLD_" "$root/$gs_rel" "MALLOC_MMAP_THRESHOLD_"
+        check_contains "T60 drop-in kept ANLAND_IDLE_KEEPALIVE_MS=3200" "$root/$gs_rel" "Environment=ANLAND_IDLE_KEEPALIVE_MS=3200"
+        check "T60 drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_rel")" = "644"
+    fi
+
     # Desktop conf preserved
     check "existing /etc/ubuntu2604-desktop.conf preserved" cmp -s "$pre_dir/etc/ubuntu2604-desktop.conf" "$root/etc/ubuntu2604-desktop.conf"
 
     # Stamp
-    check_contains "stamp VERSION=1.2.4" "$root/etc/u2604-release" "VERSION=1.2.4"
+    check_contains "stamp VERSION=1.2.5" "$root/etc/u2604-release" "VERSION=1.2.5"
     check_contains "stamp UPGRADED_FROM=$version" "$root/etc/u2604-release" "UPGRADED_FROM=$version"
     check_contains "stamp has timestamp" "$root/etc/u2604-release" "UPGRADED_AT="
 
@@ -345,8 +397,8 @@ verify_full_apply() {
     # User extensions
     for uuid in "clock-left@u2604" "snappy-swipe@u2604"; do
         check "old user extension $uuid removed from user dir" test ! -e "$root/home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
-        check "old user extension $uuid backed up as .bak-pre-v124" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v124"
-        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v124/extension.js"
+        check "old user extension $uuid backed up as .bak-pre-v125" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v125"
+        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v125/extension.js"
         check "system extension $uuid installed with latest extension.js" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/$uuid/extension.js" "$root/usr/share/gnome-shell/extensions/$uuid/extension.js"
     done
     check "system extension capslock-led@u2604 installed" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js" "$root/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js"
@@ -396,7 +448,7 @@ test_version() {
     # --status
     check "status exits 0" run_upgrader "$out" --status --root "$root"
     check_contains "status detects $version" "$out" "Detected       : $version"
-    check_contains "status reports target v1.2.3" "$out" "Target         : v1.2.4"
+    check_contains "status reports target v1.2.5" "$out" "Target         : v1.2.5"
 
     # --dry-run
     check "dry-run exits 0" run_upgrader "$out" --dry-run --root "$root"
@@ -408,7 +460,7 @@ test_version() {
     check_contains "dry-run --skip-perf-trim honored" "$out2" "skip u2604-perf-trim.sh"
     snapshot_tree "$root" "$snap_after" "" 1
     check "status + dry-run caused 0 rootfs mutations" cmp -s "$snap_before" "$snap_after"
-    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v124"
+    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v125"
 
     # --apply
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
@@ -416,16 +468,16 @@ test_version() {
 
     # --status after upgrade
     check "status after apply exits 0" run_upgrader "$out" --status --root "$root"
-    check_contains "status detects v1.2.3 after apply" "$out" "Detected       : v1.2.4"
+    check_contains "status detects v1.2.5 after apply" "$out" "Detected       : v1.2.5"
     check_contains "status reports backup applied" "$out" "state=applied"
 
     # idempotent second apply -> backup not clobbered
-    local backup="$root/var/backups/u2604-upgrade-pre-v124"
+    local backup="$root/var/backups/u2604-upgrade-pre-v125"
     local backup_snap1="$TMP_ROOT/backup-snap1-$version"
     local backup_snap2="$TMP_ROOT/backup-snap2-$version"
     snapshot_tree "$backup" "$backup_snap1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.4"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.5"
     snapshot_tree "$backup" "$backup_snap2" "" 0
     check "second apply preserved backup untouched" cmp -s "$backup_snap1" "$backup_snap2"
     check "second apply preserved sentinel shadow" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
@@ -442,15 +494,21 @@ test_version() {
         check "rollback restored v1.2.2 release stamp" grep -q '^VERSION=1.2.2$' "$root/etc/u2604-release"
     elif [ "$version" = "v1.2.3" ]; then
         check "rollback restored v1.2.3 release stamp" grep -q '^VERSION=1.2.3$' "$root/etc/u2604-release"
+    elif [ "$version" = "v1.2.4" ]; then
+        check "rollback restored v1.2.4 release stamp" grep -q '^VERSION=1.2.4$' "$root/etc/u2604-release"
     else
         check "rollback removed release stamp" test ! -e "$root/etc/u2604-release"
     fi
-    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ]; then
+    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
         check "rollback kept pre-existing ftun netns systemd generator" test -x "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     else
         check "rollback removed ftun netns systemd generator" test ! -e "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     fi
-    check "rollback removed newly added 30-self-heal.conf" test ! -e "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
+    if [ "$version" = "v1.2.4" ]; then
+        check "rollback kept pre-existing 30-self-heal.conf" test -f "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
+    else
+        check "rollback removed newly added 30-self-heal.conf" test ! -e "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
+    fi
     check "rollback restored shadow bytes" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
     check "rollback restored user extensions" cmp -s "$ref/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js" "$root/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js"
     check "rollback backup state=rolled_back" grep -q '^STATE=rolled_back$' "$backup/state"
@@ -483,11 +541,11 @@ test_guard_and_userns() {
     check_eq "apply with 51.x mutter + probe override exits 0" "0" "$guard_rc"
     check_contains "guard warning printed for mutter 51.x" "$out" "skipping guarded libmutter upgrade"
     check "libmutter target untouched when guard fails" test "$old_mutter_sha" = "$(sha_of "$root/$MUTTER_REL")"
-    check "no .bak-pre-v124 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v124"
+    check "no .bak-pre-v125 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v125"
     check "userns drop-in removed when probe OK" test ! -e "$root/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
-    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v124/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
+    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v125/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
     check "userns tmpfiles removed when probe OK" test ! -e "$root/etc/tmpfiles.d/droidspaces-exec-directories.conf"
-    check_contains "stamp still v1.2.4 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.4"
+    check_contains "stamp still v1.2.5 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.5"
 
     check "rollback after guard/probe test exits 0" bash "$UPGRADER" --rollback --root "$root" >"$out" 2>&1
     local post="$TMP_ROOT/post-guard"
@@ -510,21 +568,117 @@ test_self_heal_replace_and_rollback() {
 
     check "dry-run plans 30-self-heal.conf" bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq '30-self-heal.conf'"
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check "30-self-heal.conf updated to v1.2.4 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
+    check "30-self-heal.conf updated to v1.2.5 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
     check "30-self-heal.conf mode normalized to 0644" test "$(stat -c '%a' "$root/$sh_rel")" = "644"
-    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v124/pre/$sh_rel"
-    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v124/pre/$sh_rel" "Restart=on-failure"
+    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v125/pre/$sh_rel"
+    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v125/pre/$sh_rel" "Restart=on-failure"
 
     local b1="$TMP_ROOT/sh-b1" b2="$TMP_ROOT/sh-b2"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v124" "$b1" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v125" "$b1" "" 0
     check "second apply idempotent" run_upgrader "$out" --apply --root "$root"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v124" "$b2" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v125" "$b2" "" 0
     check "second apply keeps backup intact" cmp -s "$b1" "$b2"
 
     check "rollback exits 0" run_upgrader "$out" --rollback --root "$root"
     local post="$TMP_ROOT/post-selfheal"
     snapshot_tree "$root" "$post" "var/backups" 0
     check "rollback restores original 30-self-heal.conf + mode + libmutter" cmp -s "$pre" "$post"
+}
+
+test_t60_perf_trim_dropin_update_and_rollback() {
+    local root="$TMP_ROOT/mock-t60"
+    local pre="$TMP_ROOT/pre-t60"
+    local out="$TMP_ROOT/out-t60.txt"
+    local gs_sys="etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
+    local gs_usr="home/ubuntu/.config/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
+    case_begin "T60 99-perf-trim.conf update (system + user drop-ins) + rollback"
+
+    make_mock "$root" "v1.2.4"
+    mkdir -p "$root/home/ubuntu/.config/systemd/user/org.gnome.Shell@ubuntu.service.d"
+    cat > "$root/$gs_usr" <<'EOF'
+[Service]
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+Environment=MESA_SHADER_CACHE_MAX_SIZE=256M
+Environment=ANLAND_IDLE_KEEPALIVE_MS=2500
+EOF
+    chmod 0644 "$root/$gs_usr"
+    snapshot_tree "$root" "$pre" "" 0
+
+    check "dry-run plans T60 drop-in update" bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq 'T60 GNOME Shell allocator/cache settings'"
+    check "apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check_contains "system drop-in updated to T60 1 MiB" "$root/$gs_sys" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
+    check_contains "system drop-in updated to 2G shader cache" "$root/$gs_sys" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
+    check_not_contains "system drop-in dropped 131072" "$root/$gs_sys" "131072"
+    check_not_contains "system drop-in dropped MALLOC_ARENA_MAX" "$root/$gs_sys" "MALLOC_ARENA_MAX"
+    check_not_contains "system drop-in dropped MALLOC_MMAP_THRESHOLD_" "$root/$gs_sys" "MALLOC_MMAP_THRESHOLD_"
+    check_contains "system drop-in kept keepalive 3200" "$root/$gs_sys" "Environment=ANLAND_IDLE_KEEPALIVE_MS=3200"
+    check "system drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_sys")" = "644"
+    check_contains "user drop-in updated to T60 1 MiB" "$root/$gs_usr" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
+    check_contains "user drop-in updated to 2G shader cache" "$root/$gs_usr" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
+    check_not_contains "user drop-in dropped 131072" "$root/$gs_usr" "131072"
+    check_contains "user drop-in kept custom keepalive 2500" "$root/$gs_usr" "Environment=ANLAND_IDLE_KEEPALIVE_MS=2500"
+    check "user drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_usr")" = "644"
+
+    local backup="$root/var/backups/u2604-upgrade-pre-v125"
+    check "system drop-in old file backed up" test -f "$backup/pre/$gs_sys"
+    check_contains "system drop-in backup has old 131072" "$backup/pre/$gs_sys" "MALLOC_TRIM_THRESHOLD_=131072"
+    check "user drop-in old file backed up" test -f "$backup/pre/$gs_usr"
+    check_contains "user drop-in backup has old 2500" "$backup/pre/$gs_usr" "ANLAND_IDLE_KEEPALIVE_MS=2500"
+
+    local b1="$TMP_ROOT/t60-b1" b2="$TMP_ROOT/t60-b2"
+    snapshot_tree "$backup" "$b1" "" 0
+    check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.5"
+    snapshot_tree "$backup" "$b2" "" 0
+    check "second apply keeps backup intact" cmp -s "$b1" "$b2"
+
+    check "rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    local post="$TMP_ROOT/post-t60"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "rollback restores exact pre-upgrade tree incl. old drop-ins" cmp -s "$pre" "$post"
+    check_contains "rollback restored old system 131072" "$root/$gs_sys" "MALLOC_TRIM_THRESHOLD_=131072"
+    check_contains "rollback restored old user 2500" "$root/$gs_usr" "ANLAND_IDLE_KEEPALIVE_MS=2500"
+
+    local root2="$TMP_ROOT/mock-t60-useronly"
+    local pre2="$TMP_ROOT/pre-t60-useronly"
+    case_begin "T60 user-only drop-in update + rollback"
+    make_mock "$root2" "v1.2.4"
+    rm -f "$root2/$gs_sys"
+    mkdir -p "$root2/home/ubuntu/.config/systemd/user/org.gnome.Shell@ubuntu.service.d"
+    cat > "$root2/$gs_usr" <<'EOF'
+[Service]
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+Environment=MESA_SHADER_CACHE_MAX_SIZE=256M
+Environment=ANLAND_IDLE_KEEPALIVE_MS=3200
+EOF
+    chmod 0644 "$root2/$gs_usr"
+    snapshot_tree "$root2" "$pre2" "" 0
+    check "apply exits 0 (user-only)" run_upgrader "$out" --apply --root "$root2"
+    check "system drop-in not created when absent" test ! -e "$root2/$gs_sys"
+    check_contains "user-only drop-in updated to T60 1 MiB" "$root2/$gs_usr" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
+    check_contains "user-only drop-in updated to 2G shader cache" "$root2/$gs_usr" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
+    check "rollback exits 0 (user-only)" run_upgrader "$out" --rollback --root "$root2"
+    local post2="$TMP_ROOT/post-t60-useronly"
+    snapshot_tree "$root2" "$post2" "var/backups" 0
+    check "rollback restores exact pre-upgrade tree (user-only)" cmp -s "$pre2" "$post2"
+
+    local root3="$TMP_ROOT/mock-t60-none"
+    local pre3="$TMP_ROOT/pre-t60-none"
+    case_begin "T60 no drop-in no-op"
+    make_mock "$root3" "v1.2.4"
+    rm -f "$root3/$gs_sys"
+    snapshot_tree "$root3" "$pre3" "" 0
+    check "apply exits 0 (no drop-in)" run_upgrader "$out" --apply --root "$root3"
+    check "system drop-in not created" test ! -e "$root3/$gs_sys"
+    check "user drop-in not created" test ! -e "$root3/$gs_usr"
+    check "rollback exits 0 (no drop-in)" run_upgrader "$out" --rollback --root "$root3"
+    local post3="$TMP_ROOT/post-t60-none"
+    snapshot_tree "$root3" "$post3" "var/backups" 0
+    check "rollback restores exact pre-upgrade tree (no drop-in)" cmp -s "$pre3" "$post3"
 }
 
 main() {
@@ -541,8 +695,10 @@ main() {
     test_version "v1.2.1"
     test_version "v1.2.2"
     test_version "v1.2.3"
+    test_version "v1.2.4"
     test_self_heal_replace_and_rollback
     test_guard_and_userns
+    test_t60_perf_trim_dropin_update_and_rollback
     printf '\n================ SUMMARY ================\n'
     printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
     if [ "$FAIL" -gt 0 ]; then

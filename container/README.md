@@ -10,7 +10,7 @@ container/
 ├── u2604-v760-preflight.sh                 # 容器内只读 v7.4.0/v7.6.0 预检
 ├── libgbm-shim/shim.c                      # 38 个 gbm 符号转发垫片（可重编）
 ├── panvk/                                  # 新基线 patches-kbase-20261218/ + 历史 20261208/patches（见 panvk/README.md）
-├── mutter-anland/                          # GNOME 50 主线：5 个干净源码补丁 + 重建脚本（见 mutter-anland/README.md）
+├── mutter-anland/                          # GNOME 50 主线：7 个源码补丁（6 个随发布二进制，第 7 个 A/B 可选）+ 重建脚本（见 mutter-anland/README.md）
 ├── xwayland/                               # GNOME 包装 + xwayland-kbase v1.2.0 包装 + patches-hardening/（见 xwayland/README.md）
 ├── input-bridges/                          # 触控板/磁吸键盘桥接守护、CLI、systemd unit 与单测（见其 README.md）
 ├── powersave/                              # T22 亮熄屏省电闭环守护、CLI、devfreq 钩子与单测（见 powersave/README.md）
@@ -19,7 +19,7 @@ container/
 ├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim、音量同步、electron-run、gpu-diag
 ├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe / caps-lock LED）
 ├── tablet-ux/                              # 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（见其 README.md）
-├── upgrade/                                # v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 → v1.2.4 无损原地升级脚本、离线测试与双语指南（见 README-UPGRADE.md）
+├── upgrade/                                # v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 / v1.2.4 → v1.2.5 无损原地升级脚本、离线测试与双语指南（见 README-UPGRADE.md）
 ├── niri-anland/                            # legacy 对比路线：niri 构建脚本与会话包装
 ├── wine/                                   # setup-wine-dxvk.sh、BUILD-DXVK-BOX64.md、t14-polish/、bin/ 包装、dxvk_probe.c
 └── steam/                                  # 原生 ARM64 Steam 在线安装器 + PanVK 兼容层（见 steam/README.md）
