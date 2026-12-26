@@ -33,8 +33,11 @@ set -uo pipefail
 SRC_TREE="${SRC_TREE:-/home/ubuntu/mutter-anland-build/build-mutter/mutter}"
 BUILD="${BUILD:-$SRC_TREE/obj-aarch64-linux-gnu}"
 BUILT="$BUILD/src/libmutter-18.so.0.0.0"
+BUILT_CLUTTER="$BUILD/clutter/clutter/libmutter-clutter-18.so.0.0.0"
 TARGET="${TARGET:-/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0}"
+TARGET_CLUTTER="${TARGET_CLUTTER:-/usr/lib/aarch64-linux-gnu/mutter-18/libmutter-clutter-18.so.0.0.0}"
 BACKUP="${BACKUP:-/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-u2604}"
+BACKUP_CLUTTER="${BACKUP_CLUTTER:-/opt/u2604-panvk/backup/libmutter-clutter-18.so.0.0.0.pre-u2604}"
 LOG="${LOG:-/var/log/u2604-mutter-rebuild.log}"
 SESSION_USER="${SESSION_USER:-ubuntu}"
 UID_NUM="${UID_NUM:-1000}"
@@ -112,15 +115,16 @@ else
 fi
 
 # ---------------------------------------------------------------- B1. ninja
-say "B1. ninja libmutter-18.so.0.0.0"
-ninja -C "$BUILD" src/libmutter-18.so.0.0.0 || { echo "FATAL: ninja failed"; exit 1; }
-ls -lh "$BUILT"
+say "B1. ninja libmutter-18.so.0.0.0 + libmutter-clutter-18.so.0.0.0"
+ninja -C "$BUILD" src/libmutter-18.so.0.0.0 clutter/clutter/libmutter-clutter-18.so.0.0.0 \
+  || { echo "FATAL: ninja failed"; exit 1; }
+ls -lh "$BUILT" "$BUILT_CLUTTER"
 
 # ---------------------------------------------------------------- B2. libexec check
 say "B2. MUTTER_LIBEXECDIR must be /usr/libexec"
-LIBEXEC=$(strings "$BUILT" | grep -xE '/usr/libexec|/usr/local/libexec' | sort -u)
+LIBEXEC=$(strings "$BUILT" | grep -oE '/usr(/local)?/libexec(/mutter-x11-frames)?' | sort -u)
 echo "libexecdir_candidates=$LIBEXEC"
-if ! printf '%s\n' "$LIBEXEC" | grep -qx '/usr/libexec'; then
+if ! printf '%s\n' "$LIBEXEC" | grep -qE '^/usr/libexec(/mutter-x11-frames)?$'; then
   echo "FATAL: /usr/libexec not baked in — rebuild with --prefix=/usr"
   exit 1
 fi
@@ -134,21 +138,39 @@ done
 [ "$MARK_FAIL" -eq 0 ] || { echo "FATAL: markers missing in built lib"; exit 1; }
 
 # ---------------------------------------------------------------- B4. backup + install
-say "B4. backup + atomic install"
+# Note: keep backups under /opt/u2604-panvk/backup/ (NEVER under /usr/lib/aarch64-linux-gnu/),
+# otherwise ldconfig can repoint libmutter-18.so.0 to a .bak file with matching SONAME.
+say "B4. backup + atomic install (both libmutter-18 and mutter-18/libmutter-clutter-18)"
 mkdir -p "$(dirname "$BACKUP")"
 if [ ! -f "$BACKUP" ]; then
   cp -a "$TARGET" "$BACKUP"; echo "backup created: $BACKUP"
 else
   echo "backup already present: $BACKUP"
 fi
+if [ ! -f "$BACKUP_CLUTTER" ] && [ -f "$TARGET_CLUTTER" ]; then
+  cp -a "$TARGET_CLUTTER" "$BACKUP_CLUTTER"; echo "clutter backup created: $BACKUP_CLUTTER"
+fi
+
+# Stage libmutter-clutter-18 via meson install --no-rebuild so install RPATH
+# (/usr/lib/aarch64-linux-gnu/mutter-18) is rewritten cleanly.
+STAGE_DIR="/tmp/u2604-mutter-stage.$$"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
+DESTDIR="$STAGE_DIR" meson install -C "$BUILD" --no-rebuild --only-changed >/dev/null 2>&1 || true
+STAGED_CLUTTER="$STAGE_DIR/usr/lib/aarch64-linux-gnu/mutter-18/libmutter-clutter-18.so.0.0.0"
+[ -f "$STAGED_CLUTTER" ] || STAGED_CLUTTER="$BUILT_CLUTTER"
 
 cp "$BUILT" "$TARGET.new"  || { echo "FATAL: cp failed"; exit 1; }
-strip --strip-unneeded "$TARGET.new" || { echo "FATAL: strip failed"; exit 1; }
-chmod 0644 "$TARGET.new"
+cp "$STAGED_CLUTTER" "$TARGET_CLUTTER.new" || { echo "FATAL: cp clutter failed"; exit 1; }
+strip --strip-unneeded "$TARGET.new" "$TARGET_CLUTTER.new" || { echo "FATAL: strip failed"; exit 1; }
+chmod 0644 "$TARGET.new" "$TARGET_CLUTTER.new"
 mv -f "$TARGET.new" "$TARGET" || { echo "FATAL: mv failed"; exit 1; }
-ls -lh "$TARGET"
-sha256sum "$TARGET"
-file "$TARGET"
+mv -f "$TARGET_CLUTTER.new" "$TARGET_CLUTTER" || { echo "FATAL: mv clutter failed"; exit 1; }
+rm -rf "$STAGE_DIR"
+ldconfig
+ls -lh "$TARGET" "$TARGET_CLUTTER"
+sha256sum "$TARGET" "$TARGET_CLUTTER"
+file "$TARGET" "$TARGET_CLUTTER"
 
 say "B4b. markers in the INSTALLED library"
 for s in "${MARKERS[@]}"; do

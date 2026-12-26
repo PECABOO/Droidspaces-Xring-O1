@@ -161,6 +161,11 @@ uint32_t align_up_u32(uint32_t value, uint32_t align) {
     return (value + align - 1u) & ~(align - 1u);
 }
 
+bool av1_enabled() {
+    const char* env = std::getenv("U2604_VAAPI_ENABLE_AV1");
+    return env != nullptr && std::strcmp(env, "1") == 0;
+}
+
 bool profile_supported(VAProfile profile) {
     switch (profile) {
         case VAProfileH264ConstrainedBaseline:
@@ -168,8 +173,9 @@ bool profile_supported(VAProfile profile) {
         case VAProfileH264High:
         case VAProfileHEVCMain:
         case VAProfileVP9Profile0:
-        case VAProfileAV1Profile0:
             return true;
+        case VAProfileAV1Profile0:
+            return av1_enabled();
         default:
             return false;
     }
@@ -1720,12 +1726,15 @@ VAStatus vtable_vaQueryConfigProfiles(VADriverContextP ctx,
     if (profile_list == nullptr || num_profiles == nullptr) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    const int count = static_cast<int>(sizeof(kSupportedProfiles) /
+    int out_count = 0;
+    const int total = static_cast<int>(sizeof(kSupportedProfiles) /
                                        sizeof(kSupportedProfiles[0]));
-    for (int i = 0; i < count; ++i) {
-        profile_list[i] = kSupportedProfiles[i];
+    for (int i = 0; i < total; ++i) {
+        if (profile_supported(kSupportedProfiles[i])) {
+            profile_list[out_count++] = kSupportedProfiles[i];
+        }
     }
-    *num_profiles = count;
+    *num_profiles = out_count;
     return VA_STATUS_SUCCESS;
 }
 

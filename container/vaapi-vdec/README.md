@@ -73,7 +73,14 @@ fd、stride、slice_height、`y_offset`/`uv_offset`，供 `ffmpeg -hwaccel vaapi
   slice header 时只改头部位，保留原始 CABAC 载荷位精确不变。
 - **VP9 直接透传**：`build_vp9_packet()` 把 `VASliceDataBufferType` slice 字节
   原样合并送入 `u2604-vdecd`，不合成比特流；按 `frame_type` 标记关键帧。
-- **AV1 Sequence Header OBU 合成**：缺失时按 VA picture parameter 合成并前置。
+- **AV1（默认关闭，实验性 `U2604_VAAPI_ENABLE_AV1=1` 开关）**：stateless VA-API
+  `VADecPictureParameterBufferAV1` 缺少部分强制 Sequence Header 语法位
+  （`enable_restoration`、`enable_warped_motion`、`enable_superres`、
+  `enable_ref_frame_mvs` 等）且 `ffmpeg` `vaapi_av1` 仅传 tile 字节，送入有状态
+  `c2.xring.av1.decoder` 会导致实机色块错解或超时；因此默认仅公开 5 个实机
+  `PSNR=inf` 验证通过的 profile（H.264×3 / HEVC / VP9），让浏览器与 `ffmpeg`
+  对 AV1 自动回落至高速 ARM64 NEON `libdav1d` 软解（无花屏），仅在显式设置
+  `U2604_VAAPI_ENABLE_AV1=1` 时开放实验性 `VAProfileAV1Profile0`。
 
 ## 构建与测试
 

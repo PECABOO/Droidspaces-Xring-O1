@@ -2174,17 +2174,26 @@ bool test_init_queries(VaApi& va, VADisplay dpy) {
     int num_profiles = 0;
     VAStatus st = va.QueryConfigProfiles(dpy, profiles.data(), &num_profiles);
     bool profiles_ok = st == VA_STATUS_SUCCESS &&
-                       max_profiles >= 6 && num_profiles == 6;
+                       max_profiles >= 6 && num_profiles == 5;
     const VAProfile expected[] = {
         VAProfileH264ConstrainedBaseline, VAProfileH264Main, VAProfileH264High,
-        VAProfileHEVCMain, VAProfileVP9Profile0, VAProfileAV1Profile0};
+        VAProfileHEVCMain, VAProfileVP9Profile0};
     for (VAProfile p : expected) {
         if (std::find(profiles.begin(), profiles.begin() + num_profiles, p) ==
             profiles.begin() + num_profiles) {
             profiles_ok = false;
         }
     }
-    check(profiles_ok, "vaQueryConfigProfiles returns 6 supported profiles");
+    if (std::find(profiles.begin(), profiles.begin() + num_profiles,
+                  VAProfileAV1Profile0) != profiles.begin() + num_profiles) {
+        profiles_ok = false;
+    }
+    check(profiles_ok, "vaQueryConfigProfiles returns 5 default profiles (AV1 gated off)");
+
+    VAConfigID av1_denied = VA_INVALID_ID;
+    check(va.CreateConfig(dpy, VAProfileAV1Profile0, VAEntrypointVLD, nullptr,
+                          0, &av1_denied) == VA_STATUS_ERROR_UNSUPPORTED_PROFILE,
+          "AV1 profile rejected when U2604_VAAPI_ENABLE_AV1 unset");
 
     bool entry_ok = true;
     for (VAProfile p : expected) {
@@ -2318,7 +2327,9 @@ int main(int argc, char** argv) {
     test_h264_e2e(va, dpy);
     test_hevc_e2e(va, dpy);
     test_vp9_e2e(va, dpy);
+    setenv("U2604_VAAPI_ENABLE_AV1", "1", 1);
     test_av1_e2e(va, dpy);
+    unsetenv("U2604_VAAPI_ENABLE_AV1");
     test_stress(va, dpy);
     test_persistent_preexport(va, dpy);
     test_sync_eos_recovery(va, dpy);
