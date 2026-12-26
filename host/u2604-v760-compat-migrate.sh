@@ -3,7 +3,7 @@
 # keeps a Droidspaces-Xring-O1 v1.2.0 container working on BOTH v7.4.0 and
 # v7.6.0.
 #
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # What it fixes (see ../v760-compat-report.md for the audit behind each one):
 #   * writes an explicit `unprivileged=0` (v7.6.0 manages the key; v7.4.0

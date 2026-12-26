@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # Offline unit/integration test for u2604-vpn-sync.sh.
 #
 # A fake iproute2 keeps link/addr/rule/route state in files and implements

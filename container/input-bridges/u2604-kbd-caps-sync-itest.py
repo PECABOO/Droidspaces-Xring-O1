@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Integration test for host->container Caps Lock sync in u2604-kbd-bridge.
 
 Starts the real bridge binary with private temp sockets and verifies the

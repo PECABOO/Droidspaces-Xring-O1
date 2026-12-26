@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # u2604-tablet-ux-polish.sh — reversible Ubuntu 26.04 / GNOME 50 tablet UX polish
 #

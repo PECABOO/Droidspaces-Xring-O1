@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # Offline unit tests for u2604-sched-tune.sh (PC only, fake sysfs/procfs).
 #
 # Covers: perf/balanced tiers, hispeed clamping, save-once/restore, thermal

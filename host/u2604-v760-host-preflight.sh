@@ -3,7 +3,7 @@
 # Droidspaces app updates itself to v7.6.0 on a Droidspaces-Xring-O1 v1.2.0
 # device (Xiaomi Pad 7 Ultra / XRING O1, KernelSU + v1.2.6-antibrick LKM).
 #
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # It never writes, never signals any process and never touches adb or the
 # tablet. Every check prints PASS / WARN / INFO and the script exits non-zero

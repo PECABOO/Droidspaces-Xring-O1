@@ -158,6 +158,6 @@ This project stands on the public work below. Undeclared-license repositories ar
 
 ## License
 
-- Original repository code and docs: **GPL-3.0** (see [`LICENSE`](LICENSE)).
-- Third-party patches retain their upstream licenses: kernel patch (sysvipc kABI) `GPL-3.0-only`, mutter patches `GPL-2.0-or-later`, Mesa/Xwayland patches `MIT`, xwayland-satellite-related `MPL-2.0`; see [`LICENSES.md`](LICENSES.md) for the per-path map.
+- Original repository code, scripts, and docs: **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** — a source-available MIT-style license excluding Anthropic / Claude and its affiliates (see [`LICENSE`](LICENSE)).
+- Third-party patches and copyleft-derived components retain their upstream licenses: kernel patch (sysvipc kABI) `GPL-3.0-only`, mutter patches `GPL-2.0-or-later`, Mesa/Xwayland patches `MIT`, `host/frametime-observer/**` and `container/gnome-extensions/**` `GPL-3.0` (GNOME Shell JS extensions importing GNOME Shell internal GPL-2.0+ modules/APIs retain GPL compatibility), xwayland-satellite-related `MPL-2.0`; see [`LICENSES.md`](LICENSES.md) for the per-path map.
 - Full disclaimer: [`DISCLAIMER.md`](DISCLAIMER.md). Issues and PRs welcome; please include `uname -r`, `droidspaces version`, and `kernel/verify-kernel-artifact.py` output.

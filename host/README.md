@@ -12,6 +12,7 @@ host/
 ├── container.config.template       # v1.2.1 脱敏配置模板（unprivileged=0、enable_hw_access=1）
 ├── gpufreq-boost/                  # u2604-gpufreq-boostd v3.4（T58 前台低延迟升频 + T67 4200 DDR/MID/warm pre-cap + SoC/电池滞回热保护）源码 + 容器内 CLI
 ├── frametime-observer/             # u2604-frametime（T63 只读 Android 17 Surface::hook_queueBuffer eBPF 帧时间 p50/p95/p99 观测器，GPL-3.0）源码 + 构建脚本
+├── vdec-bridge/                    # T74 Phase 1 XRING O1 跨容器零拷贝 DMA-BUF 硬解桥（MIT + NO CLAUDE / MITNC-1.0 / LicenseRef-MITNC-1.0）源码 + 构建/测试脚本
 └── ksu-module/u2604_mali_host/     # KernelSU 一键模块 v1.2.5（versionCode=1250，见其 README.md）
     ├── module.prop / customize.sh / service.sh / post-fs-data.sh / sepolicy.rule / system.prop
     ├── tests/                      # T34 PC 侧离线单测/集成测试（空转、门控、息屏限频、T19 回归）
@@ -142,3 +143,13 @@ adb shell su -c 'sh /data/local/tmp/u2604-rootfs-snapshot.sh rollback latest'
 | 默认坐标 | 容器 `ubuntu2604`；镜像 `/data/local/Droidspaces/Containers/ubuntu2604/rootfs.img`；快照根 `/data/local/Droidspaces/Snapshots/ubuntu2604/`（可用 `CTR`/`IMG`/`SNAP_ROOT` 覆盖） |
 
 > PC 侧离线冒烟：把 `IMG` 与 `SNAP_ROOT` 指到 `/tmp` 下的小型稀疏文件即可跑完整 create → list → verify → rollback。全仓离线门禁见 [`../scripts/README.md`](../scripts/README.md)。
+
+## 6. `vdec-bridge/` 跨容器零拷贝 DMA-BUF 硬解桥
+
+[`vdec-bridge/README.md`](vdec-bridge/README.md) 记录 T74 Phase 1 的 XRING O1 硬解桥
+（Android `c2.xring.*` + `AImageReader` → `AF_UNIX` `SCM_RIGHTS` → 容器内 `mmap` NV12
+DMA-BUF）。默认 `--isolate 1` 为每个会话派生独立 worker 进程，规避 Android 17
+libmediandk ashmem fd 滞留，并在 worker 退出时由内核回收全部解码资源；文档包含线协议、
+构建 / 152 项 host 集成测试方法，以及实机数据（1080p60 AVC 434.8 FPS、4K120 HEVC
+167–173 FPS 约 41% 单核综合 CPU、720p60 VP9 491.9 FPS、12 轮 parent 6 fds / 1 线程 /
+0 增长）。仓库只含源码与脚本，不提交 ELF 产物。

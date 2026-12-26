@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # u2604-host-gate.sh -- container-lifecycle gate for the host daemons.
 #
 # While ubuntu2604 is NOT running there is no reason for the keyboard,

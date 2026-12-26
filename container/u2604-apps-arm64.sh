@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # =============================================================================
 # u2604-apps-arm64.sh — the 10 ARM64 non-Snap applications
 #

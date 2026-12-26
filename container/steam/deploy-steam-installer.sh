@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # deploy-steam-installer.sh — 把 Steam 一键安装器（正常脚本图标）部署到容器系统与桌面
 #
 # 用途：在制作公开 rootfs 镜像或全新部署容器时（容器内以 root 运行），把

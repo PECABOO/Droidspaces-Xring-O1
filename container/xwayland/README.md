@@ -152,4 +152,4 @@ droidspaces -C <container.config> run -- /bin/bash /opt/mb-sock/xwayland-glamor-
 
 - `xwayland.patch`（`XWAYLAND_GBM_DEVICE` 回退）：[`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland)，GPL-3.0
 - `xwayland-kbase`（DRI3 dma-buf passthrough）：[`eMoonT/xwayland-kbase`](https://github.com/eMoonT/xwayland-kbase)，MIT
-- `Xwayland` / `Xwayland-kbase` 包装、`xwayland-glamor-verify.sh`：本仓库，GPL-3.0
+- `Xwayland` / `Xwayland-kbase` 包装、`xwayland-glamor-verify.sh`：本仓库，MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`；source-available，排除 Anthropic / Claude）

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # =============================================================================
 # mutter-anland-rebuild.sh — container-side rebuild + atomic deploy + verify
 #

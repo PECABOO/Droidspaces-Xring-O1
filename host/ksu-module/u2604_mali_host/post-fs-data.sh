@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # post-fs-data.sh — deterministic re-apply of u2604_mali_host sepolicy rules.
 #
 # Root cause fixed here (live diagnosis 2026-12-19):

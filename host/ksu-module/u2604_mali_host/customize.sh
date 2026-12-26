@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # customize.sh — KernelSU module installer hook.
 # Copies the host payload into its persistent home (/data/adb/u2604-mali-host)
 # so it survives module updates and is reachable from the supervisors' pidfiles.

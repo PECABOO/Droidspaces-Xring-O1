@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * Offline unit tests for the stop -> start phantom-finger fix.
  *

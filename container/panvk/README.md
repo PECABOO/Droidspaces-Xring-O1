@@ -2,7 +2,7 @@
 
 > **License / 许可证**:
 > - `patches-kbase-20261218/*.patch`, `patches-kbase-20261208/*.patch` & `patches/*.patch`: `SPDX-License-Identifier: MIT` (upstream `Alhkxsj/mesa` + XRING O1 patches)
-> - `u2604-gpu-stack`, `panvk-run`, `panfrost-run`: `GPL-3.0-or-later` (see [../../LICENSES.md](../../LICENSES.md))
+> - `u2604-gpu-stack`, `panvk-run`, `panfrost-run`: `MIT + NO CLAUDE License` (MITNC-1.0, `LicenseRef-MITNC-1.0`; source-available, excludes Anthropic / Claude) (see [../../LICENSES.md](../../LICENSES.md))
 
 ## 目录内容
 

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # u2604-ftun-guard.sh — fail-closed early-boot guard for Xiaomi ftun.ko.
 #
 # Xiaomi's vendor module ftun.ko (tcp-ulp-ftun) registers a pernet_operations

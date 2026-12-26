@@ -4,7 +4,7 @@
 # rootfs for Droidspaces, apply the official post_extract_fixes.sh, point apt
 # at a configurable mirror, write the container config, and start the container.
 #
-# v7.6.0-compatible update (SPDX-License-Identifier: GPL-3.0-or-later):
+# v7.6.0-compatible update (SPDX-License-Identifier: LicenseRef-MITNC-1.0):
 #   * accepts BOTH the v7.4.0 and the v7.6.0 post_extract_fixes.sh. The v7.6.0
 #     script runs inside the app's rootfs_jail and takes a machine-id argument
 #     (it no longer reads /proc or runs anything from the archive); the old

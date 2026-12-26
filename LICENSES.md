@@ -1,6 +1,6 @@
 # 许可对照表 / Per-path license map
 
-本仓库整体以 **GPL-3.0** 发布（见 [`LICENSE`](LICENSE)），但其中包含**第三方补丁文件**与**上游参考**：补丁文件**不适用**本仓库的 GPL-3.0，而是继续遵循其上游许可。逐目录对照如下。
+本仓库**原创代码、工具、脚本与文档**以 **MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`，基于 MIT 的 source-available 许可，排除 Anthropic / Claude 及其关联方）** 发布，全文见 [`LICENSE`](LICENSE)。但以下路径**不适用** MITNC-1.0，而是继续遵循其各自上游或兼容许可：**第三方补丁文件**（Mesa/Xwayland `MIT`、mutter `GPL-2.0-or-later`、GKI kABI `GPL-3.0-only`）、**上游 GPL-3.0 衍生目录**（`host/frametime-observer/`），以及因导入 GNOME Shell 内部 GPL-2.0+ 模块/API 而保留 GPL 兼容性的 `container/gnome-extensions/`（`GPL-3.0`）。逐目录对照如下。
 
 ## 一、仓库内路径 → 上游 → 许可 → 范围
 
@@ -9,28 +9,38 @@
 | `container/panvk/patches-kbase-20261218/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) `main@1d45bee2` / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.1+ 基线的 6 个 PanVK/Native Panfrost 补丁（0001–0003 重基补丁 + 0004–0006 T64 clean-room 补丁）；随 Mesa 以 MIT 分发，已带 SPDX 头 |
 | `container/panvk/patches-kbase-20261208/*.patch`、`container/panvk/patches/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.0 历史基线 12 补丁与 v1.1.0 早期 5 补丁（保留作历史对照）；已带 SPDX 头 |
 | `container/xwayland/patches-hardening/*.patch` | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) `v1.2.0`（`5be94cc4`）/ [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | **MIT** | v1.2.1 的 2 个审计加固补丁（`CloseScreen` 清理、AFBC pitch 越界等）；已带 SPDX 头 |
-| `container/xwayland/`（`Xwayland`、`Xwayland-kbase`、`xwayland-glamor-verify.sh`） | 本仓库原创；上游 `eMoonT/xwayland-kbase`（MIT）与 `SuperTurtleDev/anland`（GPL-3.0）单独构建，不随仓分发 | **GPL-3.0** | 启动包装与验证脚本 |
-| `container/panvk/`（`u2604-gpu-stack`、`panvk-run`、`panfrost-run`、`README.md`） | 本仓库原创 | **GPL-3.0-or-later** | 容器内 GPU 栈切换与隔离运行包装（默认关闭 MTK-only PanVK powerd/sysfs 探测） |
+| `container/xwayland/`（`Xwayland`、`Xwayland-kbase`、`xwayland-glamor-verify.sh`） | 本仓库原创；上游 `eMoonT/xwayland-kbase`（MIT）与 `SuperTurtleDev/anland`（GPL-3.0）单独构建，不随仓分发 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 启动包装与验证脚本 |
+| `container/panvk/`（`u2604-gpu-stack`、`panvk-run`、`panfrost-run`、`README.md`） | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器内 GPU 栈切换与隔离运行包装（默认关闭 MTK-only PanVK powerd/sysfs 探测） |
 | `container/mutter-anland/*.patch` | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)（基于 Ubuntu 26.04 `50.1-0ubuntu2.5`） | **GPL-2.0-or-later** | 对 mutter 的 7 个 `u2604-*` 补丁，沿用 mutter 许可 |
-| `container/niri-anland/*`（`config.kdl`、`ubuntu2604-desktop-session`、`build-*.sh`） | 本仓库原创（受 [YaLTeR/niri](https://github.com/YaLTeR/niri) 配置格式影响） | **GPL-3.0** | legacy 对比路线脚本 |
-| `container/input-bridges/*` | 本仓库原创（部分文件带 `GPL-3.0-or-later` SPDX 头） | **GPL-3.0** | 容器侧触控板/键盘桥接守护、CLI、协议/状态机头（含 3-finger 原始 MT 协议头 `u2604_tp_{proto,raw,mt,3fg}.h`）、systemd unit 与单测（无二进制） |
-| `container/powersave/*` | 本仓库原创 | **GPL-3.0** | T22 亮熄屏省电闭环守护、CLI、`devfreq` 钩子与离线单测 |
-| `container/perf-trim/*`（`u2604-perf-profile.sh`、`u2604-perf-trim.sh`、`README.md`） | 本仓库原创 | **GPL-3.0** | T35 只读采样器与可回滚 RAM/CPU/GPU 裁剪套件（快照目录 `/var/lib/u2604-perf-trim/`） |
-| `container/kbuild-tools/*` | 本仓库原创；目标 GKI 6.18 内核源码为 GPL-2.0（不随仓库分发） | **GPL-3.0** | 容器内 ARM64 模块编译与 `kCFI`/`BTI`/`MODVERSIONS` 静态审计工具 |
-| `container/desktop-config/*` | 本仓库原创 | **GPL-3.0** | 会话入口（含 MTK profile 关闭）、PipeWire 48 kHz、PAM、udev、Chromium、`fstrim`、音量同步、`u2604-electron-run`、`u2604-gpu-diag`（`--tips` 与 caps 审计）、`xring-card0.sh` |
-| `container/gnome-extensions/*`（`android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604`、`capslock-led@u2604`） | 本仓库原创 | **GPL-3.0** | 自研 GNOME Shell 50 `@u2604` 扩展源码（不收录第三方扩展） |
-| `container/tablet-ux/*`（`u2604-tablet-ux-polish.sh`、`README.md`） | 本仓库原创（受 [Huabin1010/dagu-mainline-linux](https://github.com/Huabin1010/dagu-mainline-linux)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline)、[yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline) 等社区思路启发，未复制其代码） | **GPL-3.0-or-later**（带 SPDX 头） | 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（字体、Chromium、触控板对账、dconf/书签） |
-| `container/wine/t14-polish/*`、`container/wine/*` | 本仓库原创（Wine/Hangover/DXVK/Box64 为独立上游） | **GPL-3.0** | Hangover/Wine CJK、HiDPI、音频注册表模板、启动包装、`dxvk_probe.c` 与 72 项离线测试（无 `.exe`） |
-| `container/steam/*`（`u2604-install-steam`、`steam-panvk`、`deploy-steam-installer.sh`、`compat-hangover/*`） | 本仓库原创（零 Valve 闭源二进制分发） | **GPL-3.0-or-later** | 运行时从 Valve 官方 CDN 拉取并按官方 manifest 校验，图标从官方解压包本地提取 |
-| `container/u2604-v760-preflight.sh`、`container/setup-mali-stack.sh`、`container/u2604-*.sh` | 本仓库原创 | **GPL-3.0** | 容器预检、GPU 栈安装、本地化与应用安装脚本 |
-| `host/u2604-v760-*.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-host-gate.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-fps-lock.sh` | 本仓库原创（带 `GPL-3.0-or-later` SPDX 头） | **GPL-3.0-or-later** | Droidspaces v7.6.0 宿主预检/迁移、容器生命周期门控与可逆刷新率锁定 |
-| `host/gpufreq-boost/*` | 本仓库原创 | **GPL-3.0** | XRING O1 GPU/DDR/L3 按需升频守护 v3.4（T58/T67 + SoC/电池滞回 fail-closed 热保护、`--root` 离线测试）与容器 CLI |
+| `container/niri-anland/*`（`config.kdl`、`ubuntu2604-desktop-session`、`build-*.sh`） | 本仓库原创（受 [YaLTeR/niri](https://github.com/YaLTeR/niri) 配置格式影响） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | legacy 对比路线脚本 |
+| `container/mutter-anland/`（`mutter-anland-rebuild.sh`、`prepare-source.sh`、`README.md`） | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | mutter 构建/准备脚本与说明（同目录 `*.patch` 另行保留 `GPL-2.0-or-later`） |
+| `container/input-bridges/*` | 本仓库原创（部分文件带 `LicenseRef-MITNC-1.0` SPDX 头） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器侧触控板/键盘桥接守护、CLI、协议/状态机头（含 3-finger 原始 MT 协议头 `u2604_tp_{proto,raw,mt,3fg}.h`）、systemd unit 与单测（无二进制） |
+| `container/powersave/*` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | T22 亮熄屏省电闭环守护、CLI、`devfreq` 钩子与离线单测 |
+| `container/perf-trim/*`（`u2604-perf-profile.sh`、`u2604-perf-trim.sh`、`README.md`） | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | T35 只读采样器与可回滚 RAM/CPU/GPU 裁剪套件（快照目录 `/var/lib/u2604-perf-trim/`） |
+| `container/kbuild-tools/*` | 本仓库原创；目标 GKI 6.18 内核源码为 GPL-2.0（不随仓库分发） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器内 ARM64 模块编译与 `kCFI`/`BTI`/`MODVERSIONS` 静态审计工具 |
+| `container/desktop-config/*` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 会话入口（含 MTK profile 关闭）、PipeWire 48 kHz、PAM、udev、Chromium、`fstrim`、音量同步、`u2604-electron-run`、`u2604-gpu-diag`（`--tips` 与 caps 审计）、`xring-card0.sh` |
+| `container/gnome-extensions/*`（`android-brightness@u2604`、`clock-left@u2604`、`snappy-swipe@u2604`、`capslock-led@u2604`） | 本仓库原创 | **GPL-3.0** | 自研 GNOME Shell 50 `@u2604` 扩展源码（不收录第三方扩展）；这些 JS 扩展导入 GNOME Shell 内部 GPL-2.0+ 模块/API，保留 GPL-3.0 分类与 GPL-2.0-or-later 兼容性，不转为 MITNC-1.0 |
+| `container/tablet-ux/*`（`u2604-tablet-ux-polish.sh`、`README.md`） | 本仓库原创（受 [Huabin1010/dagu-mainline-linux](https://github.com/Huabin1010/dagu-mainline-linux)、[yzddmr6/xiaomipad-6pro-mainline](https://github.com/yzddmr6/xiaomipad-6pro-mainline)、[yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline) 等社区思路启发，未复制其代码） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)**（带 SPDX 头） | 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（字体、Chromium、触控板对账、dconf/书签） |
+| `container/wine/t14-polish/*`、`container/wine/*` | 本仓库原创（Wine/Hangover/DXVK/Box64 为独立上游） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | Hangover/Wine CJK、HiDPI、音频注册表模板、启动包装、`dxvk_probe.c` 与 72 项离线测试（无 `.exe`） |
+| `container/steam/*`（`u2604-install-steam`、`steam-panvk`、`deploy-steam-installer.sh`、`compat-hangover/*`） | 本仓库原创（零 Valve 闭源二进制分发） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 运行时从 Valve 官方 CDN 拉取并按官方 manifest 校验，图标从官方解压包本地提取 |
+| `container/u2604-v760-preflight.sh`、`container/setup-mali-stack.sh`、`container/u2604-*.sh`、`container/upgrade/*` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器预检、GPU 栈安装、本地化、升级与应用安装脚本 |
+| `host/u2604-v760-*.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-host-gate.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-fps-lock.sh` | 本仓库原创（带 `LicenseRef-MITNC-1.0` SPDX 头） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | Droidspaces v7.6.0 宿主预检/迁移、容器生命周期门控与可逆刷新率锁定 |
+| `host/gpufreq-boost/*` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | XRING O1 GPU/DDR/L3 按需升频守护 v3.4（T58/T67 + SoC/电池滞回 fail-closed 热保护、`--root` 离线测试）与容器 CLI |
 | `host/frametime-observer/*` | 基于 [shadow3aaa/frame-analyzer-ebpf](https://github.com/shadow3aaa/frame-analyzer-ebpf) (`741f922`, GPL-3.0) + 本仓库原创只读 CLI | **GPL-3.0** | T63 Android 17 `Surface::hook_queueBuffer` 只读 eBPF 帧时间 p50/p95/p99 观测器源码与构建脚本（保留上游 `LICENSE`/`NOTICES`） |
-| `host/ksu-module/u2604_mali_host/*` | 本仓库原创（脚本带 `GPL-3.0-or-later` SPDX 头；Release 内可选 USB 串口 `.ko` 来自 Linux GPL-2.0） | **GPL-3.0** | KernelSU 宿主模块 v1.2.1（`versionCode=1210`）源码、4 个自研守护 C 源码、3-finger 触控板协议头、`system.prop`/`sepolicy.rule`（3 条最小 allow）与单测（无 ELF / `.ko`；**不含**第三方 `u2604-mali-bridge` / `vkbridge-server` / 旧 `supervisor.sh`） |
-| `host/install-droidspaces.sh`、`host/create-ubuntu2604.sh`、`host/u2604-rootfs-snapshot.sh`、`host/container.config.template` | 本仓库原创 | **GPL-3.0** | 宿主安装、容器创建、快照回滚与脱敏配置模板 |
+| `host/vdec-bridge/*` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | T74 Phase 1 XRING O1 跨容器零拷贝 DMA-BUF 硬解桥源码、协议头、构建与 152 项测试脚本（所有源文件带 `LicenseRef-MITNC-1.0` SPDX 头；不提交 ELF） |
+| `host/ksu-module/u2604_mali_host/*` | 本仓库原创（脚本带 `LicenseRef-MITNC-1.0` SPDX 头；Release 内可选 USB 串口 `.ko` 来自 Linux GPL-2.0） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | KernelSU 宿主模块 v1.2.1（`versionCode=1210`）源码、4 个自研守护 C 源码、3-finger 触控板协议头、`system.prop`/`sepolicy.rule`（3 条最小 allow）与单测（无 ELF / `.ko`；**不含**第三方 `u2604-mali-bridge` / `vkbridge-server` / 旧 `supervisor.sh`） |
+| `host/install-droidspaces.sh`、`host/create-ubuntu2604.sh`、`host/u2604-rootfs-snapshot.sh`、`host/container.config.template` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 宿主安装、容器创建、快照回滚与脱敏配置模板 |
 | `kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch` | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) 发布的 GKI kABI 补丁 | **GPL-3.0-only** | 把新字段搬进 `task_struct` 空洞以保持 CRC 零漂移；已带 SPDX 头 |
-| `scripts/verify-repo.sh`、`repro/*`、`tests/*`、`docs/*`、`docs/guides/*`、`README*.md`、`LICENSES.md`、`ACKNOWLEDGEMENTS.md`、`DISCLAIMER.md` | 本仓库原创 | **GPL-3.0** | 离线门禁、复现实验、测试夹具与文档（含 sanitized 副本） |
-| `kernel/` 其余文件、`host/` 其余文件、`container/niri-anland/` 等其余目录 | 本仓库原创；仅参考第三方流程，未复制其代码 | **GPL-3.0** | 历史直刷内核工具、宿主脚本与其余原创内容 |
+| `scripts/verify-repo.sh`、`repro/*`、`tests/*`、`docs/*`、`docs/guides/*`、`README*.md`、`LICENSES.md`、`ACKNOWLEDGEMENTS.md`、`DISCLAIMER.md` | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 离线门禁、复现实验、测试夹具与文档（含 sanitized 副本） |
+| `kernel/` 其余文件、`host/` 其余文件、`container/` 其余原创目录 | 本仓库原创；仅参考第三方流程，未复制其代码 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 历史直刷内核工具、宿主脚本与其余原创内容 |
+
+### 保留上游 / copyleft 许可的路径（不转换为 MITNC-1.0）
+
+- `host/frametime-observer/**` — **GPL-3.0**（源自 `shadow3aaa/frame-analyzer-ebpf`，保留上游 `LICENSE` / `NOTICES` 原样不动）
+- `container/mutter-anland/*.patch` — **GPL-2.0-or-later**（GNOME/mutter 补丁）
+- `kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch` — **GPL-3.0-only**（`ravindu644/Droidspaces-OSS` 发布的 kABI 补丁）
+- `container/panvk/patches*/*.patch`、`container/xwayland/patches-hardening/*.patch` — **MIT**（Mesa / Xwayland 上游补丁）
+- `container/gnome-extensions/**` — **GPL-3.0**（GNOME Shell 50 JS 扩展导入 GNOME Shell 内部 GPL-2.0+ 模块/API，保留 GPL 兼容性；不转为 MITNC-1.0）
 
 ## 二、上游依赖、Release 载荷与调研参考（不随源码仓分发）
 

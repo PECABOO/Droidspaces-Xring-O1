@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # service.sh — KernelSU late_start service stage (runs once /data is mounted and the
 # framework is up, i.e. when /dev/mali0 and the input devices already exist).
 #

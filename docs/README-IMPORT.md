@@ -227,7 +227,7 @@ Apply the settings from `container.config.template` to `/data/local/Droidspaces/
 
 ## 7. Open-Source Licenses & Attribution / 开源许可归属
 
-The project's own scripts and patches are released under **GPL-3.0** (third-party patches follow their upstream licenses: Mesa MIT, mutter GPL-2.0-or-later). Each packaged component's license text is preserved inside the rootfs at `/usr/share/doc/<pkg>/copyright` (and `/usr/share/common-licenses/`).
+The project's own scripts, tools, and docs are released under **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`; source-available, excludes Anthropic / Claude)** (see `LICENSE` and `LICENSES.md`); third-party patches and copyleft-derived paths follow their upstream licenses (Mesa/Xwayland patches MIT, mutter patches GPL-2.0-or-later, kernel kABI patch GPL-3.0-only, `host/frametime-observer/**` and `container/gnome-extensions/**` GPL-3.0). Each packaged component's license text is preserved inside the rootfs at `/usr/share/doc/<pkg>/copyright` (and `/usr/share/common-licenses/`).
 
 | Component | License | Upstream / Notes |
 |---|---|---|
@@ -237,8 +237,8 @@ The project's own scripts and patches are released under **GPL-3.0** (third-part
 | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) | MIT / X11 | `xwayland-kbase 1.2.0-b8025da` hardened build |
 | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter) & [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | GPL-2.0-or-later / GPL-3.0 | GNOME 50 `mutter-anland` 50.1 + 5 `u2604-*` patches + Anland display pipe |
 | [AndreRH/hangover](https://github.com/AndreRH/hangover), [doitsujin/dxvk](https://github.com/doitsujin/dxvk), [ptitSeb/box64](https://github.com/ptitSeb/box64) | LGPL-2.1 / Zlib / MIT | Wine Hangover 11.16, DXVK 2.7.1 / 3.2.1 `arm64ec`, Box64 `v0.4.5 c1e220fd6` |
-| `container/steam/*` (`u2604-install-steam`, `steam-panvk`, `compat-hangover`) | GPL-3.0-or-later | Original online installer scripts; zero Valve binaries bundled |
-| `kbd-grab`, `touchpad-bridge`, `gpufreq-boost`, `powersave`, `fps-lock`, `wine-polish` | GPL-3.0 | Original host/container daemons & scripts (`PECABOO/Droidspaces-Xring-O1`) |
+| `container/steam/*` (`u2604-install-steam`, `steam-panvk`, `compat-hangover`) | MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`) | Original online installer scripts; zero Valve binaries bundled |
+| `kbd-grab`, `touchpad-bridge`, `gpufreq-boost`, `powersave`, `fps-lock`, `wine-polish` | MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`) | Original host/container daemons & scripts (`PECABOO/Droidspaces-Xring-O1`) |
 | [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) | **Undeclared (未声明)** — **NOT bundled** | Referenced only for `anland-consumer-compat-5.19.apk` (user-installed on host); all undeclared third-party bridge components are **excluded** from v1.2.1 archives |
 | Ubuntu 26.04.1 LTS packages | See `/usr/share/doc/<pkg>/copyright` | System, GNOME 50, PipeWire, Flatpak, and open-source desktop apps |
 

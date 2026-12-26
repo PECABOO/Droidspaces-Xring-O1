@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604-kbd-led-unit - unit test for the Caps Lock LED paths in
  * u2604-kbd-grabd.c.

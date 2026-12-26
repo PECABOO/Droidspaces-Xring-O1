@@ -2,6 +2,8 @@
 
 本项目能够跑通，绝大部分功劳属于下列公开工作。本文件是完整清单；许可对照见 [`LICENSES.md`](LICENSES.md)，排障与新组件说明见 [`docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md) 与 [`docs/MAINTAINER-GUIDE.md`](docs/MAINTAINER-GUIDE.md)。
 
+本仓库原创代码、工具、脚本与文档采用 **MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`，基于 MIT 的 source-available 许可，排除 Anthropic / Claude 及其关联方）**（见 [`LICENSE`](LICENSE) 与 [`LICENSES.md`](LICENSES.md)）；下表列出的第三方项目及其上游/copyleft 许可保持不变。
+
 > 说明：标注「未声明 / 无许可」的仓库仅作思路、事实或接口参考，**未复制其代码**；仅引用其发布产物链接时也不随本仓库分发二进制。
 
 ## 一、容器、内核与 Root 生态

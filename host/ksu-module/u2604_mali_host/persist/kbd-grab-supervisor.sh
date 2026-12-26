@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # u2604 Android host keyboard-grab supervisor.
 #
 # Keeps /data/adb/u2604-mali-host/u2604-kbd-grabd alive in the root cgroup with

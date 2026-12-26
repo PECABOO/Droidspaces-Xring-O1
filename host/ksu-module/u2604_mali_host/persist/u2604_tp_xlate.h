@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604_tp_xlate.h - pure libinput -> mutter protocol translation helpers.
  *

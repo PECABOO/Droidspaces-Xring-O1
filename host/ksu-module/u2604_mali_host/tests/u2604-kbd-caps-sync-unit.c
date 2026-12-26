@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604-kbd-caps-sync-unit - unit test for the bidirectional Caps Lock sync
  * between HyperOS and the Ubuntu container (u2604-kbd-grabd.c).

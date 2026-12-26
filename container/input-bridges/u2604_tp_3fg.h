@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604_tp_3fg.h - low-latency 3-finger swipe recognizer for raw MT frames.
  *

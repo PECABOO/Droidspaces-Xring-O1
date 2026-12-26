@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # steam-panvk — 在 Xiaomi Pad 7 Ultra / ubuntu2604 桌面上启动可见的 Steam 登录/主窗口
 #
 # 设计要点（均为实测结论）：

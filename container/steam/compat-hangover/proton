@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # u2604 Hangover compatibility tool — minimal Proton-compatible entry point.
 # Steam invokes: <tool>/proton <verb> <args...>
 # Verbs: run, waitforexitandrun, runinprefix, waitforexitandruninprefix,

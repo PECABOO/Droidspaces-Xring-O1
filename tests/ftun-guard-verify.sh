@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # ftun-guard-verify.sh — deterministic offline test suite for:
 #   1. host/ksu-module/u2604_mali_host/persist/u2604-ftun-guard.sh
 #   2. container/desktop-config/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard

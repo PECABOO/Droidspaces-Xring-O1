@@ -2,7 +2,7 @@
 # ubuntu2604-desktop-session — v1.2.0 GNOME/mutter-anland session entry for the
 # Droidspaces ubuntu2604 container.
 #
-# v7.6.0-compatible update (SPDX-License-Identifier: GPL-3.0-or-later):
+# v7.6.0-compatible update (SPDX-License-Identifier: LicenseRef-MITNC-1.0):
 #   * before the Anland wait, the script re-runs /usr/local/sbin/xring-card0.sh
 #     once. On v7.6.0 the container may still be privileged (this stack's
 #     normal case) and the node is already there; if the container was

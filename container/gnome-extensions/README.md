@@ -1,6 +1,8 @@
 # `container/gnome-extensions/` — 自研 GNOME Shell 50 扩展（`@u2604`）
 
-本目录仅收录项目自研的 `@u2604` GNOME Shell 扩展源码（GPL-3.0）。
+本目录仅收录项目自研的 `@u2604` GNOME Shell 扩展源码（**GPL-3.0**，不转为 MITNC-1.0）。
+这些 JS 扩展导入 GNOME Shell 内部 GPL-2.0+ 模块/API（`resource:///org/gnome/shell/...`），
+因此保留 GPL 兼容性，继续按 GPL-3.0 分类（与 GPL-2.0-or-later 兼容）。
 
 | 扩展 UUID | 说明 |
 |---|---|

@@ -158,6 +158,6 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 
 ## 许可
 
-- 本仓库原创代码与文档：**GPL-3.0**（见 [`LICENSE`](LICENSE)）。
-- 第三方补丁沿用上游许可：内核补丁（sysvipc kABI 补丁）`GPL-3.0-only`、mutter 补丁 `GPL-2.0-or-later`、Mesa/Xwayland 补丁 `MIT`、xwayland-satellite 相关 `MPL-2.0`；逐路径对照见 [`LICENSES.md`](LICENSES.md)。
+- 本仓库原创代码、脚本与文档：**MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`）**——基于 MIT 的 source-available 许可，排除 Anthropic / Claude 及其关联方；完整条款见 [`LICENSE`](LICENSE)。
+- 第三方补丁与 copyleft 衍生组件保留各自上游许可：内核补丁（sysvipc kABI 补丁）`GPL-3.0-only`、mutter 补丁 `GPL-2.0-or-later`、Mesa/Xwayland 补丁 `MIT`、`host/frametime-observer/**` 与 `container/gnome-extensions/**` `GPL-3.0`（GNOME Shell JS 扩展导入 GNOME Shell 内部 GPL-2.0+ 模块/API，保留 GPL 兼容性）、xwayland-satellite 相关 `MPL-2.0`；逐路径对照见 [`LICENSES.md`](LICENSES.md)。
 - 完整免责条款见 [`DISCLAIMER.md`](DISCLAIMER.md)。欢迎 Issue/PR；反馈请附 `uname -r`、`droidspaces version` 与 `kernel/verify-kernel-artifact.py` 输出。

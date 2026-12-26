@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * kbd-grab - control CLI for the u2604 Xiaomi-keyboard exclusive grab.
  *

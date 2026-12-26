@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604-kbd-bridge - container-side bridge for the u2604 Xiaomi-keyboard
  * exclusive grab + WIN/F1-F12 bidirectional remap.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604-touchpad-grabd - Android host-side exclusive grab daemon for the
  * magnetic keyboard touchpad ("Xiaomi Touch", normally /dev/input/event10).

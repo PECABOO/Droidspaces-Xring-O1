@@ -19,7 +19,7 @@
 
 | 仓库 | 地址 | 定位 | 当前 `main` | 最新 Release | 许可 |
 |---|---|---|---|---|---|
-| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.5` 基线及其后修复 | [`v1.2.5`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5)：`u2604-host-oneclick-1.2.5.zip` + `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 GPL-3.0（按目录遵循上游 MIT / GPL-2.0，见 [`../LICENSES.md`](../LICENSES.md)） |
+| **主仓（系统/桌面/宿主工具）** | `https://github.com/PECABOO/Droidspaces-Xring-O1` | Ubuntu 26.04 ARM64 GNOME 50 桌面容器、Mesa/XWayland 图形栈、宿主守护模块、键鼠/音频/功耗/性能/外设（另保留历史 `kernel/` 供解锁机型参考） | `v1.2.5` 基线及其后修复 | [`v1.2.5`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5)：`u2604-host-oneclick-1.2.5.zip` + `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz`；全量 rootfs 在 [`v1.2.1`](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) | 整体 MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`，基于 MIT 的 source-available 许可，排除 Anthropic / Claude 及其关联方）；第三方补丁与 copyleft 衍生组件按上游 MIT / GPL-2.0-or-later / GPL-3.0，见 [`../LICENSES.md`](../LICENSES.md) |
 | **内核模块仓（免刷 `boot` LKM · 锁 BL 主路线）** | `https://github.com/PECABOO/XringO1-Droidspaces-LKM` | 面向原厂 `boot` 的防砖运行时内核模块（增强档 `USER_NS` + 稳定档无 `USER_NS`）、完整 C 源码、补丁与预检工具 | `384797d` | [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)（6 个资产） | GPL-2.0（`src/droid_lkm/webui/` 为 MIT） |
 
 ### 1.1 主仓核心目录地图（`Droidspaces-Xring-O1`）

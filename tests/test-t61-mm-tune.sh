@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # T61 regression test: container-scoped THP / swappiness / proactive-compaction
 # tuning in u2604-host-gate.sh.  Pure PC-side test using mock sysfs/proc files
 # through the THP_ENABLED_PATH / VM_SWAPPINESS_PATH / VM_COMPACT_PATH env hooks.

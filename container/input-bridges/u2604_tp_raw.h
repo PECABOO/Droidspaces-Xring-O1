@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604_tp_raw.h - raw evdev MT touchpad parser shared by the host grab
  * daemon and the offline synthetic-gesture tests.

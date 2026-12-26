@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # u2604-sched-tune.sh -- XRING O1 foreground CPU scheduling tiers (HyperOS 4).
 #
 # One-shot, zero-resident-process helper driven by u2604-powersave-watch.sh:

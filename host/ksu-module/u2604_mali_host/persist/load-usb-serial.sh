@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 # Manual loader for audited g284 USB-to-serial LKM modules (ch341/cp210x/pl2303).
 # Intentionally NOT hooked into service.sh; run manually via Termux su or ADB.
 set -eu

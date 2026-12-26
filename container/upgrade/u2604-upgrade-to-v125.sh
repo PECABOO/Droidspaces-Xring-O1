@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # u2604-upgrade-to-v125.sh — non-destructive in-place upgrader that upgrades
 # an existing Ubuntu 26.04 XRING O1 ubuntu2604 container from v1.1.0, v1.2.0,

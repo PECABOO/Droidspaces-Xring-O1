@@ -337,7 +337,8 @@ sh <host-stage>/refresh-display.sh ubuntu2604
 | Anland 后端 / `mutter.patch` / `xwayland.patch` | [`SuperTurtleDev/anland`](https://github.com/SuperTurtleDev/anland) | GPL-3.0 |
 | PanVK `502c65c` + XRING O1 补丁 | [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) | MIT |
 | Droidspaces 容器运行时 | `ravindu644/Droidspaces-OSS` v7.2.0 | 见上游 |
-| `u2604-*` 补丁、包装脚本、验证脚本 | 本仓库 | GPL-3.0 |
+| `u2604-*` mutter 补丁 | 本仓库 | GPL-2.0-or-later |
+| 包装脚本、验证脚本 | 本仓库 | MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`) |
 
 本仓库**不包含**任何 `.deb` / `.tar.*` / `.so` / 日志 / 截图；所有二进制产物
 均需按本文流程在容器内现编现装。

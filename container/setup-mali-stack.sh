@@ -79,7 +79,7 @@ cat > /usr/local/sbin/xring-card0.sh <<'CARD0'
 # Droidspaces ubuntu2604 container (XRING O1 has no renderD*; every GBM/EGL/
 # DRM client opens /dev/dri/card0 directly, and PanVK/Panfrost need /dev/mali0).
 #
-# v7.6.0-compatible update (SPDX-License-Identifier: GPL-3.0-or-later):
+# v7.6.0-compatible update (SPDX-License-Identifier: LicenseRef-MITNC-1.0):
 #   * fails soft. `mknod` needs the host's root, so an unprivileged
 #     container (Droidspaces v7.6.0 user-namespace mode) always gets EPERM
 #     here. The old script died with a non-zero status, which marked the

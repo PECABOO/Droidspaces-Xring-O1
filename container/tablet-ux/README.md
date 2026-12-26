@@ -27,4 +27,4 @@ sudo bash container/tablet-ux/u2604-tablet-ux-polish.sh --rollback   # 恢复原
 - 字体/Chromium/dconf 变更在重新登录或新开应用后生效；触控板配置在下次 `u2604-touchpad-bridge` 启动后生效。
 - 不触碰宿主/ADB/内核/GPU 栈、PipeWire（T20）、powersave（T22）、sudo/polkit、apt 源（T27/T28）、perf-trim（T35）与 Electron 包装（T38）；保持 `GTK_IM_MODULE` 未设置以维持 Wayland 文本输入。
 
-相关源码：[`../input-bridges/u2604-touchpad-bridge.c`](../input-bridges/u2604-touchpad-bridge.c) · [`../gnome-extensions/snappy-swipe@u2604/extension.js`](../gnome-extensions/snappy-swipe@u2604/extension.js)。脚本以 `GPL-3.0-or-later` 发布。
+相关源码：[`../input-bridges/u2604-touchpad-bridge.c`](../input-bridges/u2604-touchpad-bridge.c) · [`../gnome-extensions/snappy-swipe@u2604/extension.js`](../gnome-extensions/snappy-swipe@u2604/extension.js)。脚本以 MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`；source-available，排除 Anthropic / Claude）发布。

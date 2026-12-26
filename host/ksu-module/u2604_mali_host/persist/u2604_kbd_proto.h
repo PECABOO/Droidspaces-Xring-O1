@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * u2604_kbd_proto.h - shared protocol for the u2604 Xiaomi-keyboard exclusive
  * grab + WIN/F1-F12 bidirectional remap stack.
