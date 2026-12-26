@@ -134,6 +134,7 @@ _fps_lock_state=unknown
 TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
 TOPAPP_NO_SENTINEL=${U2604_PS_TOPAPP_NO_SENTINEL:-$PERSIST/no-topapp-sched}
 TOPAPP_RESCAN_EVERY=${U2604_PS_TOPAPP_RESCAN_EVERY:-15}
+TOPAPP_AUTO_USER_APPS=${TOPAPP_AUTO_USER_APPS:-1}
 RENICE_CMD=${U2604_PS_RENICE_CMD:-}
 
 # XRING O1 foreground CPU scheduling tier hook (u2604-sched-tune.sh).  The
@@ -405,7 +406,7 @@ topapp_classify_pid() {
         u2604-kbd-bridg*) _tc_kind=kb ;;
         # Interactive container user workloads: promoted to top-app cgroup
         # only, never reniced/Mali-prioritized (gnome-shell stays alone).
-        chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+        chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
     esac
     if [ -z "$_tc_kind" ] && [ -z "$_tc_comm" ] && [ -r "$PROC/$_tc_pid/cmdline" ]; then
         _tc_cmd=$(tr '\0' ' ' < "$PROC/$_tc_pid/cmdline" 2>/dev/null)
@@ -418,8 +419,44 @@ topapp_classify_pid() {
                 _tc_base=${_tc_cmd%% *}
                 _tc_base=${_tc_base##*/}
                 case "$_tc_base" in
-                    chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+                    chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
                 esac
+                ;;
+        esac
+    fi
+    # Generalized desktop user-app promotion.  This runs only for PIDs that
+    # already passed the zero-fork container scope test, so Android host PIDs
+    # never pay for a status/comm read.  A regular user UID (1000..65533) whose
+    # comm is not idle desktop session plumbing becomes a top-app-only workload
+    # just like the explicit allowlist (never reniced/Mali-prioritized).
+    if [ -z "$_tc_kind" ] && [ "$TOPAPP_AUTO_USER_APPS" = "1" ] \
+       && [ -n "$_tc_comm" ] && [ -r "$PROC/$_tc_pid/status" ]; then
+        _tc_uid=""
+        while IFS= read -r _tc_line; do
+            case "$_tc_line" in
+                Uid:*)
+                    _tc_uid=${_tc_line#Uid:}
+                    # Trim leading whitespace, then keep the leading decimal
+                    # UID field -- pure parameter expansion, zero forks.
+                    _tc_uid=${_tc_uid#"${_tc_uid%%[![:space:]]*}"}
+                    _tc_uid=${_tc_uid%%[!0-9]*}
+                    break
+                    ;;
+            esac
+        done < "$PROC/$_tc_pid/status"
+        case "$_tc_uid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$_tc_uid" -ge 1000 ] && [ "$_tc_uid" -lt 65534 ]; then
+                    case "$_tc_comm" in
+                        # Idle session plumbing/shell/utilities stay out of
+                        # top-app.  pipewire/wireplumber/xdg-desktop-portal*
+                        # are deliberately NOT excluded: OBS and media apps
+                        # rely on them for screen capture and low-latency audio.
+                        systemd|\(sd-pam\)|dbus-daemon|dbus-broker*|gnome-session*|gsd-*|gvfs*|at-spi*|evolution-*|goa-*|tracker-*|localsearch*|ibus-*|fcitx*|dconf-service|gnome-keyring*|ssh-agent|gpg-agent|xdg-document-*|xdg-permission-*|u2604-volume-*|sh|bash|dash|zsh|sleep|cat|tail|awk|sed|grep|env|sudo|su|login|sshd) ;;
+                        *) _tc_kind=wl ;;
+                    esac
+                fi
                 ;;
         esac
     fi
@@ -501,6 +538,15 @@ topapp_refresh_workloads() {
     _tw_reason=$1
     [ "$_topapp_state" = "active" ] || return 0
     topapp_scope_set
+    # Drop dead PIDs from the tracked set before looking for new ones so long
+    # foreground sessions never accumulate stale or recycled PIDs.
+    _tw_keep=""
+    # shellcheck disable=SC2086  # deliberate word splitting of the pid list
+    for _tw_p in $_topapp_pids; do
+        [ -d "$PROC/$_tw_p" ] || continue
+        _tw_keep="$_tw_keep $_tw_p"
+    done
+    _topapp_pids=${_tw_keep# }
     _tw_new=""
     for _tw_d in "$PROC"/[0-9]*; do
         [ -d "$_tw_d" ] || continue

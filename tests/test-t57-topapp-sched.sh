@@ -85,10 +85,16 @@ make_proc() {
     _mp_pid=$1
     _mp_comm=$2
     _mp_root=$3
+    _mp_uid=${4:-}
     mkdir -p "$T/proc/$_mp_pid"
     printf '%s\n' "$_mp_comm" > "$T/proc/$_mp_pid/comm"
     set_proc_nice "$_mp_pid" "$_mp_comm" 0
     ln -sfn "$_mp_root" "$T/proc/$_mp_pid/root"
+    if [ -n "$_mp_uid" ]; then
+        printf 'Name:\t%s\nUid:\t%s\t%s\t%s\t%s\n' \
+            "$_mp_comm" "$_mp_uid" "$_mp_uid" "$_mp_uid" "$_mp_uid" \
+            > "$T/proc/$_mp_pid/status"
+    fi
 }
 
 setup() {
@@ -107,6 +113,7 @@ setup() {
     unset U2604_PS_SCHED_TUNE U2604_PS_SCHED_TUNE_SCRIPT
     unset U2604_PS_SCHED_EVAL_EVERY U2604_PS_SCHED_NO_SENTINEL
     unset U2604_PS_TOPAPP_RESCAN_EVERY
+    unset TOPAPP_AUTO_USER_APPS
     unset SCHED_LOG
 
     export U2604_PS_PERSIST=$T/persist
@@ -195,6 +202,7 @@ teardown() {
     [ -n "$T" ] && rm -rf "$T"
     T=""
     unset U2604_TOPAPP_SCHED RENICE_FAIL
+    unset TOPAPP_AUTO_USER_APPS
 }
 
 start_watch() {
@@ -717,6 +725,181 @@ check "P: screen-off saver never promotes newly spawned pid 233" \
       "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "233" && ! has_line "$U2604_PS_CPUSET_ROOT" "233" && echo 1 || echo 0)"
 check "P: screen-off saver performs no top-app writes or refresh logs" \
       "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 4 ] && [ "$(match_count "$U2604_PS_RUN_DIR/powersave-watch.log" "top-app new workloads")" -eq 0 ] && echo 1 || echo 0)"
+teardown
+
+# Q. Generalized automatic user-app promotion (UID 1000) works on initial apply
+#    and periodic refresh, keeps gnome-shell as the sole renice/Mali process,
+#    ignores host decoys, and fully reverts on background and screen-off.
+setup
+export U2604_PS_TOPAPP_RESCAN_EVERY=2
+make_proc 240 obs "$T/ctrroot" 1000
+make_proc 241 my-custom-editor "$T/ctrroot" 1000
+make_proc 242 blender "$T/ctrroot" 1000
+make_proc 340 obs "$T/hostroot" 1000
+make_proc 341 my-custom-editor "$T/hostroot" 1000
+start_watch || bad "Q: watcher never started"
+for _p in 240 241 242; do
+    check "Q: auto-promoted UID 1000 pid $_p moved to cpuset top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
+    check "Q: auto-promoted UID 1000 pid $_p moved to cpuctl top-app" \
+          "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+for _p in 340 341; do
+    check "Q: host decoy $_p never auto-promoted to top-app" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "Q: initial auto-promotion writes 4 base + 3 app PIDs" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 7 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 7 ] && echo 1 || echo 0)"
+check "Q: auto-promoted apps are NOT reniced (only gnome-shell)" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && has_line "$RENICE_LOG" "-n -5 200" && echo 1 || echo 0)"
+check "Q: auto-promoted apps are NOT added to Mali priority (only gnome-shell)" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+make_proc 243 my-new-app "$T/ctrroot" 1000
+make_proc 244 custom-player "$T/ctrroot" 1000
+advance 2 || bad "Q: gate stalled waiting for periodic auto refresh"
+for _p in 243 244; do
+    check "Q: periodic refresh auto-promotes new UID 1000 pid $_p to cpuset top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
+    check "Q: periodic refresh auto-promotes new UID 1000 pid $_p to cpuctl top-app" \
+          "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "Q: refresh adds only the 2 new auto PIDs (7 -> 9)" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 9 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 9 ] && echo 1 || echo 0)"
+check "Q: refresh keeps gnome-shell alone reniced/Mali-prioritized" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && echo 1 || echo 0)"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "Q: gate stalled on background"
+for _p in 200 201 202 203 240 241 242 243 244; do
+    check "Q: background returns promoted pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+    check "Q: background returns promoted pid $_p to root cpuctl" \
+          "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "Q: background revert writes all 9 tracked PIDs to root" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 9 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 9 ] && echo 1 || echo 0)"
+printf '0\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "Q: gate stalled on re-foreground"
+for _p in 240 241 242 243 244; do
+    check "Q: re-foreground re-promotes auto pid $_p to top-app" \
+          "$([ "$(grep -Fxc -- "$_p" "$U2604_PS_CPUSET_TOPAPP" 2>/dev/null || true)" -eq 2 ] && [ "$(grep -Fxc -- "$_p" "$U2604_PS_CPUCTL_TOPAPP" 2>/dev/null || true)" -eq 2 ] && echo 1 || echo 0)"
+done
+printf '0\n' > "$T/backlight"
+advance 1 || bad "Q: gate stalled on screen-off"
+for _p in 200 201 202 203 240 241 242 243 244; do
+    check "Q: screen-off returns promoted pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+    check "Q: screen-off returns promoted pid $_p to root cpuctl" \
+          "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "Q: screen-off revert adds all 9 tracked PIDs to root (18 total)" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 18 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 18 ] && echo 1 || echo 0)"
+teardown
+
+# R. Auto-promotion rejects container root/system daemons (UID 0) and nobody
+#    (UID 65534), while still promoting a regular UID 1000 app.
+setup
+make_proc 250 systemd-journald "$T/ctrroot" 0
+make_proc 251 cupsd "$T/ctrroot" 0
+make_proc 252 cron "$T/ctrroot" 0
+make_proc 253 nobody "$T/ctrroot" 65534
+make_proc 254 obs "$T/ctrroot" 1000
+start_watch || bad "R: watcher never started"
+for _p in 250 251 252 253; do
+    check "R: daemon/nobody pid $_p rejected from top-app cgroups" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "R: UID 1000 obs still auto-promoted" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "254" && has_line "$U2604_PS_CPUCTL_TOPAPP" "254" && echo 1 || echo 0)"
+check "R: only 4 base + 1 allowed app promoted" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 5 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 5 ] && echo 1 || echo 0)"
+check "R: rejected daemons are not reniced or Mali-prioritized" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+teardown
+
+# S. Auto-promotion rejects UID 1000 idle session plumbing/shells/utilities but
+#    keeps OBS, PipeWire/WirePlumber and desktop portals for capture/audio.
+setup
+for _dp in 260:gsd-power 261:gvfsd 262:dbus-daemon \
+           263:tracker-miner-fs 264:bash 265:sleep; do
+    make_proc "${_dp%%:*}" "${_dp#*:}" "$T/ctrroot" 1000
+done
+for _ap in 266:obs 267:pipewire 268:pipewire-pulse \
+           269:xdg-desktop-portal 270:xdg-desktop-portal-wlr 271:wireplumber; do
+    make_proc "${_ap%%:*}" "${_ap#*:}" "$T/ctrroot" 1000
+done
+start_watch || bad "S: watcher never started"
+for _p in 260 261 262 263 264 265; do
+    check "S: idle session helper pid $_p rejected from top-app cgroups" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+for _p in 266 267 268 269 270 271; do
+    check "S: allowed desktop service/app pid $_p promoted to top-app cgroups" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "S: only 4 base + 6 allowed PIDs promoted" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 10 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 10 ] && echo 1 || echo 0)"
+check "S: session helpers and allowed services never reniced/Mali-prioritized" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+teardown
+
+# T. TOPAPP_AUTO_USER_APPS=0 disables auto-promotion for unknown UID 1000 comms
+#    while the expanded explicit allowlist keeps working.
+setup
+export TOPAPP_AUTO_USER_APPS=0
+make_proc 280 my-custom-editor "$T/ctrroot" 1000
+make_proc 294 pipewire "$T/ctrroot" 1000
+for _wp in 281:obs 282:obs-capture 283:ffmpeg 284:mpv 285:vlc \
+           286:obsidian 287:antigravity 288:codex 289:qq 290:wechat \
+           291:kdenlive 292:blender 293:gimp; do
+    make_proc "${_wp%%:*}" "${_wp#*:}" "$T/ctrroot" 1000
+done
+start_watch || bad "T: watcher never started"
+check "T: auto=0 leaves unknown UID 1000 app unpromoted" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "280" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "280" && echo 1 || echo 0)"
+check "T: auto=0 leaves pipewire unpromoted when not explicit" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "294" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "294" && echo 1 || echo 0)"
+for _p in 281 282 283 284 285 286 287 288 289 290 291 292 293; do
+    check "T: explicit expanded allowlist pid $_p still promoted (auto=0)" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "T: explicit allowlist promotes 4 base + 13 apps only" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 17 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 17 ] && echo 1 || echo 0)"
+check "T: explicit allowlist keeps gnome-shell as sole renice/Mali process" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && [ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+teardown
+
+# U. Dead PID pruning in topapp_refresh_workloads: vanished PIDs are dropped
+#    from the tracked set (both when new PIDs appear and on no-op refreshes) and
+#    never written to root cgroups on revert.
+setup
+export U2604_PS_TOPAPP_RESCAN_EVERY=2
+make_proc 270 app-one "$T/ctrroot" 1000
+make_proc 271 app-two "$T/ctrroot" 1000
+make_proc 272 app-three "$T/ctrroot" 1000
+start_watch || bad "U: watcher never started"
+for _p in 270 271 272; do
+    check "U: auto app pid $_p promoted before pruning" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+rm -rf "$T/proc/271"
+make_proc 273 app-four "$T/ctrroot" 1000
+advance 2 || bad "U: gate stalled waiting for refresh with new PID"
+check "U: refresh promotes new pid 273 alongside pruning dead 271" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "273" && has_line "$U2604_PS_CPUCTL_TOPAPP" "273" && echo 1 || echo 0)"
+rm -rf "$T/proc/272"
+advance 2 || bad "U: gate stalled waiting for no-op refresh pruning"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "U: gate stalled on background revert"
+for _p in 200 201 202 203 270 273; do
+    check "U: background returns live tracked pid $_p to root cgroups" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+for _p in 271 272; do
+    check "U: dead pruned pid $_p is never written to root cgroups" \
+          "$(! has_line "$U2604_PS_CPUSET_ROOT" "$_p" && ! has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "U: revert writes exactly 6 live PIDs to root cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_ROOT")" -eq 6 ] && [ "$(line_count "$U2604_PS_CPUCTL_ROOT")" -eq 6 ] && echo 1 || echo 0)"
 teardown
 
 printf '\n== T60 perf-trim config verification ==\n'
