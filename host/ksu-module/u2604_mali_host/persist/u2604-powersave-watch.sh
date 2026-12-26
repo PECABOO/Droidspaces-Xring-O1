@@ -38,14 +38,15 @@
 #   Android's top-app cpuset (cpus 2-9) and top-app cpuctl (shares=5120,
 #   latency_sensitive=1); gnome-shell is reniced to -5 and registered with the
 #   Mali CSF driver via add_prioritized_process.  Interactive container user
-#   workloads (chromium/chrome/firefox/electron/code/wine/box64/steam/compilers
-#   /ninja/make) are promoted to the top-app cgroups too, while gnome-shell
+#   workloads (chromium/chrome/firefox/electron/bilibili/code/wine/box64/steam
+#   /compilers/ninja/make) are promoted to the top-app cgroups too, while gnome-shell
 #   stays the ONLY renice -5 / Mali-prioritized process.  Process discovery is scoped to
 #   the running container by matching /proc/<pid>/root (or the container's
 #   mount/pid namespace) against the container init PID, so unrelated Android
-#   processes are never touched.  The scan only runs on an inactive -> active
-#   transition or when the tracked gnome-shell PID disappears; steady-state
-#   screen-off/background/idle ticks do no extra fork or /proc scan.  The
+#   processes are never touched.  The full scan only runs on an inactive ->
+#   active transition or when the tracked gnome-shell PID disappears; steady
+#   active refreshes newly spawned workloads every TOPAPP_RESCAN_EVERY seconds,
+#   while screen-off/background/idle ticks do no extra fork or /proc scan.  The
 #   instant Anland leaves the foreground, the screen turns off, or the watcher
 #   traps/exits, every recorded PID is returned to the root cgroups and
 #   gnome-shell is removed from the Mali priority list.  Opt out with
@@ -132,6 +133,7 @@ _fps_lock_state=unknown
 # T57 foreground-only top-app scheduling opt-out.
 TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
 TOPAPP_NO_SENTINEL=${U2604_PS_TOPAPP_NO_SENTINEL:-$PERSIST/no-topapp-sched}
+TOPAPP_RESCAN_EVERY=${U2604_PS_TOPAPP_RESCAN_EVERY:-15}
 RENICE_CMD=${U2604_PS_RENICE_CMD:-}
 
 # XRING O1 foreground CPU scheduling tier hook (u2604-sched-tune.sh).  The
@@ -157,6 +159,7 @@ IDLE_THRESHOLD=$(num_or "$IDLE_THRESHOLD" 60)
 SOFF_CONFIRM=$(num_or "$SOFF_CONFIRM" 1)
 HB_EVERY=$(num_or "$HB_EVERY" 10)
 PID_RESCAN=$(num_or "$PID_RESCAN" 10)
+TOPAPP_RESCAN_EVERY=$(num_or "$TOPAPP_RESCAN_EVERY" 15)
 SCHED_EVAL_EVERY=$(num_or "$SCHED_EVAL_EVERY" 5)
 [ "$POLL" -ge 1 ] || POLL=1
 # SAVER_POLL must be a positive decimal; anything else falls back to 0.25.
@@ -165,6 +168,7 @@ case "$SAVER_POLL" in
     0|0.0|0.00) SAVER_POLL=0.25 ;;
 esac
 [ "$PID_RESCAN" -ge 1 ] || PID_RESCAN=1
+[ "$TOPAPP_RESCAN_EVERY" -ge 1 ] || TOPAPP_RESCAN_EVERY=15
 [ "$HB_EVERY" -ge 1 ] || HB_EVERY=1
 [ "$SCHED_EVAL_EVERY" -ge 1 ] || SCHED_EVAL_EVERY=5
 umask 022
@@ -287,10 +291,10 @@ fps_lock_set() {
 }
 
 # --- T57 foreground-only top-app scheduling --------------------------------
-# The scan runs only when the watcher transitions into the foreground state or
-# when the tracked gnome-shell PID disappears.  Steady-state active ticks cost
-# one builtin `-d` test plus one builtin read of /proc/<pid>/comm (no forks);
-# screen-off/background ticks take the early return immediately.
+# The full scan runs when the watcher transitions into the foreground state or
+# when the tracked gnome-shell PID disappears.  While steadily active, a slow
+# TOPAPP_RESCAN_EVERY-second scan promotes only newly spawned container
+# workloads; screen-off/background ticks never scan or fork.
 
 topapp_allowed() {
     [ "$TOPAPP_SCHED_ENABLE" = "0" ] && return 1
@@ -345,9 +349,13 @@ topapp_scope_set() {
 # when its pid/mount namespace matches the container init PID.
 topapp_is_container_proc() {
     _ic_pid=$1
-    # shellcheck disable=SC3013  # mksh, dash and BusyBox ash all implement -ef
-    if [ -n "$_ic_ref_root" ] && [ "$PROC/$_ic_pid/root" -ef "$_ic_ref_root" ]; then
-        return 0
+    # A resolved container root inode is authoritative and a pure builtin
+    # `-ef` test: skip every non-container Android PID with ZERO forks (no
+    # readlink) before touching comm/cmdline.
+    if [ -n "$_ic_ref_root" ]; then
+        # shellcheck disable=SC3013  # mksh, dash and BusyBox ash all implement -ef
+        [ "$PROC/$_ic_pid/root" -ef "$_ic_ref_root" ] && return 0
+        return 1
     fi
     if [ -n "$_ic_ref_pidns" ]; then
         _ic_ns=$(readlink "$PROC/$_ic_pid/ns/pid" 2>/dev/null)
@@ -380,6 +388,44 @@ topapp_gs_alive() {
     esac
 }
 
+# topapp_classify_pid <pid>: classify one already-scoped container PID.
+# Caller must run topapp_is_container_proc first so host PIDs never pay for
+# cat/cmdline forks.  Result in _tc_kind (gs/xw/tp/kb/wl or empty).
+topapp_classify_pid() {
+    _tc_pid=$1
+    _tc_kind=""
+    _tc_comm=""
+    if [ -r "$PROC/$_tc_pid/comm" ]; then
+        _tc_comm=$(cat "$PROC/$_tc_pid/comm" 2>/dev/null)
+    fi
+    case "$_tc_comm" in
+        gnome-shell) _tc_kind=gs ;;
+        Xwayland) _tc_kind=xw ;;
+        u2604-touchpad-*) _tc_kind=tp ;;
+        u2604-kbd-bridg*) _tc_kind=kb ;;
+        # Interactive container user workloads: promoted to top-app cgroup
+        # only, never reniced/Mali-prioritized (gnome-shell stays alone).
+        chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+    esac
+    if [ -z "$_tc_kind" ] && [ -z "$_tc_comm" ] && [ -r "$PROC/$_tc_pid/cmdline" ]; then
+        _tc_cmd=$(tr '\0' ' ' < "$PROC/$_tc_pid/cmdline" 2>/dev/null)
+        case "$_tc_cmd" in
+            *gnome-shell*) _tc_kind=gs ;;
+            *Xwayland*) _tc_kind=xw ;;
+            *u2604-touchpad-bridge*) _tc_kind=tp ;;
+            *u2604-kbd-bridge*) _tc_kind=kb ;;
+            *)
+                _tc_base=${_tc_cmd%% *}
+                _tc_base=${_tc_base##*/}
+                case "$_tc_base" in
+                    chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+                esac
+                ;;
+        esac
+    fi
+    return 0
+}
+
 # topapp_apply_pids <reason>: scan the container's desktop processes and move
 # them into top-app.  Missing sysfs nodes, a failing renice or an unwritable
 # Mali priority node are all non-fatal.
@@ -392,38 +438,10 @@ topapp_apply_pids() {
         [ -d "$_ap_d" ] || continue
         _ap_p=${_ap_d##*/}
         [ "$_ap_p" = "$$" ] && continue
-        _ap_comm=""
-        if [ -r "$_ap_d/comm" ]; then
-            _ap_comm=$(cat "$_ap_d/comm" 2>/dev/null)
-        fi
-        _ap_kind=""
-        case "$_ap_comm" in
-            gnome-shell) _ap_kind=gs ;;
-            Xwayland) _ap_kind=xw ;;
-            u2604-touchpad-*) _ap_kind=tp ;;
-            u2604-kbd-bridg*) _ap_kind=kb ;;
-            # Interactive container user workloads: promoted to top-app cgroup
-            # only, never reniced/Mali-prioritized (gnome-shell stays alone).
-            chromium*|chrome*|firefox*|electron*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _ap_kind=wl ;;
-        esac
-        if [ -z "$_ap_kind" ] && [ -z "$_ap_comm" ] && [ -r "$_ap_d/cmdline" ]; then
-            _ap_cmd=$(tr '\0' ' ' < "$_ap_d/cmdline" 2>/dev/null)
-            case "$_ap_cmd" in
-                *gnome-shell*) _ap_kind=gs ;;
-                *Xwayland*) _ap_kind=xw ;;
-                *u2604-touchpad-bridge*) _ap_kind=tp ;;
-                *u2604-kbd-bridge*) _ap_kind=kb ;;
-                *)
-                    _ap_base=${_ap_cmd%% *}
-                    _ap_base=${_ap_base##*/}
-                    case "$_ap_base" in
-                        chromium*|chrome*|firefox*|electron*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _ap_kind=wl ;;
-                    esac
-                    ;;
-            esac
-        fi
-        [ -n "$_ap_kind" ] || continue
         topapp_is_container_proc "$_ap_p" || continue
+        topapp_classify_pid "$_ap_p"
+        _ap_kind=$_tc_kind
+        [ -n "$_ap_kind" ] || continue
         if [ "$_ap_kind" = "gs" ] && [ -z "$_ap_gs" ]; then
             _ap_gs=$_ap_p
         fi
@@ -470,7 +488,45 @@ topapp_apply_pids() {
     _topapp_pids=$_ap_pids
     _topapp_gs_pid=$_ap_gs
     _topapp_state=active
+    _topapp_rescan_in=$TOPAPP_RESCAN_EVERY
     log "top-app sched on (reason=$_ap_reason pids=${_ap_pids:-none} gs=${_ap_gs:-none})"
+    return 0
+}
+
+# topapp_refresh_workloads <reason>: periodic steady-active scan for newly
+# spawned container workloads (Electron/Chromium/Bilibili/Wine/game helpers).
+# Never re-renices or re-adds Mali priority; writes cgroup files and logs only
+# when new PIDs are actually discovered.
+topapp_refresh_workloads() {
+    _tw_reason=$1
+    [ "$_topapp_state" = "active" ] || return 0
+    topapp_scope_set
+    _tw_new=""
+    for _tw_d in "$PROC"/[0-9]*; do
+        [ -d "$_tw_d" ] || continue
+        _tw_p=${_tw_d##*/}
+        [ "$_tw_p" = "$$" ] && continue
+        case " $_topapp_pids " in
+            *" $_tw_p "*) continue ;;
+        esac
+        topapp_is_container_proc "$_tw_p" || continue
+        topapp_classify_pid "$_tw_p"
+        [ "$_tc_kind" = "wl" ] || continue
+        _tw_new="$_tw_new $_tw_p"
+    done
+    _tw_new=${_tw_new# }
+    [ -n "$_tw_new" ] || return 0
+    # shellcheck disable=SC2086  # deliberate word splitting of the pid list
+    for _tw_p in $_tw_new; do
+        if [ -w "$CPUSET_TOPAPP" ]; then
+            echo "$_tw_p" >> "$CPUSET_TOPAPP" 2>/dev/null || true
+        fi
+        if [ -w "$CPUCTL_TOPAPP" ]; then
+            echo "$_tw_p" >> "$CPUCTL_TOPAPP" 2>/dev/null || true
+        fi
+    done
+    _topapp_pids="$_topapp_pids $_tw_new"
+    log "top-app new workloads (reason=$_tw_reason pids=$_tw_new)"
     return 0
 }
 
@@ -497,6 +553,7 @@ topapp_sched_revert() {
     _topapp_pids=""
     _topapp_gs_pid=""
     _topapp_state=inactive
+    _topapp_rescan_in=0
     return 0
 }
 
@@ -506,21 +563,22 @@ topapp_sched_set() {
     _ts_reason=$2
     if [ "$_ts_want" = "1" ]; then
         if [ "$_topapp_state" = "active" ]; then
-            if [ -z "$_topapp_gs_pid" ]; then
-                # Nothing was found when activation was attempted; stay in the
-                # active state without rescanning every tick.
+            if [ -n "$_topapp_gs_pid" ] && ! topapp_gs_alive "$_topapp_gs_pid"; then
+                # Tracked gnome-shell disappeared or the PID was reused: drop
+                # its old Mali priority slot and rescan for the replacement.
+                if [ -w "$MALI_PRIO_REMOVE" ]; then
+                    echo "$_topapp_gs_pid" >> "$MALI_PRIO_REMOVE" 2>/dev/null || true
+                fi
+                _topapp_gs_pid=""
+                topapp_apply_pids "$_ts_reason"
                 return 0
             fi
-            if topapp_gs_alive "$_topapp_gs_pid"; then
-                return 0
+            # Steady active: slow periodic workload refresh only.
+            _topapp_rescan_in=$((_topapp_rescan_in - 1))
+            if [ "$_topapp_rescan_in" -le 0 ]; then
+                _topapp_rescan_in=$TOPAPP_RESCAN_EVERY
+                topapp_refresh_workloads "$_ts_reason"
             fi
-            # Tracked gnome-shell disappeared or the PID was reused: drop its
-            # old Mali priority slot and rescan for the replacement PID.
-            if [ -w "$MALI_PRIO_REMOVE" ]; then
-                echo "$_topapp_gs_pid" >> "$MALI_PRIO_REMOVE" 2>/dev/null || true
-            fi
-            _topapp_gs_pid=""
-            topapp_apply_pids "$_ts_reason"
             return 0
         fi
         topapp_apply_pids "$_ts_reason"
@@ -733,6 +791,7 @@ _start_epoch=""
 _topapp_state=inactive
 _topapp_pids=""
 _topapp_gs_pid=""
+_topapp_rescan_in=0
 _sched_live=0
 _sched_eval_in=0
 _ic_ref_root=""

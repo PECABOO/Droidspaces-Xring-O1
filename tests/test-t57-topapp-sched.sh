@@ -60,6 +60,14 @@ line_count() {
     fi
 }
 
+match_count() {
+    if [ -f "$1" ]; then
+        grep -c -- "$2" "$1" 2>/dev/null || true
+    else
+        printf '0'
+    fi
+}
+
 state_of() {
     sed -n 's/^state=//p' "$U2604_PS_SOCK_DIR/powersave.state" 2>/dev/null | head -n 1
 }
@@ -98,6 +106,7 @@ setup() {
     unset U2604_PS_RENICE_CMD
     unset U2604_PS_SCHED_TUNE U2604_PS_SCHED_TUNE_SCRIPT
     unset U2604_PS_SCHED_EVAL_EVERY U2604_PS_SCHED_NO_SENTINEL
+    unset U2604_PS_TOPAPP_RESCAN_EVERY
     unset SCHED_LOG
 
     export U2604_PS_PERSIST=$T/persist
@@ -400,11 +409,13 @@ check "E: TERM publishes watcher_stop state and removes pidfile" \
       "$([ "$(state_of)" = "active" ] && [ "$(state_field reason)" = "watcher_stop" ] && [ ! -e "$U2604_PS_PERSIST/u2604-powersave-watch.pid" ] && echo 1 || echo 0)"
 teardown
 
-# F. Container matching via pid/mount namespace fallback (root differs).
+# F. Container matching via pid/mount namespace fallback when the root inode
+#    reference collapses to the host root (unusable for discrimination).
 setup
 mkdir -p "$T/proc/100/ns"
 ln -sfn 'pid:[4026539999]' "$T/proc/100/ns/pid"
 ln -sfn 'mnt:[4026539998]' "$T/proc/100/ns/mnt"
+ln -sfn / "$T/proc/100/root"
 mkdir -p "$T/proc/204/ns" "$T/proc/205/ns"
 printf 'Xwayland\n' > "$T/proc/204/comm"
 ln -sfn "$T/hostroot" "$T/proc/204/root"
@@ -605,6 +616,107 @@ start_watch || bad "M: watcher never started"
 advance 6 || bad "M: gate stalled with sentinel"
 check "M: no-sched-tune sentinel results in zero sched-tune calls" \
       "$([ "$(line_count "$SCHED_LOG")" -eq 0 ] && echo 1 || echo 0)"
+teardown
+
+# N. Container-scope check runs BEFORE comm/cmdline reads: host PIDs are
+#    skipped by pure builtin `-ef` with no cat/readlink forks per PID.
+setup
+REAL_CAT=$(command -v cat)
+REAL_READLINK=$(command -v readlink)
+FORKS=$T/forks.log
+export FORKS
+cat > "$T/bin/cat" <<EOF
+#!/bin/sh
+printf 'cat %s\n' "\$*" >> "$FORKS"
+exec "$REAL_CAT" "\$@"
+EOF
+"$REAL_CAT" > "$T/bin/readlink" <<EOF
+#!/bin/sh
+printf 'readlink %s\n' "\$*" >> "$FORKS"
+exec "$REAL_READLINK" "\$@"
+EOF
+chmod 755 "$T/bin/cat" "$T/bin/readlink"
+: > "$FORKS"
+start_watch || bad "N: watcher never started"
+advance 1 || bad "N: gate stalled"
+check "N: container gnome-shell comm is still read (wrapper active)" \
+      "$(grep -Fq "cat $T/proc/200/comm" "$FORKS" && echo 1 || echo 0)"
+check "N: host decoy PIDs never cat comm/cmdline during scope scan" \
+      "$(! grep -Eq "cat .*$T/proc/(300|301|302|303|400)/(comm|cmdline)" "$FORKS" && echo 1 || echo 0)"
+check "N: host decoy PIDs never readlink'd during scope scan" \
+      "$(! grep -Eq "readlink .*$T/proc/(300|301|302|303|400)/(root|ns)" "$FORKS" && echo 1 || echo 0)"
+_rl_n=$(grep -c '^readlink ' "$FORKS" 2>/dev/null || true)
+check "N: bounded readlink calls only for container/self scope (got $_rl_n)" \
+      "$([ "$_rl_n" -le 4 ] && echo 1 || echo 0)"
+teardown
+
+# O. Steady-active periodic workload refresh promotes newly spawned
+#    bilibili/electron PIDs (even after foreground entry), keeps gnome-shell as
+#    the only renice/Mali process, does not log/write when nothing is new, and
+#    zero-rescans in background.
+setup
+export U2604_PS_TOPAPP_RESCAN_EVERY=2
+start_watch || bad "O: watcher never started"
+make_proc 230 bilibili "$T/ctrroot"
+make_proc 231 electron "$T/ctrroot"
+make_proc 330 bilibili "$T/hostroot"
+make_proc 331 electron "$T/hostroot"
+advance 2 || bad "O: gate stalled waiting for periodic refresh"
+for _p in 230 231; do
+    check "O: newly spawned bilibili/electron pid $_p promoted to cpuset top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
+    check "O: newly spawned bilibili/electron pid $_p promoted to cpuctl top-app" \
+          "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+for _p in 330 331; do
+    check "O: newly spawned host decoy $_p not promoted" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "O: refresh writes only the 2 new PIDs (4 base + 2)" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 6 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 6 ] && echo 1 || echo 0)"
+check "O: refresh keeps gnome-shell alone reniced" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && has_line "$RENICE_LOG" "-n -5 200" && echo 1 || echo 0)"
+check "O: refresh keeps gnome-shell alone in Mali priority" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+_wlog=$U2604_PS_RUN_DIR/powersave-watch.log
+check "O: refresh logs one new-workload event" \
+      "$([ "$(match_count "$_wlog" "top-app new workloads")" -eq 1 ] && echo 1 || echo 0)"
+advance 4 || bad "O: gate stalled over no-op refresh cycles"
+check "O: no-op refresh writes no extra top-app lines" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 6 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 6 ] && echo 1 || echo 0)"
+check "O: no-op refresh adds no duplicate log" \
+      "$([ "$(match_count "$_wlog" "top-app new workloads")" -eq 1 ] && echo 1 || echo 0)"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "O: gate stalled on background"
+for _p in 200 201 202 203 230 231; do
+    check "O: background reverts promoted pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+    check "O: background reverts promoted pid $_p to root cpuctl" \
+          "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "O: background revert does not rewrite top-app" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 6 ] && echo 1 || echo 0)"
+make_proc 232 firefox "$T/ctrroot"
+advance 4 || bad "O: gate stalled in background while new pid spawns"
+check "O: background never rescans newly spawned pid 232" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "232" && ! has_line "$U2604_PS_CPUSET_ROOT" "232" && echo 1 || echo 0)"
+check "O: background rescan makes no top-app/log writes" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 6 ] && [ "$(match_count "$_wlog" "top-app new workloads")" -eq 1 ] && echo 1 || echo 0)"
+teardown
+
+# P. Steady screen-off saver never rescans or promotes newly spawned PIDs.
+setup
+export U2604_PS_TOPAPP_RESCAN_EVERY=1
+start_watch || bad "P: watcher never started"
+printf '0\n' > "$T/backlight"
+advance 1 || bad "P: gate stalled on screen-off"
+advance 1 || bad "P: gate stalled entering saver"
+make_proc 233 chromium "$T/ctrroot"
+advance 5 || bad "P: gate stalled in screen-off saver"
+check "P: screen-off saver never promotes newly spawned pid 233" \
+      "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "233" && ! has_line "$U2604_PS_CPUSET_ROOT" "233" && echo 1 || echo 0)"
+check "P: screen-off saver performs no top-app writes or refresh logs" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 4 ] && [ "$(match_count "$U2604_PS_RUN_DIR/powersave-watch.log" "top-app new workloads")" -eq 0 ] && echo 1 || echo 0)"
 teardown
 
 printf '\n== T60 perf-trim config verification ==\n'
