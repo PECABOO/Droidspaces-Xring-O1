@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # u2604-electron-autowrap — zero-idle automatic wrapper for Electron .desktop
 # launchers installed by packages or refreshed by .deb upgrades.

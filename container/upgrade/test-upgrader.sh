@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Offline simulation test suite for u2604-upgrade-to-v125.sh
-# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, and v1.2.4 mock rootfs trees, verifies dry-run/status
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Offline simulation test suite for u2604-upgrade-to-v126.sh
+# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, v1.2.4, and v1.2.5 mock rootfs trees, verifies dry-run/status
 # make zero mutations, apply upgrades every managed path, idempotent re-apply
 # preserves the backup, rollback restores exact pre-upgrade state, and all
 # sentinel user files / credentials stay byte-identical.
@@ -10,10 +11,10 @@ SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 STAGE_DIR=$(CDPATH='' cd -- "$SELF_DIR/.." && pwd)
 if [ -n "${U2604_UPGRADE_SCRIPT:-}" ]; then
     UPGRADER=$U2604_UPGRADE_SCRIPT
-elif [ -x "$SELF_DIR/u2604-upgrade-to-v125.sh" ]; then
-    UPGRADER="$SELF_DIR/u2604-upgrade-to-v125.sh"
+elif [ -x "$SELF_DIR/u2604-upgrade-to-v126.sh" ]; then
+    UPGRADER="$SELF_DIR/u2604-upgrade-to-v126.sh"
 else
-    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v125.sh"
+    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v126.sh"
 fi
 
 if [ -n "${U2604_UPGRADE_PAYLOAD:-}" ]; then
@@ -168,18 +169,30 @@ Description: mock mutter common
 
 EOF
 
-    # libmutter: v1.1.0..v1.2.3 shipped earlier builds than the v1.2.4
-    # 6-patch freeze-hardened libmutter (same ELF/SONAME); v1.2.4 and v1.2.5
-    # already ship the identical d7e7008e... bytes.
+    # Pre-v1.2.6 releases shipped older libmutter/clutter builds than the T59
+    # payload (same ELF/SONAME); v1.2.4 and v1.2.5 shipped d7e7008e... mutter.
     cp -a -- "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
     chmod 0644 "$root/$MUTTER_REL"
-    if [ "$version" != "v1.2.4" ]; then
-        printf 'OLD_%s_PRE_V124_LIBMUTTER_MARKER\n' "$version" >> "$root/$MUTTER_REL"
+    printf 'OLD_%s_PRE_V126_LIBMUTTER_MARKER\n' "$version" >> "$root/$MUTTER_REL"
+    mkdir -p "$root/$(dirname -- "$CLUTTER_REL")"
+    cp -a -- "$P_ROOT/$CLUTTER_REL" "$root/$CLUTTER_REL"
+    chmod 0644 "$root/$CLUTTER_REL"
+    printf 'OLD_%s_PRE_V126_CLUTTER_MARKER\n' "$version" >> "$root/$CLUTTER_REL"
+    if [ "$version" = "v1.2.5" ]; then
+        # A pre-existing v1.2.5 upgrader left a .bak-pre-v125 .so beside libmutter.
+        printf 'LEGACY_V125_STRAY_SO_BACKUP_MARKER\n' > "$root/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125"
+        chmod 0644 "$root/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125"
     fi
 
     # Old /opt stacks
     mkdir -p "$root/opt/u2604-panvk"
     printf 'old panvk marker\n' > "$root/opt/u2604-panvk/old-marker.txt"
+    mkdir -p "$root/opt/u2604-panvk/lib"
+    printf 'old panvk lib marker\n' > "$root/opt/u2604-panvk/lib/old-lib-marker.txt"
+    printf 'old libvulkan_panfrost.so bytes\n' > "$root/opt/u2604-panvk/lib/libvulkan_panfrost.so"
+    chmod 0755 "$root/opt/u2604-panvk/lib/libvulkan_panfrost.so"
+    ln -s /usr/lib/aarch64-linux-gnu/libXxf86vm.so.1 "$root/opt/u2604-panvk/lib/libXxf86vm.so"
+    ln -s /usr/lib/aarch64-linux-gnu/libxcb-glx.so.0 "$root/opt/u2604-panvk/lib/libxcb-glx.so"
     printf '#!/bin/sh\necho old-panvk-run\n' > "$root/opt/u2604-panvk/panvk-run"
     chmod 0755 "$root/opt/u2604-panvk/panvk-run"
     ln -s ../../../opt/u2604-panvk/panvk-run "$root/usr/local/bin/panvk-run"
@@ -247,7 +260,7 @@ EOF
         printf 'Serilog config\n' > "$root/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf"
         printf 'DEBUG=1\n' > "$root/etc/ubuntu2604-kbd.conf"
         printf '[Sleep]\nAllowSuspend=yes\n' > "$root/etc/systemd/sleep.conf.d/99-container.conf"
-        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
             printf '#!/bin/sh\necho old-electron-run\n' > "$root/usr/local/bin/u2604-electron-run"
             chmod 0755 "$root/usr/local/bin/u2604-electron-run"
         fi
@@ -255,7 +268,7 @@ EOF
             printf 'VERSION=1.2.1\nUPGRADED_FROM=v1.2.0\nUPGRADED_AT=2026-12-19T00:00:00Z\n' > "$root/etc/u2604-release"
             chmod 0644 "$root/etc/u2604-release"
         fi
-        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
             mkdir -p "$root/usr/local/lib/systemd/system-generators"
             cp -a -- "$P_ROOT/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard" \
                 "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
@@ -264,12 +277,14 @@ EOF
                 printf 'VERSION=1.2.2\nUPGRADED_FROM=v1.2.1\nUPGRADED_AT=2026-12-24T00:00:00Z\n' > "$root/etc/u2604-release"
             elif [ "$version" = "v1.2.3" ]; then
                 printf 'VERSION=1.2.3\nUPGRADED_FROM=v1.2.2\nUPGRADED_AT=2026-12-24T15:00:00Z\n' > "$root/etc/u2604-release"
-            else
+            elif [ "$version" = "v1.2.4" ]; then
                 printf 'VERSION=1.2.4\nUPGRADED_FROM=v1.2.3\nUPGRADED_AT=2026-12-25T00:00:00Z\n' > "$root/etc/u2604-release"
+            else
+                printf 'VERSION=1.2.5\nUPGRADED_FROM=v1.2.4\nUPGRADED_AT=2026-12-25T12:00:00Z\n' > "$root/etc/u2604-release"
             fi
             chmod 0644 "$root/etc/u2604-release"
         fi
-        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
             mkdir -p "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d"
             cat > "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf" <<'EOF'
 [Service]
@@ -281,7 +296,7 @@ Environment=ANLAND_IDLE_KEEPALIVE_MS=3200
 EOF
             chmod 0644 "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
         fi
-        if [ "$version" = "v1.2.4" ]; then
+        if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
             printf '[Unit]\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nRestart=always\nRestartSec=3\n' \
                 > "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
             chmod 0644 "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
@@ -290,6 +305,7 @@ EOF
 }
 
 MUTTER_REL="usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0"
+CLUTTER_REL="usr/lib/aarch64-linux-gnu/mutter-18/libmutter-clutter-18.so.0.0.0"
 
 run_upgrader() {
     local out=$1
@@ -303,14 +319,24 @@ verify_full_apply() {
     local root=$1 version=$2
     local pre_dir=$3
     local manifest="$P_MANIFEST"
-    local payload_only="$root/var/backups/u2604-upgrade-pre-v125"
+    local payload_only="$root/var/backups/u2604-upgrade-pre-v126"
     local rel typ src dst
 
-    # Stacks exact
+    # Stacks exact (panvk carries the required /opt/u2604-panvk/backup/ dir)
     local name
-    for name in u2604-panvk u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp; do
-        check_tree_equal "/opt/$name exact v1.2.5 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
+    check "panvk stack matches v1.2.6 payload (excluding backup/)" \
+        diff -r --no-dereference --exclude=backup "$P_ROOT/opt/u2604-panvk" "$root/opt/u2604-panvk"
+    for name in u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp; do
+        check_tree_equal "/opt/$name exact v1.2.6 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
     done
+    check "panvk old lib backed up under /opt/u2604-panvk/backup/lib-pre-v126" \
+        diff -r --no-dereference -- "$pre_dir/opt/u2604-panvk/lib" "$root/opt/u2604-panvk/backup/lib-pre-v126"
+    check "panvk libXxf86vm.so symlink preserved" \
+        test "$(readlink -- "$root/opt/u2604-panvk/lib/libXxf86vm.so")" = "$(readlink -- "$pre_dir/opt/u2604-panvk/lib/libXxf86vm.so")"
+    check "panvk libxcb-glx.so symlink preserved" \
+        test "$(readlink -- "$root/opt/u2604-panvk/lib/libxcb-glx.so")" = "$(readlink -- "$pre_dir/opt/u2604-panvk/lib/libxcb-glx.so")"
+    check "panvk old lib marker removed from new lib/" \
+        test ! -e "$root/opt/u2604-panvk/lib/old-lib-marker.txt"
 
     # Every non-stack, non-mutter manifest entry installed
     local bad=0
@@ -318,7 +344,7 @@ verify_full_apply() {
         [ -n "$typ" ] || continue
         case "$rel" in
             opt/u2604-panvk/*|opt/u2604-panfrost-exp/*|opt/u2604-xwayland-kbase/*|opt/u2604-box64-exp/*) continue ;;
-            "$MUTTER_REL") continue ;;
+            "$MUTTER_REL"|"$CLUTTER_REL") continue ;;
             etc/ubuntu2604-desktop.conf) continue ;;
         esac
         src="$P_ROOT/$rel"
@@ -339,14 +365,23 @@ verify_full_apply() {
         pass "all payload files/symlinks installed identically"
     fi
 
-    # libmutter guarded upgrade: v1.1.0..v1.2.3 differ from the payload; v1.2.4
-    # already ships the identical d7e7008e... build and must be left untouched.
-    check "libmutter matches v1.2.5 payload bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
-    if [ "$version" = "v1.2.4" ]; then
-        check "no .bak-pre-v125 created when libmutter already matches" test ! -e "$root/$MUTTER_REL.bak-pre-v125"
-    else
-        check "libmutter .bak-pre-v125 sibling created" test -f "$root/$MUTTER_REL.bak-pre-v125"
-        check "libmutter .bak-pre-v125 matches old pre-upgrade file" cmp -s "$pre_dir/$MUTTER_REL" "$root/$MUTTER_REL.bak-pre-v125"
+    # T59 libmutter + clutter guarded upgrades; backups live under
+    # /opt/u2604-panvk/backup/ and never as sibling .bak files.
+    check "libmutter matches v1.2.6 payload bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
+    check "clutter matches v1.2.6 payload bytes" cmp -s "$P_ROOT/$CLUTTER_REL" "$root/$CLUTTER_REL"
+    check "no sibling .bak-pre-v126 for libmutter" test ! -e "$root/$MUTTER_REL.bak-pre-v126"
+    check "no sibling .bak-pre-v126 for clutter" test ! -e "$root/$CLUTTER_REL.bak-pre-v126"
+    local stray
+    stray=$(find "$root/usr/lib/aarch64-linux-gnu" -name '*.bak*' -print 2>/dev/null || true)
+    check "no stray .bak .so under /usr/lib/aarch64-linux-gnu" test -z "$stray"
+    check "libmutter backup under /opt/u2604-panvk/backup" \
+        cmp -s "$pre_dir/$MUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v126"
+    check "clutter backup under /opt/u2604-panvk/backup" \
+        cmp -s "$pre_dir/$CLUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-clutter-18.so.0.0.0.pre-v126"
+    if [ "$version" = "v1.2.5" ]; then
+        check "legacy v125 stray .bak moved under /opt/u2604-panvk/backup/legacy" \
+            cmp -s "$pre_dir/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125" \
+                "$root/opt/u2604-panvk/backup/legacy/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125"
     fi
 
     # desktop-session 30-self-heal.conf drop-in
@@ -356,13 +391,13 @@ verify_full_apply() {
     check_contains "30-self-heal.conf has Restart=always" "$root/$sh_rel" "Restart=always"
     check_contains "30-self-heal.conf has StartLimitBurst=5" "$root/$sh_rel" "StartLimitBurst=5"
 
-    # v1.2.5 T57 touchpad bridge priority
+    # v1.2.6 T57 touchpad bridge priority
     local tp_svc="etc/systemd/system/u2604-touchpad-bridge.service"
     check "u2604-touchpad-bridge.service installed identically" cmp -s "$P_ROOT/$tp_svc" "$root/$tp_svc"
     check_contains "u2604-touchpad-bridge.service has Nice=-5" "$root/$tp_svc" "Nice=-5"
 
-    # v1.2.5 T60 GNOME Shell perf-trim drop-in refresh for pre-existing installs
-    if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+    # v1.2.6 T60 GNOME Shell perf-trim drop-in refresh for pre-existing installs
+    if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
         local gs_rel="etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
         check_contains "T60 drop-in MALLOC_TRIM_THRESHOLD_=1048576" "$root/$gs_rel" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
         check_contains "T60 drop-in MESA_SHADER_CACHE_MAX_SIZE=2G" "$root/$gs_rel" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
@@ -376,8 +411,38 @@ verify_full_apply() {
     # Desktop conf preserved
     check "existing /etc/ubuntu2604-desktop.conf preserved" cmp -s "$pre_dir/etc/ubuntu2604-desktop.conf" "$root/etc/ubuntu2604-desktop.conf"
 
+    # v1.2.6 T74 Phase 2 VA-API payload
+    local vaapi_drv="usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so"
+    local vaapi_shim="usr/local/lib/libu2604_dri_render.so"
+    local vaapi_env="etc/profile.d/u2604-vaapi.sh"
+    check "T74 VA-API driver installed identically" cmp -s "$P_ROOT/$vaapi_drv" "$root/$vaapi_drv"
+    check "T74 VA-API driver readable 0644" test "$(stat -c '%a' "$root/$vaapi_drv")" = "644"
+    check "T74 render shim installed identically" cmp -s "$P_ROOT/$vaapi_shim" "$root/$vaapi_shim"
+    check "T74 render shim readable 0644" test "$(stat -c '%a' "$root/$vaapi_shim")" = "644"
+    check "T74 profile.d u2604-vaapi.sh installed identically" cmp -s "$P_ROOT/$vaapi_env" "$root/$vaapi_env"
+    check "T74 profile.d u2604-vaapi.sh mode 0644" test "$(stat -c '%a' "$root/$vaapi_env")" = "644"
+    check_contains "u2604-vaapi.sh exports LIBVA_DRIVER_NAME=u2604" "$root/$vaapi_env" "LIBVA_DRIVER_NAME=u2604"
+
+    # v1.2.6 Electron wrapper/autowrap + APT hook + systemd.path units
+    local er_rel="usr/local/bin/u2604-electron-run"
+    local ew_rel="usr/local/bin/u2604-electron-autowrap"
+    local apt_rel="etc/apt/apt.conf.d/99-u2604-electron-autowrap"
+    local sys_path="etc/systemd/system/u2604-electron-autowrap.path"
+    local user_path="home/ubuntu/.config/systemd/user/u2604-electron-autowrap.path"
+    check "u2604-electron-run updated from v1.2.6 payload" cmp -s "$P_ROOT/$er_rel" "$root/$er_rel"
+    check "u2604-electron-run mode 0755" test "$(stat -c '%a' "$root/$er_rel")" = "755"
+    check "u2604-electron-autowrap installed identically" cmp -s "$P_ROOT/$ew_rel" "$root/$ew_rel"
+    check "u2604-electron-autowrap mode 0755" test "$(stat -c '%a' "$root/$ew_rel")" = "755"
+    check "APT autowrap hook installed identically" cmp -s "$P_ROOT/$apt_rel" "$root/$apt_rel"
+    check "system u2604-electron-autowrap.path installed" cmp -s "$P_ROOT/$sys_path" "$root/$sys_path"
+    check "user u2604-electron-autowrap.path installed" cmp -s "$P_ROOT/$user_path" "$root/$user_path"
+    check "system autowrap path enabled symlink" \
+        test -L "$root/etc/systemd/system/multi-user.target.wants/u2604-electron-autowrap.path"
+    check "user autowrap path enabled symlink" \
+        test -L "$root/home/ubuntu/.config/systemd/user/default.target.wants/u2604-electron-autowrap.path"
+
     # Stamp
-    check_contains "stamp VERSION=1.2.5" "$root/etc/u2604-release" "VERSION=1.2.5"
+    check_contains "stamp VERSION=1.2.6" "$root/etc/u2604-release" "VERSION=1.2.6"
     check_contains "stamp UPGRADED_FROM=$version" "$root/etc/u2604-release" "UPGRADED_FROM=$version"
     check_contains "stamp has timestamp" "$root/etc/u2604-release" "UPGRADED_AT="
 
@@ -397,8 +462,8 @@ verify_full_apply() {
     # User extensions
     for uuid in "clock-left@u2604" "snappy-swipe@u2604"; do
         check "old user extension $uuid removed from user dir" test ! -e "$root/home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
-        check "old user extension $uuid backed up as .bak-pre-v125" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v125"
-        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v125/extension.js"
+        check "old user extension $uuid backed up as .bak-pre-v126" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v126"
+        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v126/extension.js"
         check "system extension $uuid installed with latest extension.js" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/$uuid/extension.js" "$root/usr/share/gnome-shell/extensions/$uuid/extension.js"
     done
     check "system extension capslock-led@u2604 installed" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js" "$root/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js"
@@ -448,19 +513,23 @@ test_version() {
     # --status
     check "status exits 0" run_upgrader "$out" --status --root "$root"
     check_contains "status detects $version" "$out" "Detected       : $version"
-    check_contains "status reports target v1.2.5" "$out" "Target         : v1.2.5"
+    check_contains "status reports target v1.2.6" "$out" "Target         : v1.2.6"
 
     # --dry-run
     check "dry-run exits 0" run_upgrader "$out" --dry-run --root "$root"
     check_contains "dry-run prints PLAN lines" "$out" "PLAN"
     check_contains "dry-run mentions libmutter guard or already match" "$out" "libmutter-18.so.0.0.0"
+    check_contains "dry-run mentions T64 PanVK libs" "$out" "T64 PanVK libs"
+    check_contains "dry-run mentions T59 clutter lib" "$out" "libmutter-clutter-18.so.0.0.0"
+    check_contains "dry-run mentions T74 VA-API" "$out" "T74 Phase 2 VA-API"
+    check_contains "dry-run mentions electron-autowrap" "$out" "u2604-electron-autowrap"
     check_contains "dry-run offline perf-trim skipped" "$out" "offline root"
     run_upgrader "$out2" --dry-run --root "$root" --skip-perf-trim --skip-ux-polish
     check_contains "dry-run --skip-ux-polish honored" "$out2" "skip u2604-tablet-ux-polish.sh"
     check_contains "dry-run --skip-perf-trim honored" "$out2" "skip u2604-perf-trim.sh"
     snapshot_tree "$root" "$snap_after" "" 1
     check "status + dry-run caused 0 rootfs mutations" cmp -s "$snap_before" "$snap_after"
-    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v125"
+    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v126"
 
     # --apply
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
@@ -468,16 +537,16 @@ test_version() {
 
     # --status after upgrade
     check "status after apply exits 0" run_upgrader "$out" --status --root "$root"
-    check_contains "status detects v1.2.5 after apply" "$out" "Detected       : v1.2.5"
+    check_contains "status detects v1.2.6 after apply" "$out" "Detected       : v1.2.6"
     check_contains "status reports backup applied" "$out" "state=applied"
 
     # idempotent second apply -> backup not clobbered
-    local backup="$root/var/backups/u2604-upgrade-pre-v125"
+    local backup="$root/var/backups/u2604-upgrade-pre-v126"
     local backup_snap1="$TMP_ROOT/backup-snap1-$version"
     local backup_snap2="$TMP_ROOT/backup-snap2-$version"
     snapshot_tree "$backup" "$backup_snap1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.5"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.6"
     snapshot_tree "$backup" "$backup_snap2" "" 0
     check "second apply preserved backup untouched" cmp -s "$backup_snap1" "$backup_snap2"
     check "second apply preserved sentinel shadow" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
@@ -496,15 +565,17 @@ test_version() {
         check "rollback restored v1.2.3 release stamp" grep -q '^VERSION=1.2.3$' "$root/etc/u2604-release"
     elif [ "$version" = "v1.2.4" ]; then
         check "rollback restored v1.2.4 release stamp" grep -q '^VERSION=1.2.4$' "$root/etc/u2604-release"
+    elif [ "$version" = "v1.2.5" ]; then
+        check "rollback restored v1.2.5 release stamp" grep -q '^VERSION=1.2.5$' "$root/etc/u2604-release"
     else
         check "rollback removed release stamp" test ! -e "$root/etc/u2604-release"
     fi
-    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ]; then
+    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
         check "rollback kept pre-existing ftun netns systemd generator" test -x "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     else
         check "rollback removed ftun netns systemd generator" test ! -e "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     fi
-    if [ "$version" = "v1.2.4" ]; then
+    if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ]; then
         check "rollback kept pre-existing 30-self-heal.conf" test -f "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
     else
         check "rollback removed newly added 30-self-heal.conf" test ! -e "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
@@ -513,6 +584,13 @@ test_version() {
     check "rollback restored user extensions" cmp -s "$ref/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js" "$root/home/ubuntu/.local/share/gnome-shell/extensions/snappy-swipe@u2604/extension.js"
     check "rollback backup state=rolled_back" grep -q '^STATE=rolled_back$' "$backup/state"
     check "rollback restored libmutter original" cmp -s "$ref/$MUTTER_REL" "$root/$MUTTER_REL"
+    check "rollback restored clutter original" cmp -s "$ref/$CLUTTER_REL" "$root/$CLUTTER_REL"
+    check "rollback restored old panvk lib marker" test -f "$root/opt/u2604-panvk/lib/old-lib-marker.txt"
+    check "rollback removed /opt/u2604-panvk/backup dir" test ! -e "$root/opt/u2604-panvk/backup"
+    if [ "$version" = "v1.2.5" ]; then
+        check "rollback restored legacy v125 stray .bak" \
+            test -f "$root/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125"
+    fi
     if [ "$version" = "v1.1.0" ]; then
         check "rollback restored legacy mali-stack" test -d "$root/opt/mali-stack/2026.11.12-v1"
         check "rollback restored legacy mali-bridge unit" test -f "$root/etc/systemd/system/u2604-mali-bridge.service"
@@ -535,17 +613,21 @@ test_guard_and_userns() {
     snapshot_tree "$root" "$pre" "" 0
     local old_mutter_sha
     old_mutter_sha=$(sha_of "$root/$MUTTER_REL")
+    local old_clutter_sha
+    old_clutter_sha=$(sha_of "$root/$CLUTTER_REL")
 
     local guard_rc=0
     env U2604_UPGRADE_USERNS_PROBE=ok bash "$UPGRADER" --apply --root "$root" >"$out" 2>&1 || guard_rc=$?
     check_eq "apply with 51.x mutter + probe override exits 0" "0" "$guard_rc"
-    check_contains "guard warning printed for mutter 51.x" "$out" "skipping guarded libmutter upgrade"
+    check_contains "guard warning printed for mutter 51.x" "$out" "skipping guarded"
     check "libmutter target untouched when guard fails" test "$old_mutter_sha" = "$(sha_of "$root/$MUTTER_REL")"
-    check "no .bak-pre-v125 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v125"
+    check "clutter target untouched when guard fails" test "$old_clutter_sha" = "$(sha_of "$root/$CLUTTER_REL")"
+    check "no .bak-pre-v126 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v126"
+    check "no libmutter backup created when guard fails" test ! -e "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v126"
     check "userns drop-in removed when probe OK" test ! -e "$root/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
-    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v125/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
+    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v126/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
     check "userns tmpfiles removed when probe OK" test ! -e "$root/etc/tmpfiles.d/droidspaces-exec-directories.conf"
-    check_contains "stamp still v1.2.5 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.5"
+    check_contains "stamp still v1.2.6 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.6"
 
     check "rollback after guard/probe test exits 0" bash "$UPGRADER" --rollback --root "$root" >"$out" 2>&1
     local post="$TMP_ROOT/post-guard"
@@ -568,15 +650,15 @@ test_self_heal_replace_and_rollback() {
 
     check "dry-run plans 30-self-heal.conf" bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq '30-self-heal.conf'"
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check "30-self-heal.conf updated to v1.2.5 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
+    check "30-self-heal.conf updated to v1.2.6 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
     check "30-self-heal.conf mode normalized to 0644" test "$(stat -c '%a' "$root/$sh_rel")" = "644"
-    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v125/pre/$sh_rel"
-    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v125/pre/$sh_rel" "Restart=on-failure"
+    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v126/pre/$sh_rel"
+    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v126/pre/$sh_rel" "Restart=on-failure"
 
     local b1="$TMP_ROOT/sh-b1" b2="$TMP_ROOT/sh-b2"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v125" "$b1" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v126" "$b1" "" 0
     check "second apply idempotent" run_upgrader "$out" --apply --root "$root"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v125" "$b2" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v126" "$b2" "" 0
     check "second apply keeps backup intact" cmp -s "$b1" "$b2"
 
     check "rollback exits 0" run_upgrader "$out" --rollback --root "$root"
@@ -621,7 +703,7 @@ EOF
     check_contains "user drop-in kept custom keepalive 2500" "$root/$gs_usr" "Environment=ANLAND_IDLE_KEEPALIVE_MS=2500"
     check "user drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_usr")" = "644"
 
-    local backup="$root/var/backups/u2604-upgrade-pre-v125"
+    local backup="$root/var/backups/u2604-upgrade-pre-v126"
     check "system drop-in old file backed up" test -f "$backup/pre/$gs_sys"
     check_contains "system drop-in backup has old 131072" "$backup/pre/$gs_sys" "MALLOC_TRIM_THRESHOLD_=131072"
     check "user drop-in old file backed up" test -f "$backup/pre/$gs_usr"
@@ -630,7 +712,7 @@ EOF
     local b1="$TMP_ROOT/t60-b1" b2="$TMP_ROOT/t60-b2"
     snapshot_tree "$backup" "$b1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.5"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.6"
     snapshot_tree "$backup" "$b2" "" 0
     check "second apply keeps backup intact" cmp -s "$b1" "$b2"
 
@@ -681,6 +763,67 @@ EOF
     check "rollback restores exact pre-upgrade tree (no drop-in)" cmp -s "$pre3" "$post3"
 }
 
+test_sdcard_mount_cleanup() {
+    local root="$TMP_ROOT/mock-sdcard"
+    local pre="$TMP_ROOT/pre-sdcard"
+    local out="$TMP_ROOT/out-sdcard.txt"
+    local unit="etc/systemd/system/home-ubuntu-sdcard.mount"
+    local wants="etc/systemd/system/multi-user.target.wants/home-ubuntu-sdcard.mount"
+    case_begin "obsolete home-ubuntu-sdcard.mount cleanup (sdcard symlink)"
+
+    make_mock "$root" "v1.2.5"
+    rm -rf "$root/home/ubuntu/sdcard"
+    ln -s /mnt/android-storage "$root/home/ubuntu/sdcard"
+    mkdir -p "$root/etc/systemd/system/multi-user.target.wants"
+    cat > "$root/$unit" <<'EOF'
+[Unit]
+Description=Obsolete Android storage mount (replaced by symlink)
+[Mount]
+What=/dev/block/by-name/userdata
+Where=/home/ubuntu/sdcard
+Type=ext4
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 0644 "$root/$unit"
+    ln -s ../home-ubuntu-sdcard.mount "$root/$wants"
+    snapshot_tree "$root" "$pre" "" 0
+
+    check "dry-run exits 0 (sdcard symlink)" run_upgrader "$out" --dry-run --root "$root"
+    check_contains "dry-run plans sdcard mount removal" "$out" "remove obsolete /$unit"
+    check "dry-run kept sdcard mount unit" test -f "$root/$unit"
+    check "dry-run did not create sdcard backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v126"
+    check "apply exits 0 (sdcard symlink)" run_upgrader "$out" --apply --root "$root"
+    check "sdcard mount unit removed" test ! -e "$root/$unit"
+    check "sdcard mount wants symlink removed" test ! -L "$root/$wants"
+    check "sdcard symlink preserved" test "$(readlink -- "$root/home/ubuntu/sdcard")" = "/mnt/android-storage"
+    check "sdcard mount unit backed up" test -f "$root/var/backups/u2604-upgrade-pre-v126/pre/$unit"
+    check "sdcard mount wants symlink backed up" test -L "$root/var/backups/u2604-upgrade-pre-v126/pre/$wants"
+    check "second apply exits 0 (sdcard symlink)" run_upgrader "$out" --apply --root "$root"
+    check_contains "second apply reports already upgraded (sdcard)" "$out" "already upgraded to v1.2.6"
+    check "rollback exits 0 (sdcard symlink)" run_upgrader "$out" --rollback --root "$root"
+    local post="$TMP_ROOT/post-sdcard"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "rollback restores exact pre tree incl. sdcard mount unit" cmp -s "$pre" "$post"
+
+    local root2="$TMP_ROOT/mock-sdcard-dir"
+    local pre2="$TMP_ROOT/pre-sdcard-dir"
+    local out2="$TMP_ROOT/out-sdcard-dir.txt"
+    case_begin "home-ubuntu-sdcard.mount kept when sdcard is a directory"
+    make_mock "$root2" "v1.2.5"
+    mkdir -p "$root2/etc/systemd/system"
+    printf '[Unit]\nDescription=keep when sdcard is a real directory\n' > "$root2/$unit"
+    chmod 0644 "$root2/$unit"
+    cp -a "$root2/$unit" "$TMP_ROOT/ref-sdcard-unit"
+    snapshot_tree "$root2" "$pre2" "" 0
+    check "apply exits 0 (sdcard directory)" run_upgrader "$out2" --apply --root "$root2"
+    check "sdcard mount unit kept when sdcard is a directory" cmp -s "$TMP_ROOT/ref-sdcard-unit" "$root2/$unit"
+    check "rollback exits 0 (sdcard directory)" run_upgrader "$out2" --rollback --root "$root2"
+    local post2="$TMP_ROOT/post-sdcard-dir"
+    snapshot_tree "$root2" "$post2" "var/backups" 0
+    check "rollback restores exact pre tree (sdcard directory)" cmp -s "$pre2" "$post2"
+}
+
 main() {
     if [ ! -x "$UPGRADER" ]; then
         echo "upgrader not executable: $UPGRADER" >&2
@@ -696,9 +839,13 @@ main() {
     test_version "v1.2.2"
     test_version "v1.2.3"
     test_version "v1.2.4"
+    test_version "v1.2.5"
     test_self_heal_replace_and_rollback
     test_guard_and_userns
     test_t60_perf_trim_dropin_update_and_rollback
+    test_sdcard_mount_cleanup
+    check_contains "upgrader invokes ldconfig" "$UPGRADER" "ldconfig"
+    check_contains "upgrader uses /opt/u2604-panvk/backup" "$UPGRADER" "/opt/u2604-panvk/backup"
     printf '\n================ SUMMARY ================\n'
     printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
     if [ "$FAIL" -gt 0 ]; then

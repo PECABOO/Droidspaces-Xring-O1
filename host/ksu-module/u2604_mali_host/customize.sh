@@ -3,7 +3,7 @@
 # customize.sh — KernelSU module installer hook.
 # Copies the host payload into its persistent home (/data/adb/u2604-mali-host)
 # so it survives module updates and is reachable from the supervisors' pidfiles.
-ui_print "- u2604_mali_host v1.2.2: installing host payload"
+ui_print "- u2604_mali_host v1.2.6: installing host payload"
 PERSIST=/data/adb/u2604-mali-host
 SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
@@ -20,7 +20,8 @@ for f in anland-sock-watch.sh brightness-supervisor.sh \
          u2604-v760-host-preflight.sh \
          u2604-powersave-watch.sh u2604-fps-lock.sh refresh-display.sh \
          load-usb-serial.sh \
-         u2604-brightnessd u2604-kbd-grabd u2604-touchpad-grabd u2604-gpufreq-boostd; do
+         u2604-brightnessd u2604-kbd-grabd u2604-touchpad-grabd u2604-gpufreq-boostd \
+         u2604-vdecd u2604-frametime; do
     if cp -f "$MODPATH/persist/$f" "$PERSIST/$f"; then
         chmod 755 "$PERSIST/$f"
     else
@@ -43,6 +44,16 @@ if [ -x "$PERSIST/u2604-sched-tune.sh" ]; then
 else
     ui_print "! u2604-sched-tune.sh missing or not executable in $PERSIST"
 fi
+for f in u2604-vdecd u2604-frametime; do
+    if [ -f "$PERSIST/$f" ]; then
+        chmod 755 "$PERSIST/$f"
+    fi
+    if [ -x "$PERSIST/$f" ]; then
+        ui_print "- $f installed (0755)"
+    else
+        ui_print "! $f missing or not executable in $PERSIST"
+    fi
+done
 # Optional GPL-2.0 USB-to-serial modules for g284 kernel (loaded manually via load-usb-serial.sh)
 for m in ch341.ko cp210x.ko pl2303.ko; do
     if cp -f "$MODPATH/persist/ko/$m" "$PERSIST/ko/$m"; then

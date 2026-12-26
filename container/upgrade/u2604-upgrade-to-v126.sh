@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
-# u2604-upgrade-to-v125.sh — non-destructive in-place upgrader that upgrades
+# u2604-upgrade-to-v126.sh — non-destructive in-place upgrader that upgrades
 # an existing Ubuntu 26.04 XRING O1 ubuntu2604 container from v1.1.0, v1.2.0,
-# v1.2.1, v1.2.2, v1.2.3, or v1.2.4 directly to v1.2.5 without touching /home/ubuntu user data,
-# credentials,
-# hostname/machine-id, or user-installed packages.
+# v1.2.1, v1.2.2, v1.2.3, v1.2.4, or v1.2.5 directly to v1.2.6 without
+# touching /home/ubuntu user data, credentials, hostname/machine-id, or
+# user-installed packages.
 #
 # Usage:
-#   sudo bash u2604-upgrade-to-v125.sh [--dry-run | --apply | --rollback | --status]
+#   sudo bash u2604-upgrade-to-v126.sh [--dry-run | --apply | --rollback | --status]
 #                                      [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
 #
 # Modes:
@@ -20,15 +20,27 @@
 # Safety:
 #   * /opt/u2604-* stacks are swapped with same-filesystem rename(2) after
 #     staging a sibling <dir>.new.<pid>; old directories move intact into
-#     /var/backups/u2604-upgrade-pre-v125/opt/.
+#     /var/backups/u2604-upgrade-pre-v126/opt/.
+#   * T64 PanVK libs (lib/ from u2604-mesa-t64-exp.tar.zst) are installed into
+#     /opt/u2604-panvk/lib via that atomic stack swap; libXxf86vm.so* /
+#     libxcb-glx.so* symlinks are preserved and the old lib tree is copied to
+#     /opt/u2604-panvk/backup/lib-pre-v126/.
 #   * The live container stops systemd units only (no pkill -f / killall) and
 #     refuses to touch stacks or libmutter while /proc/[0-9]*/maps still shows
 #     a mapped /opt/u2604-* or libmutter-18.so object.
-#   * libmutter-18.so.0.0.0 is replaced only when mutter dpkg version is 50.x
-#     and the existing file's SONAME is libmutter-18.so.0 (all releases
-#     v1.1.0–v1.2.3 shipped earlier builds; v1.2.4 and v1.2.5 ship the same
-#     6-patch freeze-hardened build d7e7008e...); the old file is kept as
-#     <path>.bak-pre-v125 and in the backup root.
+#   * T59 libmutter-18.so.0.0.0 and mutter-18/libmutter-clutter-18.so.0.0.0
+#     are replaced only when mutter dpkg version is 50.x and the existing
+#     SONAME matches; old copies are kept under /opt/u2604-panvk/backup/
+#     (never sibling .bak files in /usr/lib/aarch64-linux-gnu, so ldconfig
+#     never repoints libmutter-18.so.0) and ldconfig runs after replacement.
+#   * T74 Phase 2 VA-API (u2604_drv_video.so, libu2604_dri_render.so,
+#     /etc/profile.d/u2604-vaapi.sh), updated u2604-electron-run, new
+#     u2604-electron-autowrap + APT hook
+#     /etc/apt/apt.conf.d/99-u2604-electron-autowrap + systemd.path units
+#     (/etc/systemd/system/u2604-electron-autowrap.path and the user copy)
+#     are installed from the payload with backup & rollback support.
+#   * Obsolete /etc/systemd/system/home-ubuntu-sdcard.mount is removed (with
+#     backup) only when /home/ubuntu/sdcard is already a symlink.
 #   * /etc/systemd/system/desktop-session.service.d/30-self-heal.conf (0644 root:root)
 #     is installed from the payload with backup & rollback support.
 #   * Existing /etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf
@@ -39,7 +51,7 @@
 #   * Legacy v1.1.0 /opt/mali-stack and u2604-mali-bridge units are moved to
 #     the backup root. Legacy systemd USER_NS drop-ins are removed only when
 #     a safe PIDFD_GET_USER_NAMESPACE probe succeeds.
-#   * Backups live under <root>/var/backups/u2604-upgrade-pre-v125/ and are
+#   * Backups live under <root>/var/backups/u2604-upgrade-pre-v126/ and are
 #     never clobbered by an idempotent second --apply.
 set -euo pipefail
 
@@ -70,14 +82,18 @@ UX_POLISH_RAN=0
 CHANGED_FILES=0
 
 OPT_STACKS=(u2604-panvk u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp)
-MUTTER_REL="usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0"
+MUTTER_DIR_REL="usr/lib/aarch64-linux-gnu"
+MUTTER_REL="$MUTTER_DIR_REL/libmutter-18.so.0.0.0"
+CLUTTER_REL="$MUTTER_DIR_REL/mutter-18/libmutter-clutter-18.so.0.0.0"
+PANVK_BACKUP_REL="opt/u2604-panvk/backup"
+SDCARD_MOUNT_REL="etc/systemd/system/home-ubuntu-sdcard.mount"
 
 usage() {
     cat <<'EOF'
-u2604-upgrade-to-v125.sh — non-destructive in-place upgrader (v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 / v1.2.4 -> v1.2.5)
+u2604-upgrade-to-v126.sh — non-destructive in-place upgrader (v1.1.0 / v1.2.0 / v1.2.1 / v1.2.2 / v1.2.3 / v1.2.4 / v1.2.5 -> v1.2.6)
 
 Usage:
-  sudo bash u2604-upgrade-to-v125.sh [--dry-run | --apply | --rollback | --status]
+  sudo bash u2604-upgrade-to-v126.sh [--dry-run | --apply | --rollback | --status]
                                      [--root <dir>] [--skip-perf-trim] [--skip-ux-polish]
 
 Modes (choose one):
@@ -155,7 +171,7 @@ rel_of() {
     fi
 }
 
-BACKUP_ROOT=$(rp "/var/backups/u2604-upgrade-pre-v125")
+BACKUP_ROOT=$(rp "/var/backups/u2604-upgrade-pre-v126")
 STATE_FILE="$BACKUP_ROOT/state"
 MANIFEST_FILE="$BACKUP_ROOT/manifest.tsv"
 STAMP=$(rp "/etc/u2604-release")
@@ -205,6 +221,7 @@ detect_version() {
         1.2.3) printf 'v1.2.3'; return 0 ;;
         1.2.4) printf 'v1.2.4'; return 0 ;;
         1.2.5) printf 'v1.2.5'; return 0 ;;
+        1.2.6) printf 'v1.2.6'; return 0 ;;
     esac
     if [ -x "$(rp /usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard)" ] && [ -f "$(rp /usr/local/bin/u2604-electron-run)" ] && [ -d "$(rp /opt/u2604-box64-exp)" ]; then
         printf 'v1.2.2'
@@ -226,14 +243,14 @@ detect_version() {
 }
 
 print_summary() {
-    printf '=== u2604 in-place upgrader -> v1.2.5 ===\n'
+    printf '=== u2604 in-place upgrader -> v1.2.6 ===\n'
     if [ "$IS_LIVE" = 1 ]; then
         printf 'Root           : / (live container)\n'
     else
         printf 'Root           : %s (offline target)\n' "$ROOT"
     fi
     printf 'Detected       : %s\n' "$DETECTED"
-    printf 'Target         : v1.2.5\n'
+    printf 'Target         : v1.2.6\n'
     printf 'Payload        : %s\n' "$PAYLOAD_SRC"
     printf 'Backup root    : %s\n' "$BACKUP_ROOT"
 }
@@ -382,6 +399,15 @@ tree_digest() {
     ) | sha256sum | awk '{print $1}'
 }
 
+tree_digest_excluding_backup() {
+    local d=$1
+    (
+        cd -- "$d" || exit 1
+        find . -mindepth 1 \( -path './backup' -o -path './backup/*' \) -prune -o -printf '%y\t%m\t%p\t%l\n' | LC_ALL=C sort
+        find . -mindepth 1 \( -path './backup' -o -path './backup/*' \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    ) | sha256sum | awk '{print $1}'
+}
+
 # ---------------------------------------------------------------------------
 # T60 GNOME Shell perf-trim drop-in refresh (existing installs only)
 
@@ -437,22 +463,52 @@ apply_perf_trim_shell_dropin() {
 # /opt atomic directory swaps
 
 apply_opt_stacks() {
-    local name src dest stage rel brel
+    local name src dest stage rel brel had_old _p _bn stage_backup
     for name in "${OPT_STACKS[@]}"; do
         src="$PAYLOAD_ROOT/opt/$name"
         dest=$(rp "/opt/$name")
         [ -d "$src" ] || die "payload stack missing: opt/$name"
-        if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
+        if [ "$name" = "u2604-panvk" ]; then
+            if [ -d "$dest" ] && [ ! -L "$dest" ] && \
+               [ "$(tree_digest "$src")" = "$(tree_digest_excluding_backup "$dest")" ]; then
+                continue
+            fi
+        elif [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
             continue
         fi
         if [ "$DRY_RUN" = 1 ]; then
-            plan_line "atomic rename swap /opt/$name (stage /opt/$name.new.<pid> -> backup -> target)"
+            if [ "$name" = "u2604-panvk" ]; then
+                plan_line "atomic rename swap /opt/u2604-panvk (T64 lib/ + preserve libXxf86vm.so*/libxcb-glx.so* symlinks; backup /opt/u2604-panvk/backup/lib-pre-v126)"
+            else
+                plan_line "atomic rename swap /opt/$name (stage /opt/$name.new.<pid> -> backup -> target)"
+            fi
             continue
         fi
         ensure_dir_rel "opt"
         stage="${dest}.new.$$"
         rm -rf -- "$stage"
         cp -a -- "$src" "$stage"
+        if [ "$name" = "u2604-panvk" ]; then
+            stage_backup="$stage/backup"
+            mkdir -p -- "$stage_backup"
+            if [ -d "$dest/backup" ]; then
+                cp -a -- "$dest/backup/." "$stage_backup/"
+            fi
+            if [ -d "$dest/lib" ] && [ ! -e "$stage_backup/lib-pre-v126" ]; then
+                mkdir -p -- "$stage_backup/lib-pre-v126"
+                cp -a -- "$dest/lib/." "$stage_backup/lib-pre-v126/"
+            fi
+            if [ -d "$dest/lib" ]; then
+                shopt -s nullglob
+                for _p in "$dest/lib"/libXxf86vm.so* "$dest/lib"/libxcb-glx.so*; do
+                    [ -L "$_p" ] || continue
+                    _bn=${_p##*/}
+                    mkdir -p -- "$stage/lib"
+                    ln -sfn -- "$(readlink -- "$_p")" "$stage/lib/$_bn"
+                done
+                shopt -u nullglob
+            fi
+        fi
         if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
             chown -Rh 0:0 "$stage" 2>/dev/null || true
         fi
@@ -534,8 +590,9 @@ soname_of() {
     printf '%s' "$out"
 }
 
-mutter_guard_check() {
-    local dest=$1 ver soname payload_soname
+mutter_guard_check_file() {
+    local dest=$1 payload=$2 want_soname=$3
+    local ver soname payload_soname
     MUTTER_GUARD_REASON=""
     ver=$(mutter_version)
     MUTTER_VERSION_DETECTED=$ver
@@ -545,59 +602,178 @@ mutter_guard_check() {
     esac
     soname=$(soname_of "$dest")
     if [ -z "$soname" ]; then
-        if grep -a -q -F 'libmutter-18.so.0' "$dest" 2>/dev/null; then
-            soname="libmutter-18.so.0"
+        if grep -a -q -F "$want_soname" "$dest" 2>/dev/null; then
+            soname="$want_soname"
         fi
     fi
-    [ "$soname" = "libmutter-18.so.0" ] || { MUTTER_GUARD_REASON="SONAME '$soname' != libmutter-18.so.0"; return 1; }
-    payload_soname=$(soname_of "$PAYLOAD_ROOT/$MUTTER_REL")
-    if [ -n "$payload_soname" ] && [ "$payload_soname" != "libmutter-18.so.0" ]; then
-        MUTTER_GUARD_REASON="payload SONAME '$payload_soname' != libmutter-18.so.0"
+    [ "$soname" = "$want_soname" ] || { MUTTER_GUARD_REASON="SONAME '$soname' != $want_soname"; return 1; }
+    payload_soname=$(soname_of "$payload")
+    if [ -n "$payload_soname" ] && [ "$payload_soname" != "$want_soname" ]; then
+        MUTTER_GUARD_REASON="payload SONAME '$payload_soname' != $want_soname"
         return 1
     fi
     return 0
 }
 
-apply_libmutter() {
-    local src="$PAYLOAD_ROOT/$MUTTER_REL" dest
-    dest=$(rp "/$MUTTER_REL")
-    [ -f "$src" ] || die "payload libmutter missing: $MUTTER_REL"
-    if [ -f "$dest" ] && cmp -s -- "$src" "$dest"; then
+mutter_pkg_version_ok() {
+    local ver
+    MUTTER_GUARD_REASON=""
+    ver=$(mutter_version)
+    MUTTER_VERSION_DETECTED=$ver
+    case "$ver" in
+        50.*) return 0 ;;
+        *) MUTTER_GUARD_REASON="mutter dpkg version '$ver' is not 50.x"; return 1 ;;
+    esac
+}
+
+ensure_panvk_backup_dir() {
+    local dir
+    dir=$(rp "/$PANVK_BACKUP_REL")
+    mkdir -p -- "$dir"
+    if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+        chown 0:0 "$dir" 2>/dev/null || true
+    fi
+}
+
+apply_guarded_lib() {
+    local rel=$1 want_soname=$2 backup_name=$3 label=$4
+    local src="$PAYLOAD_ROOT/$rel" dest bak btmp tmp
+    dest=$(rp "/$rel")
+    [ -f "$src" ] || die "payload $label missing: $rel"
+    if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s -- "$src" "$dest"; then
+        if [ "$DRY_RUN" = 1 ]; then
+            plan_line "/$rel already matches v1.2.6"
+        fi
         return 0
     fi
-    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
-        warn "libmutter target missing (/ $MUTTER_REL); skipping guarded upgrade"
-        return 0
-    fi
-    if [ -L "$dest" ] || [ ! -f "$dest" ]; then
-        warn "libmutter target is not a regular file; skipping guarded upgrade"
-        return 0
-    fi
-    if ! mutter_guard_check "$dest"; then
-        warn "skipping guarded libmutter upgrade: $MUTTER_GUARD_REASON (target left untouched)"
-        return 0
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        if [ -L "$dest" ] || [ ! -f "$dest" ]; then
+            warn "$label target is not a regular file; skipping guarded upgrade"
+            return 0
+        fi
+        if ! mutter_guard_check_file "$dest" "$src" "$want_soname"; then
+            warn "skipping guarded $label upgrade: $MUTTER_GUARD_REASON (target left untouched)"
+            return 0
+        fi
+    else
+        if ! mutter_pkg_version_ok; then
+            warn "skipping guarded $label install: $MUTTER_GUARD_REASON (target left untouched)"
+            return 0
+        fi
     fi
     if [ "$DRY_RUN" = 1 ]; then
-        plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; backup .bak-pre-v125)"
+        plan_line "guarded replace /$rel ($label, SONAME $want_soname, mutter ${MUTTER_VERSION_DETECTED}; backup /opt/u2604-panvk/backup/$backup_name)"
         return 0
     fi
-    ensure_dir_rel "$(dirname -- "$MUTTER_REL")"
-    backup_existing_file "$MUTTER_REL"
-    local bak="${dest}.bak-pre-v125"
-    if [ ! -e "$bak" ] && [ ! -L "$bak" ]; then
-        local btmp="${bak}.tmp.$$"
+    ensure_dir_rel "$(dirname -- "$rel")"
+    backup_existing_file "$rel"
+    ensure_panvk_backup_dir
+    bak="$(rp "/$PANVK_BACKUP_REL")/$backup_name"
+    if { [ -e "$dest" ] || [ -L "$dest" ]; } && \
+       [ ! -e "$bak" ] && [ ! -L "$bak" ]; then
+        btmp="${bak}.tmp.$$"
         rm -f -- "$btmp"
         cp -a -- "$dest" "$btmp"
-        fix_target_owner "${MUTTER_REL}.bak-pre-v125" "$btmp"
+        if [ "$IS_LIVE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+            chown -h 0:0 "$btmp" 2>/dev/null || true
+        fi
         mv -f -- "$btmp" "$bak"
-        record file "${MUTTER_REL}.bak-pre-v125" 0 "-"
     fi
-    local tmp="${dest}.u2604-new.$$"
+    tmp="${dest}.u2604-new.$$"
     rm -f -- "$tmp"
     cp -a -- "$src" "$tmp"
-    fix_target_owner "$MUTTER_REL" "$tmp"
+    fix_target_owner "$rel" "$tmp"
     mv -f -- "$tmp" "$dest"
-    say "upgraded libmutter-18.so.0.0.0 (guarded; mutter ${MUTTER_VERSION_DETECTED}; backup .bak-pre-v125)"
+    CHANGED_FILES=$((CHANGED_FILES + 1))
+    say "upgraded $label (guarded; mutter ${MUTTER_VERSION_DETECTED}; backup /opt/u2604-panvk/backup/$backup_name)"
+}
+
+run_ldconfig() {
+    if [ "$DRY_RUN" = 1 ]; then
+        plan_line "run ldconfig to refresh the library cache (no .bak .so files left in /usr/lib/aarch64-linux-gnu)"
+        return 0
+    fi
+    if [ "$IS_LIVE" = 1 ]; then
+        if command -v ldconfig >/dev/null 2>&1; then
+            if ldconfig; then
+                say "ldconfig refreshed library cache"
+            else
+                warn "ldconfig returned non-zero"
+            fi
+        else
+            warn "ldconfig not found; library cache not refreshed"
+        fi
+    else
+        say "offline --root target: ldconfig is live-only (rerun ldconfig in the container at boot)"
+    fi
+}
+
+apply_libmutter_and_clutter() {
+    apply_guarded_lib "$MUTTER_REL" "libmutter-18.so.0" \
+        "libmutter-18.so.0.0.0.pre-v126" "libmutter-18.so.0.0.0"
+    apply_guarded_lib "$CLUTTER_REL" "libmutter-clutter-18.so.0" \
+        "libmutter-clutter-18.so.0.0.0.pre-v126" "libmutter-clutter-18.so.0.0.0"
+    run_ldconfig
+}
+
+apply_legacy_so_backup_cleanup() {
+    local dir f rel dest
+    for dir in "$(rp "/$MUTTER_DIR_REL")" "$(rp "/$MUTTER_DIR_REL/mutter-18")"; do
+        [ -d "$dir" ] || continue
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            rel=$(rel_of "$f")
+            if [ "$DRY_RUN" = 1 ]; then
+                plan_line "move legacy stray .bak file /$rel -> /opt/u2604-panvk/backup/legacy/$rel"
+                continue
+            fi
+            backup_existing_file "$rel"
+            ensure_panvk_backup_dir
+            dest="$(rp "/$PANVK_BACKUP_REL")/legacy/$rel"
+            mkdir -p -- "$(dirname -- "$dest")"
+            rm -f -- "$dest"
+            mv -- "$f" "$dest"
+            CHANGED_FILES=$((CHANGED_FILES + 1))
+            say "moved legacy stray .bak from /$rel under /opt/u2604-panvk/backup/legacy/"
+        done < <(find "$dir" -maxdepth 1 \( -type f -o -type l \) \
+            \( -name 'libmutter*.bak*' -o -name '*.so*.bak*' -o -name '*.bak' \) \
+            -print 2>/dev/null)
+    done
+}
+
+apply_sdcard_mount_cleanup() {
+    local sdcard sysdir f rel
+    sdcard=$(rp /home/ubuntu/sdcard)
+    if [ ! -L "$sdcard" ]; then
+        return 0
+    fi
+    if [ -e "$(rp "/$SDCARD_MOUNT_REL")" ] || [ -L "$(rp "/$SDCARD_MOUNT_REL")" ]; then
+        if [ "$DRY_RUN" = 1 ]; then
+            plan_line "remove obsolete /$SDCARD_MOUNT_REL (/home/ubuntu/sdcard is a symlink; backup kept)"
+        else
+            backup_existing_file "$SDCARD_MOUNT_REL"
+            rm -f -- "$(rp "/$SDCARD_MOUNT_REL")"
+            CHANGED_FILES=$((CHANGED_FILES + 1))
+            say "removed obsolete /$SDCARD_MOUNT_REL (/home/ubuntu/sdcard is already a symlink)"
+        fi
+    fi
+    sysdir=$(rp /etc/systemd/system)
+    if [ -d "$sysdir" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            rel=$(rel_of "$f")
+            [ "$rel" = "$SDCARD_MOUNT_REL" ] && continue
+            if [ "$DRY_RUN" = 1 ]; then
+                plan_line "remove obsolete /$rel (home-ubuntu-sdcard.mount reference)"
+            else
+                backup_existing_file "$rel"
+                rm -f -- "$f"
+                CHANGED_FILES=$((CHANGED_FILES + 1))
+            fi
+        done < <(find "$sysdir" -maxdepth 3 \( -type f -o -type l \) \
+            -name 'home-ubuntu-sdcard.mount' \
+            ! -path "$sysdir/home-ubuntu-sdcard.mount" -print 2>/dev/null)
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -623,10 +799,10 @@ apply_user_extension_cleanup() {
                 continue
             fi
             if [ "$DRY_RUN" = 1 ]; then
-                plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v125"
+                plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v126"
                 continue
             fi
-            brel="user-extensions/${uuid}.bak-pre-v125"
+            brel="user-extensions/${uuid}.bak-pre-v126"
             ensure_backup_subdir "user-extensions"
             rm -rf -- "${BACKUP_ROOT:?}/$brel"
             mv -- "$uabs" "$BACKUP_ROOT/$brel"
@@ -913,7 +1089,8 @@ stop_live_services() {
     systemctl stop u2604-touchpad-bridge.service 2>/dev/null || true
     systemctl stop u2604-powersave-agent.service 2>/dev/null || true
     systemctl stop u2604-mali-bridge.service 2>/dev/null || true
-    run_user_systemctl stop u2604-kbd-bridge.service u2604-volume-sync.service u2604-ibus-x11.service u2604-mali-bridge.service
+    systemctl stop u2604-electron-autowrap.path u2604-electron-autowrap.service 2>/dev/null || true
+    run_user_systemctl stop u2604-kbd-bridge.service u2604-volume-sync.service u2604-ibus-x11.service u2604-mali-bridge.service u2604-electron-autowrap.path u2604-electron-autowrap.service
     if ! wait_no_live_maps; then
         warn "refusing to modify /opt or libmutter while libraries are mapped"
         systemctl start desktop-session.service 2>/dev/null || true
@@ -928,12 +1105,12 @@ live_refresh_after_change() {
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed >/dev/null 2>&1 || true
     local u
-    for u in desktop-session.service xring-card0.service u2604-touchpad-bridge.service u2604-powersave-agent.service; do
+    for u in desktop-session.service xring-card0.service u2604-touchpad-bridge.service u2604-powersave-agent.service u2604-electron-autowrap.path; do
         [ -f "$(rp "/etc/systemd/system/$u")" ] || continue
         systemctl enable "$u" >/dev/null 2>&1 || true
     done
     run_user_systemctl_daemon_reload
-    for u in u2604-kbd-bridge.service u2604-volume-sync.service; do
+    for u in u2604-kbd-bridge.service u2604-volume-sync.service u2604-electron-autowrap.path; do
         if [ -f "$(rp "/home/ubuntu/.config/systemd/user/$u")" ]; then
             run_user_systemctl enable "$u"
         fi
@@ -950,12 +1127,12 @@ live_refresh_after_change() {
     if [ -f "$(rp /etc/systemd/system/ubuntu2604-desktop-session.service)" ]; then
         systemctl restart ubuntu2604-desktop-session.service >/dev/null 2>&1 || warn "ubuntu2604-desktop-session.service restart failed"
     fi
-    for u in u2604-touchpad-bridge.service u2604-powersave-agent.service; do
+    for u in u2604-touchpad-bridge.service u2604-powersave-agent.service u2604-electron-autowrap.path; do
         if [ -f "$(rp "/etc/systemd/system/$u")" ]; then
             systemctl start "$u" >/dev/null 2>&1 || true
         fi
     done
-    run_user_systemctl start u2604-kbd-bridge.service u2604-volume-sync.service
+    run_user_systemctl start u2604-kbd-bridge.service u2604-volume-sync.service u2604-electron-autowrap.path
     say "desktop-session.service: $(systemctl is-active desktop-session.service 2>/dev/null || true)"
 }
 
@@ -992,7 +1169,7 @@ init_backup_or_resume() {
 write_state() {
     local st=$1 ux=${2:-0} perf=${3:-0} perfpre=${4:-}
     local tmp="${STATE_FILE}.tmp.$$"
-    printf 'STATE=%s\nFROM=%s\nTO=v1.2.5\nTIMESTAMP=%s\nUX_POLISH_RAN=%s\nPERF_TRIM_OWN=%s\nPERF_TRIM_PRE_BACKUP=%s\n' \
+    printf 'STATE=%s\nFROM=%s\nTO=v1.2.6\nTIMESTAMP=%s\nUX_POLISH_RAN=%s\nPERF_TRIM_OWN=%s\nPERF_TRIM_PRE_BACKUP=%s\n' \
         "$st" "$FROM_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ux" "$perf" "$perfpre" > "$tmp"
     mv -f -- "$tmp" "$STATE_FILE"
     chmod 600 "$STATE_FILE" 2>/dev/null || true
@@ -1002,8 +1179,8 @@ write_stamp() {
     local tmp="${STAMP}.tmp.$$"
     mkdir -p -- "$(dirname -- "$STAMP")"
     {
-        printf '# u2604 container release stamp (written by u2604-upgrade-to-v125.sh)\n'
-        printf 'VERSION=1.2.5\n'
+        printf '# u2604 container release stamp (written by u2604-upgrade-to-v126.sh)\n'
+        printf 'VERSION=1.2.6\n'
         printf 'UPGRADED_FROM=%s\n' "$FROM_VERSION"
         printf 'UPGRADED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$tmp"
@@ -1019,17 +1196,28 @@ dry_run_flow() {
     payload_verify
     DETECTED=$(detect_version)
     print_summary
-    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.5" ]; then
-        say "already upgraded to v1.2.5; no changes planned"
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.6" ]; then
+        say "already upgraded to v1.2.6; no changes planned"
         return 0
     fi
     [ "$DETECTED" != "unknown" ] || warn "unknown container version; --apply will refuse until it is recognized"
     local name src dest rel typ val changed=0 uptodate=0
+    plan_line "T64 PanVK libs (u2604-mesa-t64-exp.tar.zst lib/) -> /opt/u2604-panvk/lib (preserve libXxf86vm.so*/libxcb-glx.so* symlinks; backup under /opt/u2604-panvk/backup/)"
+    plan_line "T59 replace /$MUTTER_REL + /$CLUTTER_REL (backups under /opt/u2604-panvk/backup/; run ldconfig)"
+    plan_line "T74 Phase 2 VA-API driver -> /usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so + /usr/local/lib/libu2604_dri_render.so + /etc/profile.d/u2604-vaapi.sh"
+    plan_line "install updated /usr/local/bin/u2604-electron-run + /usr/local/bin/u2604-electron-autowrap + APT hook /etc/apt/apt.conf.d/99-u2604-electron-autowrap + systemd.path units (u2604-electron-autowrap.path)"
     for name in "${OPT_STACKS[@]}"; do
         src="$PAYLOAD_ROOT/opt/$name"
         dest=$(rp "/opt/$name")
-        if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -d "$src" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
-            plan_line "keep /opt/$name (already matches v1.2.5)"
+        if [ "$name" = "u2604-panvk" ]; then
+            if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -d "$src" ] && \
+               [ "$(tree_digest "$src")" = "$(tree_digest_excluding_backup "$dest")" ]; then
+                plan_line "keep /opt/$name (already matches v1.2.6)"
+            else
+                plan_line "atomic rename swap /opt/u2604-panvk (T64 lib/ + preserve libXxf86vm.so*/libxcb-glx.so* symlinks; backup /opt/u2604-panvk/backup/lib-pre-v126)"
+            fi
+        elif [ -d "$dest" ] && [ ! -L "$dest" ] && [ -d "$src" ] && [ "$(tree_digest "$src")" = "$(tree_digest "$dest")" ]; then
+            plan_line "keep /opt/$name (already matches v1.2.6)"
         else
             plan_line "atomic rename swap /opt/$name"
         fi
@@ -1038,7 +1226,7 @@ dry_run_flow() {
         [ -n "$typ" ] || continue
         case "$rel" in
             opt/u2604-panvk/*|opt/u2604-panfrost-exp/*|opt/u2604-xwayland-kbase/*|opt/u2604-box64-exp/*) continue ;;
-            "$MUTTER_REL") continue ;;
+            "$MUTTER_REL"|"$CLUTTER_REL") continue ;;
         esac
         dest=$(rp "/$rel")
         if [ "$rel" = "etc/ubuntu2604-desktop.conf" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
@@ -1056,18 +1244,9 @@ dry_run_flow() {
     done < "$MANIFEST_SRC"
     printf '  ... files: %d to update/install, %d already up-to-date\n' "$changed" "$uptodate"
 
-    dest=$(rp "/$MUTTER_REL")
-    if [ -f "$dest" ] && cmp -s -- "$PAYLOAD_ROOT/$MUTTER_REL" "$dest"; then
-        plan_line "libmutter-18.so.0.0.0 already matches v1.2.5"
-    elif [ -f "$dest" ]; then
-        if mutter_guard_check "$dest"; then
-            plan_line "guarded replace /$MUTTER_REL (mutter ${MUTTER_VERSION_DETECTED}, SONAME libmutter-18.so.0; .bak-pre-v125)"
-        else
-            plan_line "skip libmutter replace: $MUTTER_GUARD_REASON"
-        fi
-    else
-        plan_line "skip libmutter replace: target missing"
-    fi
+    apply_legacy_so_backup_cleanup
+    apply_libmutter_and_clutter
+    apply_sdcard_mount_cleanup
 
     local uuid urel uabs
     while IFS= read -r uuid; do
@@ -1075,13 +1254,13 @@ dry_run_flow() {
         urel="home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
         uabs=$(rp "/$urel")
         if [ -e "$uabs" ] || [ -L "$uabs" ]; then
-            plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v125 (system copy loads)"
+            plan_line "backup old user extension $uuid -> backup/user-extensions/${uuid}.bak-pre-v126 (system copy loads)"
         fi
     done < <(payload_extension_uuids)
     plan_line "install 3 system-wide u2604 GNOME extensions + glib-compile-schemas"
     plan_line "install /etc/systemd/system/desktop-session.service.d/30-self-heal.conf (0644 root:root, Restart=always self-heal)"
     plan_line "install /usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard (0755, Layer 2 ftun.ko guard)"
-    plan_line "write /etc/u2604-release (VERSION=1.2.5, UPGRADED_FROM=$DETECTED)"
+    plan_line "write /etc/u2604-release (VERSION=1.2.6, UPGRADED_FROM=$DETECTED)"
     apply_perf_trim_shell_dropin
     apply_legacy
     if [ "$SKIP_UX_POLISH" = 0 ]; then
@@ -1119,8 +1298,8 @@ apply_flow() {
     if [ "$DETECTED" = "unknown" ]; then
         die "unknown container version; refusing --apply"
     fi
-    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.5" ]; then
-        say "container is already upgraded to v1.2.5 (backup preserved at $BACKUP_ROOT); nothing to do"
+    if [ -f "$STATE_FILE" ] && [ "$(state_get STATE || true)" = "applied" ] && [ "$(stamp_version || true)" = "1.2.6" ]; then
+        say "container is already upgraded to v1.2.6 (backup preserved at $BACKUP_ROOT); nothing to do"
         return 0
     fi
     FROM_VERSION="$DETECTED"
@@ -1138,11 +1317,13 @@ apply_flow() {
         [ -n "$typ" ] || continue
         case "$rel" in
             opt/u2604-panvk/*|opt/u2604-panfrost-exp/*|opt/u2604-xwayland-kbase/*|opt/u2604-box64-exp/*) continue ;;
-            "$MUTTER_REL") continue ;;
+            "$MUTTER_REL"|"$CLUTTER_REL") continue ;;
         esac
         install_payload_entry "$rel"
     done < "$MANIFEST_SRC"
-    apply_libmutter
+    apply_legacy_so_backup_cleanup
+    apply_libmutter_and_clutter
+    apply_sdcard_mount_cleanup
     apply_perf_trim_shell_dropin
     apply_user_extension_cleanup
     compile_schemas_for_target
@@ -1180,7 +1361,7 @@ apply_flow() {
         live_refresh_after_change
     fi
     write_state "applied" "$UX_POLISH_RAN" "$PERF_TRIM_OWN" "$PERF_TRIM_PRE_BACKUP"
-    say "upgrade complete: v1.2.5 (from $FROM_VERSION); backup at $BACKUP_ROOT"
+    say "upgrade complete: v1.2.6 (from $FROM_VERSION); backup at $BACKUP_ROOT"
     if [ "$CHANGED_FILES" -gt 0 ]; then
         say "installed/updated $CHANGED_FILES payload file(s)"
     fi
@@ -1290,6 +1471,7 @@ rollback_flow() {
         rmdir -- "$(rp "/$rel")" 2>/dev/null || true
     done < <(tac "$MANIFEST_FILE")
 
+    run_ldconfig
     if [ "$IS_LIVE" = 1 ]; then
         live_refresh_after_change
     fi
@@ -1323,10 +1505,10 @@ status_flow() {
     else
         say "backup: not present"
     fi
-    if [ "$DETECTED" = "v1.2.5" ]; then
-        say "status: v1.2.5 installed"
+    if [ "$DETECTED" = "v1.2.6" ]; then
+        say "status: v1.2.6 installed"
     else
-        say "status: $DETECTED detected; upgrade to v1.2.5 available"
+        say "status: $DETECTED detected; upgrade to v1.2.6 available"
     fi
     return 0
 }

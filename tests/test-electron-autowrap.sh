@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # test-electron-autowrap.sh — offline unit tests for u2604-electron-autowrap
 # and the --refresh-backup upgrade path of u2604-electron-run.

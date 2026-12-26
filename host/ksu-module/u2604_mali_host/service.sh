@@ -24,7 +24,9 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
    [ ! -x "$PERSIST/u2604-host-gate.sh" ] || \
    [ ! -x "$PERSIST/u2604-ftun-guard.sh" ] || \
    [ ! -x "$PERSIST/u2604-vpn-sync.sh" ] || \
-   [ ! -x "$PERSIST/u2604-sched-tune.sh" ]; then
+   [ ! -x "$PERSIST/u2604-sched-tune.sh" ] || \
+   [ ! -x "$PERSIST/u2604-vdecd" ] || \
+   [ ! -x "$PERSIST/u2604-frametime" ]; then
     if [ -d "${0%/*}/persist" ]; then
         mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
         chmod 1777 "$SOCK_DIR" 2>/dev/null || true
@@ -36,6 +38,11 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
         chmod 644 "$PERSIST"/ko/*.ko 2>/dev/null || true
     fi
 fi
+for _f in u2604-vdecd u2604-frametime u2604-sched-tune.sh u2604-vpn-sync.sh; do
+    if [ -f "$PERSIST/$_f" ]; then
+        chmod 755 "$PERSIST/$_f" 2>/dev/null || true
+    fi
+done
 mkdir -p "$SOCK_DIR" 2>/dev/null || true
 chmod 1777 "$SOCK_DIR" 2>/dev/null || true
 
