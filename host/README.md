@@ -11,6 +11,7 @@ host/
 ├── u2604-v760-compat-migrate.sh    # 幂等 container.config 迁移（unprivileged=0 / binds / 占位符 / 音频提示）
 ├── container.config.template       # v1.2.1 脱敏配置模板（unprivileged=0、enable_hw_access=1）
 ├── gpufreq-boost/                  # u2604-gpufreq-boostd v3.4（T58 前台低延迟升频 + T67 4200 DDR/MID/warm pre-cap + SoC/电池滞回热保护）源码 + 容器内 CLI
+├── frametime-observer/             # u2604-frametime（T63 只读 Android 17 Surface::hook_queueBuffer eBPF 帧时间 p50/p95/p99 观测器，GPL-3.0）源码 + 构建脚本
 └── ksu-module/u2604_mali_host/     # KernelSU 一键模块 v1.2.5（versionCode=1250，见其 README.md）
     ├── module.prop / customize.sh / service.sh / post-fs-data.sh / sepolicy.rule / system.prop
     ├── tests/                      # T34 PC 侧离线单测/集成测试（空转、门控、息屏限频、T19 回归）

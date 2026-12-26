@@ -58,6 +58,8 @@
 | [liang1228/UniXNU-xring-o1-common](https://github.com/liang1228/UniXNU-xring-o1-common) | BSD-2-Clause-Patent | XRING O1 公共驱动（GPU/CSF、热阈值、DSI/DPU/DP、OPP 等）硬件与策略常量调研 |
 | [UniOHOS/gki-sdk](https://github.com/UniOHOS/gki-sdk) | MIT（`scripts/check_hygiene.py` 为 Apache-2.0） | GKI 6.18 ELF64/modversions/kCFI/CRC/BTF 离线门禁工具参考 |
 | [Hi-Jiajun/xiaomi-dijun-devicetree](https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree) | GPL-2.0-only（脚本 MIT） | XRING O1 GPU OPP/thermal/DPU/DP 设备树事实与寄存器时序参考 |
+| [Hi-Jiajun/xiaomi-xring-o1-kernel-modules](https://github.com/Hi-Jiajun/xiaomi-xring-o1-kernel-modules) | GPL-2.0-only | XRING O1 `xres`/WALT/`gpufreq`/`ddr_devfreq`/`l3_devfreq`/thermal sysfs ABI 与约束对照参考（T67） |
+| [shadow3aaa/frame-analyzer-ebpf](https://github.com/shadow3aaa/frame-analyzer-ebpf) | GPL-3.0 | T63 Android 17 `Surface::hook_queueBuffer` 只读 eBPF 帧时间观测器底座（[`host/frametime-observer/`](host/frametime-observer/)，保留完整 GPL-3.0 `LICENSE` 与 `NOTICES`） |
 | [nasister/MaliShim](https://github.com/nasister/MaliShim) | 无 LICENSE | Mali-G925 单 Primary Command Buffer 重 Geometry Shader 触发 CS `0x58 DATA_INVALID_FAULT` 的拆分规避思路（未复制代码） |
 | [MrClone22/PanVK-Mali](https://github.com/MrClone22/PanVK-Mali) | 无 LICENSE（驱动源码/补丁未公开） | G925 MC12 PanVK 排障环境变量、内存泄漏判定与诊断经验参考 |
 | [lfdevs/termux-va](https://github.com/lfdevs/termux-va) | GPL-3.0 | Wave B 已实测评估但**未采用**（Android MediaCodec → VA-API 硬解/硬编桥）；当前不随仓分发或启用 |

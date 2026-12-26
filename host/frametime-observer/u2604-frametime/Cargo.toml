@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "u2604-frametime"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Read-only Android 17 eBPF frametime observer for T63 (u2604)"
+authors = [
+    "u2604-frametime contributors",
+    "shadow3aaa@github.com (upstream frame-analyzer-ebpf)",
+]
+repository = "https://github.com/shadow3aaa/frame-analyzer-ebpf"
+publish = false
+
+[[bin]]
+name = "u2604-frametime"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+frame-analyzer = { path = "../frame-analyzer" }
+libc = "0.2"

@@ -6,7 +6,7 @@
 
 | 组件 / 路径 | 上游来源 | 许可 | 范围 / 说明 |
 |---|---|---|---|
-| `container/panvk/patches-kbase-20261218/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) `main@1d45bee2` / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.1 新基线的 3 个重基 PanVK/Native Panfrost 补丁；随 Mesa 以 MIT 分发，已带 SPDX 头 |
+| `container/panvk/patches-kbase-20261218/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) `main@1d45bee2` / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.1+ 基线的 6 个 PanVK/Native Panfrost 补丁（0001–0003 重基补丁 + 0004–0006 T64 clean-room 补丁）；随 Mesa 以 MIT 分发，已带 SPDX 头 |
 | `container/panvk/patches-kbase-20261208/*.patch`、`container/panvk/patches/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.0 历史基线 12 补丁与 v1.1.0 早期 5 补丁（保留作历史对照）；已带 SPDX 头 |
 | `container/xwayland/patches-hardening/*.patch` | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) `v1.2.0`（`5be94cc4`）/ [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | **MIT** | v1.2.1 的 2 个审计加固补丁（`CloseScreen` 清理、AFBC pitch 越界等）；已带 SPDX 头 |
 | `container/xwayland/`（`Xwayland`、`Xwayland-kbase`、`xwayland-glamor-verify.sh`） | 本仓库原创；上游 `eMoonT/xwayland-kbase`（MIT）与 `SuperTurtleDev/anland`（GPL-3.0）单独构建，不随仓分发 | **GPL-3.0** | 启动包装与验证脚本 |
@@ -24,7 +24,8 @@
 | `container/steam/*`（`u2604-install-steam`、`steam-panvk`、`deploy-steam-installer.sh`、`compat-hangover/*`） | 本仓库原创（零 Valve 闭源二进制分发） | **GPL-3.0-or-later** | 运行时从 Valve 官方 CDN 拉取并按官方 manifest 校验，图标从官方解压包本地提取 |
 | `container/u2604-v760-preflight.sh`、`container/setup-mali-stack.sh`、`container/u2604-*.sh` | 本仓库原创 | **GPL-3.0** | 容器预检、GPU 栈安装、本地化与应用安装脚本 |
 | `host/u2604-v760-*.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-host-gate.sh`、`host/ksu-module/u2604_mali_host/persist/u2604-fps-lock.sh` | 本仓库原创（带 `GPL-3.0-or-later` SPDX 头） | **GPL-3.0-or-later** | Droidspaces v7.6.0 宿主预检/迁移、容器生命周期门控与可逆刷新率锁定 |
-| `host/gpufreq-boost/*` | 本仓库原创 | **GPL-3.0** | XRING O1 GPU/DDR/L3 按需升频守护 v3.2（SoC/电池滞回 fail-closed 热保护、`--root` 离线测试）与容器 CLI |
+| `host/gpufreq-boost/*` | 本仓库原创 | **GPL-3.0** | XRING O1 GPU/DDR/L3 按需升频守护 v3.4（T58/T67 + SoC/电池滞回 fail-closed 热保护、`--root` 离线测试）与容器 CLI |
+| `host/frametime-observer/*` | 基于 [shadow3aaa/frame-analyzer-ebpf](https://github.com/shadow3aaa/frame-analyzer-ebpf) (`741f922`, GPL-3.0) + 本仓库原创只读 CLI | **GPL-3.0** | T63 Android 17 `Surface::hook_queueBuffer` 只读 eBPF 帧时间 p50/p95/p99 观测器源码与构建脚本（保留上游 `LICENSE`/`NOTICES`） |
 | `host/ksu-module/u2604_mali_host/*` | 本仓库原创（脚本带 `GPL-3.0-or-later` SPDX 头；Release 内可选 USB 串口 `.ko` 来自 Linux GPL-2.0） | **GPL-3.0** | KernelSU 宿主模块 v1.2.1（`versionCode=1210`）源码、4 个自研守护 C 源码、3-finger 触控板协议头、`system.prop`/`sepolicy.rule`（3 条最小 allow）与单测（无 ELF / `.ko`；**不含**第三方 `u2604-mali-bridge` / `vkbridge-server` / 旧 `supervisor.sh`） |
 | `host/install-droidspaces.sh`、`host/create-ubuntu2604.sh`、`host/u2604-rootfs-snapshot.sh`、`host/container.config.template` | 本仓库原创 | **GPL-3.0** | 宿主安装、容器创建、快照回滚与脱敏配置模板 |
 | `kernel/patches/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch` | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) 发布的 GKI kABI 补丁 | **GPL-3.0-only** | 把新字段搬进 `task_struct` 空洞以保持 CRC 零漂移；已带 SPDX 头 |
