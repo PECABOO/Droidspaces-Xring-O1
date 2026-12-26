@@ -12,6 +12,17 @@
 #   --use-webgpu-adapter=opengles
 #   --ignore-gpu-blocklist
 #
+# Opt-in hardware GPU-compositing mode (CLI --gpu-compositing or
+# U2604_ELECTRON_GPU_COMP=1) switches from Wayland to XWayland and enables
+# ANGLE/Skia Vulkan compositing:
+#
+#   --ozone-platform=x11
+#   --use-gl=angle
+#   --use-angle=vulkan
+#   --enable-features=Vulkan,DefaultANGLEVulkan
+#   --use-webgpu-adapter=opengles
+#   --ignore-gpu-blocklist
+#
 # Escape hatch:
 #   U2604_ELECTRON_SAFE=1
 #     Also injects --disable-partial-raster --disable-gpu-rasterization
@@ -21,8 +32,8 @@
 # (e.g. passing --use-angle=gl skips the default --use-angle=vulkan).
 #
 # Usage:
-#   u2604-electron-run [--print-command] [--] APP [APP-ARGS...]
-#   u2604-electron-run --wrap-desktop [--refresh-backup] [--runner PATH] FILE...
+#   u2604-electron-run [--gpu-compositing] [--print-command] [--] APP [APP-ARGS...]
+#   u2604-electron-run --wrap-desktop [--gpu-compositing] [--refresh-backup] [--runner PATH] FILE...
 #   u2604-electron-run --rollback-desktop FILE...
 #
 # Desktop wrapping creates FILE.u2604-bak once, rewrites only Exec= lines
@@ -34,6 +45,7 @@
 #
 # Environment:
 #   U2604_ELECTRON_SAFE=1        enable safe mode flags (truthy: 1/true/yes/on)
+#   U2604_ELECTRON_GPU_COMP=1    opt-in XWayland + Vulkan GPU compositing
 #   U2604_ELECTRON_RUN_PATH      runner path used by --wrap-desktop
 #                                (default: /usr/local/bin/u2604-electron-run)
 
@@ -43,6 +55,15 @@ DEFAULT_FLAGS=(
     --ozone-platform=wayland
     --use-gl=angle
     --use-angle=vulkan
+    --use-webgpu-adapter=opengles
+    --ignore-gpu-blocklist
+)
+# shellcheck disable=SC2054  # Chromium --enable-features list uses commas
+GPU_COMPOSITING_FLAGS=(
+    --ozone-platform=x11
+    --use-gl=angle
+    --use-angle=vulkan
+    --enable-features=Vulkan,DefaultANGLEVulkan
     --use-webgpu-adapter=opengles
     --ignore-gpu-blocklist
 )
@@ -61,15 +82,16 @@ usage() {
 u2604-electron-run — Electron pure ANGLE-Vulkan wrapper
 
 Run mode:
-  u2604-electron-run [--print-command] [--] APP [APP-ARGS...]
+  u2604-electron-run [--gpu-compositing] [--print-command] [--] APP [APP-ARGS...]
   u2604-electron-run --help
 
 Desktop helper:
-  u2604-electron-run --wrap-desktop [--refresh-backup] [--runner /usr/local/bin/u2604-electron-run] FILE...
+  u2604-electron-run --wrap-desktop [--gpu-compositing] [--refresh-backup] [--runner /usr/local/bin/u2604-electron-run] FILE...
   u2604-electron-run --rollback-desktop FILE...
 
 Environment:
   U2604_ELECTRON_SAFE=1      add --disable-partial-raster --disable-gpu-rasterization
+  U2604_ELECTRON_GPU_COMP=1  opt-in XWayland + ANGLE/Skia Vulkan GPU compositing
   U2604_ELECTRON_RUN_PATH    default runner path for --wrap-desktop
 EOF
 }
@@ -106,7 +128,11 @@ has_switch() {
 build_flags() {
     FLAGS=()
     local f key
-    for f in "${DEFAULT_FLAGS[@]}"; do
+    local -a active_flags=("${DEFAULT_FLAGS[@]}")
+    if [ "$GPU_COMPOSITING" -eq 1 ]; then
+        active_flags=("${GPU_COMPOSITING_FLAGS[@]}")
+    fi
+    for f in "${active_flags[@]}"; do
         key=${f%%=*}
         if ! has_switch "$key" "$@"; then
             FLAGS+=("$f")
@@ -270,6 +296,43 @@ already_wrapped() {
     ' "$file"
 }
 
+strip_known_wrapper() {
+    local val=$1 off suffix
+    exec_insert_offset "$val" || return 1
+    off=$INSERT_OFFSET
+    suffix=${val:off}
+    case $suffix in
+        "$RUNNER --gpu-compositing"|"$RUNNER --gpu-compositing"[[:space:]]*)
+            WRAPPED_PREFIX="$RUNNER --gpu-compositing"
+            WRAPPED_REST=${suffix#"$RUNNER --gpu-compositing"}
+            WRAPPED_OFF=$off
+            return 0
+            ;;
+    esac
+    case $suffix in
+        "$RUNNER"|"$RUNNER"[[:space:]]*)
+            WRAPPED_PREFIX=$RUNNER
+            WRAPPED_REST=${suffix#"$RUNNER"}
+            WRAPPED_OFF=$off
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+desktop_exact_wrapped() {
+    local file=$1 desired=$2 line val seen=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ ^([[:space:]]*Exec[[:space:]]*=)(.*)$ ]]; then
+            val=${BASH_REMATCH[2]}
+            seen=1
+            strip_known_wrapper "$val" || return 1
+            [ "$WRAPPED_PREFIX" = "$desired" ] || return 1
+        fi
+    done < "$file"
+    [ "$seen" -eq 1 ]
+}
+
 wrap_desktop_file() {
     local file=$1
     if [ -L "$file" ]; then
@@ -280,26 +343,42 @@ wrap_desktop_file() {
         warn "not a regular file: $file"
         return 1
     fi
+    local desired_prefix=$RUNNER
+    if [ "$GPU_COMPOSITING" -eq 1 ]; then
+        desired_prefix="$RUNNER --gpu-compositing"
+    fi
+    local was_wrapped=0
     if already_wrapped "$file"; then
-        printf 'already wrapped: %s\n' "$file"
-        return 0
+        was_wrapped=1
+        if desktop_exact_wrapped "$file" "$desired_prefix"; then
+            printf 'already wrapped: %s\n' "$file"
+            return 0
+        fi
+        if [ "$REFRESH_BACKUP" -ne 1 ]; then
+            printf 'already wrapped: %s\n' "$file"
+            return 0
+        fi
     fi
     local bak=${file}.u2604-bak
-    local refresh=0
+    local refresh=0 need_backup=0
     if [ -L "$bak" ]; then
         warn "backup is a symlink, refusing to overwrite: $bak"
         return 1
     fi
     if [ -e "$bak" ]; then
-        if [ "$REFRESH_BACKUP" -ne 1 ]; then
-            warn "backup already exists, refusing to overwrite: $bak (run --rollback-desktop first)"
-            return 1
-        fi
         if [ ! -f "$bak" ]; then
             warn "backup is not a regular file, refusing to overwrite: $bak"
             return 1
         fi
-        refresh=1
+        if [ "$was_wrapped" -eq 0 ]; then
+            if [ "$REFRESH_BACKUP" -ne 1 ]; then
+                warn "backup already exists, refusing to overwrite: $bak (run --rollback-desktop first)"
+                return 1
+            fi
+            refresh=1
+        fi
+    else
+        need_backup=1
     fi
 
     local tmp rc=0 line prefix val newval off
@@ -309,9 +388,20 @@ wrap_desktop_file() {
         if [[ $line =~ ^([[:space:]]*Exec[[:space:]]*=)(.*)$ ]]; then
             prefix=${BASH_REMATCH[1]}
             val=${BASH_REMATCH[2]}
+            changed=1
             if [[ $val == *"$RUNNER"* ]]; then
+                if strip_known_wrapper "$val"; then
+                    if [ "$WRAPPED_PREFIX" = "$desired_prefix" ]; then
+                        printf '%s\n' "$line"
+                        continue
+                    fi
+                    if [ "$REFRESH_BACKUP" -eq 1 ]; then
+                        newval="${val:0:WRAPPED_OFF}${desired_prefix}${WRAPPED_REST}"
+                        printf '%s%s\n' "$prefix" "$newval"
+                        continue
+                    fi
+                fi
                 printf '%s\n' "$line"
-                changed=1
                 continue
             fi
             rc=0
@@ -322,9 +412,8 @@ wrap_desktop_file() {
                 return 1
             fi
             off=$INSERT_OFFSET
-            newval="${val:0:off}${RUNNER} ${val:off}"
+            newval="${val:0:off}${desired_prefix} ${val:off}"
             printf '%s%s\n' "$prefix" "$newval"
-            changed=1
         else
             printf '%s\n' "$line"
         fi
@@ -356,7 +445,7 @@ wrap_desktop_file() {
             warn "failed to replace backup for $file"
             return 1
         fi
-    else
+    elif [ "$need_backup" -eq 1 ]; then
         cp -p -- "$file" "$bak" || {
             rm -f "$tmp"
             warn "failed to create backup for $file"
@@ -367,7 +456,7 @@ wrap_desktop_file() {
     chown --reference="$file" "$tmp" 2>/dev/null || true
     if ! mv -f -- "$tmp" "$file"; then
         rm -f "$tmp"
-        [ "$refresh" -eq 1 ] || rm -f "$bak"
+        [ "$need_backup" -eq 1 ] && rm -f "$bak"
         warn "failed to replace $file"
         return 1
     fi
@@ -397,6 +486,11 @@ rollback_desktop_file() {
     printf 'rolled back: %s\n' "$file"
 }
 
+GPU_COMPOSITING=0
+if truthy "${U2604_ELECTRON_GPU_COMP:-}"; then
+    GPU_COMPOSITING=1
+fi
+
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help)
@@ -413,6 +507,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --refresh-backup)
             REFRESH_BACKUP=1
+            shift
+            ;;
+        --gpu-compositing)
+            GPU_COMPOSITING=1
             shift
             ;;
         --rollback-desktop)

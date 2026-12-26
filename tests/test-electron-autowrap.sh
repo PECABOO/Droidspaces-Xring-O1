@@ -343,6 +343,122 @@ assert_ok "rollback-all removes direct backup" test ! -e "$APPS8/direct-rb.deskt
 assert_ok "rollback-all removes Bilibili backup" test ! -e "$APPS8/bili-rb.desktop.u2604-bak"
 assert_ok "rollback-all leaves plain desktop untouched" cmp -s "$TMP/plain.orig" "$APPS8/plain.desktop"
 
+echo "== 9. already-wrapped check precedes Electron detection =="
+APPS9="$TMP/apps-already-wrapped"
+mkdir -p "$APPS9"
+make_binary "$ROOT/usr/local/bin/u2604-electron-run"
+ALREADY_DESK="$APPS9/already.desktop"
+make_desktop "$ALREADY_DESK" "/usr/local/bin/u2604-electron-run /opt/not-electron/app %U"
+cp -- "$ALREADY_DESK" "$TMP/already.orig"
+"$AUTOWRAP" --dir "$APPS9" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$EMPTY_IGNORE" --runner /usr/local/bin/u2604-electron-run \
+    --root "$ROOT" --sentinel-file "$NO_SENTINEL" --verbose \
+    > "$TMP/already-verbose.out"
+assert_contains "already-wrapped desktop reports already wrapped" \
+    "$TMP/already-verbose.out" "already wrapped: $ALREADY_DESK"
+assert_not_contains "already-wrapped desktop avoids skip non-Electron" \
+    "$TMP/already-verbose.out" "skip non-Electron application"
+assert_ok "already-wrapped desktop unchanged" cmp -s "$TMP/already.orig" "$ALREADY_DESK"
+assert_ok "already-wrapped desktop gets no backup" test ! -e "${ALREADY_DESK}.u2604-bak"
+
+echo "== 10. Bilibili bin/bin Electron directory layout =="
+APPS10="$TMP/apps-bilibili-layout"
+mkdir -p "$APPS10"
+BILI_LAYOUT_BASE="$ROOT/opt/apps/io.github.msojocs.bilibili/files/bin"
+make_binary "$BILI_LAYOUT_BASE/bin/bilibili"
+mkdir -p "$BILI_LAYOUT_BASE/app" "$BILI_LAYOUT_BASE/electron"
+: > "$BILI_LAYOUT_BASE/app/app.asar"
+make_binary "$BILI_LAYOUT_BASE/electron/electron"
+: > "$BILI_LAYOUT_BASE/electron/icudtl.dat"
+BILI_LAYOUT_DESK="$APPS10/io.github.msojocs.bilibili.desktop"
+make_desktop "$BILI_LAYOUT_DESK" \
+    "/opt/apps/io.github.msojocs.bilibili/files/bin/bin/bilibili %U"
+cp -- "$BILI_LAYOUT_DESK" "$TMP/bilibili-layout.orig"
+"$AUTOWRAP" --dir "$APPS10" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$EMPTY_IGNORE" "${COMMON_ARGS[@]}"
+assert_ok "Bilibili bin/bin layout detected and wrapped" \
+    grep -qF -- "$RUN /opt/apps/io.github.msojocs.bilibili/files/bin/bin/bilibili %U" "$BILI_LAYOUT_DESK"
+assert_ok "Bilibili bin/bin layout backup created" test -f "${BILI_LAYOUT_DESK}.u2604-bak"
+assert_ok "Bilibili bin/bin backup is original" cmp -s "$TMP/bilibili-layout.orig" "${BILI_LAYOUT_DESK}.u2604-bak"
+
+echo "== 11. per-app gpu-compositing list =="
+APPS11="$TMP/apps-gpu-comp"
+mkdir -p "$APPS11"
+GPU_LIST="$TMP/electron.gpu-comp"
+{
+    printf '# per-app GPU compositing\n'
+    printf '\n'
+    printf 'gpu-selected.desktop\n'
+    printf 'glob-gpu-*.desktop\n'
+} > "$GPU_LIST"
+GPU_SEL="$APPS11/gpu-selected.desktop"
+GPU_GLOB="$APPS11/glob-gpu-one.desktop"
+GPU_PLAIN="$APPS11/plain-electron.desktop"
+make_desktop "$GPU_SEL" "/opt/direct-electron/electron --gpu %U"
+make_desktop "$GPU_GLOB" "/opt/direct-electron/electron --glob %U"
+make_desktop "$GPU_PLAIN" "/opt/direct-electron/electron --plain %U"
+cp -- "$GPU_SEL" "$TMP/gpu-selected.orig"
+cp -- "$GPU_GLOB" "$TMP/gpu-glob.orig"
+cp -- "$GPU_PLAIN" "$TMP/gpu-plain.orig"
+
+"$AUTOWRAP" --dir "$APPS11" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$GPU_LIST" "${COMMON_ARGS[@]}"
+assert_ok "gpu-comp exact basename wraps with --gpu-compositing" \
+    grep -qF -- "$RUN --gpu-compositing /opt/direct-electron/electron --gpu %U" "$GPU_SEL"
+assert_ok "gpu-comp glob basename wraps with --gpu-compositing" \
+    grep -qF -- "$RUN --gpu-compositing /opt/direct-electron/electron --glob %U" "$GPU_GLOB"
+assert_ok "gpu-comp leaves non-matching Electron in default mode" \
+    grep -qF -- "$RUN /opt/direct-electron/electron --plain %U" "$GPU_PLAIN"
+assert_not_contains "non-matching Electron has no --gpu-compositing" \
+    "$GPU_PLAIN" "--gpu-compositing"
+assert_ok "gpu-comp backup is original" cmp -s "$TMP/gpu-selected.orig" "${GPU_SEL}.u2604-bak"
+
+GPU_SEL_MTIME=$(stat -c '%y' "$GPU_SEL")
+GPU_SEL_BAK_MTIME=$(stat -c '%y' "${GPU_SEL}.u2604-bak")
+GPU_GLOB_MTIME=$(stat -c '%y' "$GPU_GLOB")
+GPU_PLAIN_MTIME=$(stat -c '%y' "$GPU_PLAIN")
+"$AUTOWRAP" --dir "$APPS11" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$GPU_LIST" "${COMMON_ARGS[@]}"
+assert_ok "gpu-comp exact-mode re-run makes zero writes (mtime)" \
+    test "$GPU_SEL_MTIME" = "$(stat -c '%y' "$GPU_SEL")"
+assert_ok "gpu-comp re-run does not refresh backup (mtime)" \
+    test "$GPU_SEL_BAK_MTIME" = "$(stat -c '%y' "${GPU_SEL}.u2604-bak")"
+assert_ok "gpu-comp glob re-run makes zero writes (mtime)" \
+    test "$GPU_GLOB_MTIME" = "$(stat -c '%y' "$GPU_GLOB")"
+assert_ok "non-matching re-run makes zero writes (mtime)" \
+    test "$GPU_PLAIN_MTIME" = "$(stat -c '%y' "$GPU_PLAIN")"
+
+APPS11B="$TMP/apps-gpu-comp-upgrade"
+mkdir -p "$APPS11B"
+GPU_UP="$APPS11B/upgrade-gpu.desktop"
+make_desktop "$GPU_UP" "/opt/direct-electron/electron --up %U"
+cp -- "$GPU_UP" "$TMP/gpu-up.orig"
+"$AUTOWRAP" --dir "$APPS11B" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$EMPTY_IGNORE" "${COMMON_ARGS[@]}"
+assert_ok "upgrade fixture initially default-wrapped" \
+    grep -qF -- "$RUN /opt/direct-electron/electron --up %U" "$GPU_UP"
+GPU_UP_LIST="$TMP/upgrade.gpu-comp"
+printf 'upgrade-gpu.desktop\n' > "$GPU_UP_LIST"
+"$AUTOWRAP" --dir "$APPS11B" --ignore-file "$EMPTY_IGNORE" \
+    --gpu-comp-file "$GPU_UP_LIST" "${COMMON_ARGS[@]}"
+assert_ok "gpu-comp upgrades already-wrapped default app to GPU mode" \
+    grep -qF -- "$RUN --gpu-compositing /opt/direct-electron/electron --up %U" "$GPU_UP"
+assert_ok "gpu-comp upgrade keeps original backup" cmp -s "$TMP/gpu-up.orig" "${GPU_UP}.u2604-bak"
+
+echo "== 12. user-mode default gpu-comp file =="
+XDG_CFG="$TMP/xdg-config"
+XDG_DATA="$TMP/xdg-data"
+mkdir -p "$XDG_CFG/u2604" "$XDG_DATA/applications"
+printf '# user gpu list\nuser-gpu.desktop\n' > "$XDG_CFG/u2604/electron-autowrap.gpu-comp"
+make_desktop "$XDG_DATA/applications/user-gpu.desktop" \
+    "/opt/direct-electron/electron --user-gpu %U"
+XDG_CONFIG_HOME="$XDG_CFG" XDG_DATA_HOME="$XDG_DATA" \
+    "$AUTOWRAP" --user --ignore-file "$EMPTY_IGNORE" \
+    --runner "$RUN" --root "$ROOT" --sentinel-file "$NO_SENTINEL" --quiet
+assert_ok "user default gpu-comp file wraps with --gpu-compositing" \
+    grep -qF -- "$RUN --gpu-compositing /opt/direct-electron/electron --user-gpu %U" \
+    "$XDG_DATA/applications/user-gpu.desktop"
+
 echo
 echo "================ tests: $pass passed, $fail failed ================"
 [ "$fail" -eq 0 ]

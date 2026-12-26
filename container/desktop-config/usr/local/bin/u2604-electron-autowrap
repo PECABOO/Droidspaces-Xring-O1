@@ -27,6 +27,8 @@ declare -a EXPLICIT_DIRS=()
 declare -a TARGET_DIRS=()
 declare -a IGNORE_FILES=()
 declare -a IGNORE_PATTERNS=()
+declare -a GPU_COMP_FILES=()
+declare -a GPU_COMP_PATTERNS=()
 declare -a SENTINEL_FILES=()
 declare -a CANDIDATE_DIRS=()
 
@@ -55,6 +57,7 @@ Options:
   --runner PATH         wrapper runner (default: /usr/local/bin/u2604-electron-run)
   --root PREFIX         root prefix for resolving absolute Exec= paths (tests)
   --ignore-file PATH    ignore-list file (repeatable; overrides defaults)
+  --gpu-comp-file PATH  gpu-compositing list file (repeatable; overrides defaults)
   --sentinel-file PATH  global disable sentinel path (overrides defaults)
   --dry-run             report actions without modifying anything
   --rollback-all        restore every regular *.desktop with a regular backup
@@ -65,6 +68,8 @@ Options:
 Defaults:
   ignore file:   /etc/u2604/electron-autowrap.ignore
                  plus ~/.config/u2604/electron-autowrap.ignore in --user mode
+  gpu-comp file: /etc/u2604/electron-autowrap.gpu-comp
+                 plus ~/.config/u2604/electron-autowrap.gpu-comp in --user mode
   sentinel file: /etc/u2604/no-electron-autowrap
                  plus ~/.config/u2604/no-electron-autowrap in --user mode
 EOF
@@ -142,6 +147,15 @@ while [ "$#" -gt 0 ]; do
             IGNORE_FILES+=("${1#*=}")
             shift
             ;;
+        --gpu-comp-file)
+            [ "$#" -ge 2 ] || die "--gpu-comp-file requires a path"
+            GPU_COMP_FILES+=("$2")
+            shift 2
+            ;;
+        --gpu-comp-file=*)
+            GPU_COMP_FILES+=("${1#*=}")
+            shift
+            ;;
         --sentinel-file)
             [ "$#" -ge 2 ] || die "--sentinel-file requires a path"
             SENTINEL_FILES+=("$2")
@@ -213,6 +227,13 @@ if [ "${#IGNORE_FILES[@]}" -eq 0 ]; then
     fi
 fi
 
+if [ "${#GPU_COMP_FILES[@]}" -eq 0 ]; then
+    GPU_COMP_FILES+=(/etc/u2604/electron-autowrap.gpu-comp)
+    if [ "$USER_MODE" -eq 1 ]; then
+        GPU_COMP_FILES+=("${XDG_CONFIG_HOME:-${HOME:-}/.config}/u2604/electron-autowrap.gpu-comp")
+    fi
+fi
+
 if [ "${#SENTINEL_FILES[@]}" -eq 0 ]; then
     SENTINEL_FILES+=(/etc/u2604/no-electron-autowrap)
     if [ "$USER_MODE" -eq 1 ]; then
@@ -244,9 +265,38 @@ for ignore_file in "${IGNORE_FILES[@]}"; do
     done < "$ignore_file"
 done
 
+for gpu_file in "${GPU_COMP_FILES[@]}"; do
+    if [ ! -f "$gpu_file" ] || [ ! -r "$gpu_file" ]; then
+        verbose "gpu-comp file not present: $gpu_file"
+        continue
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        trim_var "$line"
+        line=$TRIMMED
+        [ -n "$line" ] || continue
+        case $line in
+            \#*) continue ;;
+        esac
+        GPU_COMP_PATTERNS+=("$line")
+    done < "$gpu_file"
+done
+
 is_ignored_name() {
     local base=$1 pattern
     for pattern in "${IGNORE_PATTERNS[@]+"${IGNORE_PATTERNS[@]}"}"; do
+        # The pattern is intentionally a shell glob.
+        # shellcheck disable=SC2254
+        case $base in
+            $pattern) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+is_gpu_composited_name() {
+    local base=$1 pattern
+    for pattern in "${GPU_COMP_PATTERNS[@]+"${GPU_COMP_PATTERNS[@]}"}"; do
         # The pattern is intentionally a shell glob.
         # shellcheck disable=SC2254
         case $base in
@@ -606,6 +656,13 @@ has_strong_marker() {
     [ -f "$dir/resources/default_app.asar" ] && return 0
     [ -f "$dir/resources/electron.asar" ] && return 0
     [ -f "$dir/resources/app/package.json" ] && return 0
+    if [ -f "$dir/app/app.asar" ] \
+        && { [ -f "$dir/electron/electron" ] || [ -f "$dir/electron/icudtl.dat" ]; }; then
+        return 0
+    fi
+    if [ -f "$dir/electron/electron" ] && [ -f "$dir/electron/icudtl.dat" ]; then
+        return 0
+    fi
     return 1
 }
 
@@ -647,8 +704,24 @@ already_wrapped_by_runner() {
     ' "$file"
 }
 
+already_wrapped_with_gpu() {
+    local file=$1
+    awk -v r="$RUNNER" '
+        /^[[:space:]]*Exec[[:space:]]*=/ {
+            if (index($0, r " --gpu-compositing") > 0) {
+                gpu = 1
+            } else if (index($0, r) > 0) {
+                plain = 1
+            } else {
+                missing = 1
+            }
+        }
+        END { exit((gpu && !plain && !missing) ? 0 : 1) }
+    ' "$file"
+}
+
 process_file() {
-    local file=$1 base cmd cmd_base resolved resolved_base
+    local file=$1 base cmd cmd_base resolved resolved_base gpu_comp=0
     if [ -L "$file" ] || [ ! -f "$file" ]; then
         verbose "skip not-regular file: $file"
         return 0
@@ -664,6 +737,33 @@ process_file() {
     fi
     if [ -z "$DESKTOP_EXEC" ]; then
         verbose "skip missing Exec=: $file"
+        return 0
+    fi
+    if is_gpu_composited_name "$base"; then
+        gpu_comp=1
+    fi
+    if already_wrapped_by_runner "$file"; then
+        if [ "$gpu_comp" -eq 0 ] || already_wrapped_with_gpu "$file"; then
+            verbose "already wrapped: $file"
+            return 0
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            info "would wrap: $file"
+            return 0
+        fi
+        if [ "$QUIET" -eq 1 ]; then
+            if ! "$RUNNER" --wrap-desktop --refresh-backup --gpu-compositing \
+                --runner "$RUNNER" "$file" >/dev/null; then
+                warn "failed to wrap: $file"
+                return 1
+            fi
+        else
+            if ! "$RUNNER" --wrap-desktop --refresh-backup --gpu-compositing \
+                --runner "$RUNNER" "$file"; then
+                warn "failed to wrap: $file"
+                return 1
+            fi
+        fi
         return 0
     fi
     if ! extract_executable "$DESKTOP_EXEC"; then
@@ -696,21 +796,22 @@ process_file() {
         verbose "skip non-Electron application: $file"
         return 0
     fi
-    if already_wrapped_by_runner "$file"; then
-        verbose "already wrapped: $file"
-        return 0
-    fi
     if [ "$DRY_RUN" -eq 1 ]; then
         info "would wrap: $file"
         return 0
     fi
+    local -a wrap_args=(--wrap-desktop --refresh-backup)
+    if [ "$gpu_comp" -eq 1 ]; then
+        wrap_args+=(--gpu-compositing)
+    fi
+    wrap_args+=(--runner "$RUNNER" "$file")
     if [ "$QUIET" -eq 1 ]; then
-        if ! "$RUNNER" --wrap-desktop --refresh-backup --runner "$RUNNER" "$file" >/dev/null; then
+        if ! "$RUNNER" "${wrap_args[@]}" >/dev/null; then
             warn "failed to wrap: $file"
             return 1
         fi
     else
-        if ! "$RUNNER" --wrap-desktop --refresh-backup --runner "$RUNNER" "$file"; then
+        if ! "$RUNNER" "${wrap_args[@]}"; then
             warn "failed to wrap: $file"
             return 1
         fi

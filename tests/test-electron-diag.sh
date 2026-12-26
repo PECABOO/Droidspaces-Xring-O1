@@ -134,6 +134,43 @@ chmod +x "$SPACE_APP"
 assert_contains "app path with spaces works" "$TMP/run-space.out" "--use-angle=vulkan"
 assert_contains "app arg with space path works" "$TMP/run-space.out" "--space-arg"
 
+echo "== 1b. GPU compositing opt-in run mode =="
+"$RUN" --gpu-compositing "$FAKE_APP" --gpu-arg > "$TMP/run-gpu-cli.out"
+for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
+         --enable-features=Vulkan,DefaultANGLEVulkan \
+         --use-webgpu-adapter=opengles --ignore-gpu-blocklist; do
+    assert_contains "gpu-compositing injects $f" "$TMP/run-gpu-cli.out" "$f"
+done
+assert_not_contains "gpu-compositing replaces wayland ozone" "$TMP/run-gpu-cli.out" "--ozone-platform=wayland"
+assert_contains "gpu-compositing preserves user arg" "$TMP/run-gpu-cli.out" "--gpu-arg"
+
+U2604_ELECTRON_GPU_COMP=1 "$RUN" "$FAKE_APP" --env-arg > "$TMP/run-gpu-env.out"
+for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
+         --enable-features=Vulkan,DefaultANGLEVulkan \
+         --use-webgpu-adapter=opengles --ignore-gpu-blocklist; do
+    assert_contains "U2604_ELECTRON_GPU_COMP=1 injects $f" "$TMP/run-gpu-env.out" "$f"
+done
+assert_contains "U2604_ELECTRON_GPU_COMP=1 preserves user arg" "$TMP/run-gpu-env.out" "--env-arg"
+
+U2604_ELECTRON_GPU_COMP=yes "$RUN" "$FAKE_APP" > "$TMP/run-gpu-env-yes.out"
+assert_contains "U2604_ELECTRON_GPU_COMP=yes injects x11" "$TMP/run-gpu-env-yes.out" "--ozone-platform=x11"
+
+U2604_ELECTRON_GPU_COMP=0 "$RUN" "$FAKE_APP" > "$TMP/run-gpu-env0.out"
+assert_contains "U2604_ELECTRON_GPU_COMP=0 keeps wayland default" "$TMP/run-gpu-env0.out" "--ozone-platform=wayland"
+assert_not_contains "U2604_ELECTRON_GPU_COMP=0 omits Vulkan feature" \
+    "$TMP/run-gpu-env0.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
+
+"$RUN" --gpu-compositing "$FAKE_APP" \
+    --ozone-platform=wayland --enable-features=Custom > "$TMP/run-gpu-override.out"
+assert_contains "gpu mode honors user --ozone-platform" "$TMP/run-gpu-override.out" "--ozone-platform=wayland"
+assert_not_contains "gpu mode suppresses default x11 when overridden" \
+    "$TMP/run-gpu-override.out" "--ozone-platform=x11"
+assert_contains "gpu mode honors user --enable-features" "$TMP/run-gpu-override.out" "--enable-features=Custom"
+assert_not_contains "gpu mode suppresses default Vulkan feature when overridden" \
+    "$TMP/run-gpu-override.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
+assert_ok "gpu mode --ozone-platform not duplicated" \
+    test "$(grep -ac '^--ozone-platform=' "$TMP/run-gpu-override.out")" -eq 1
+
 echo "== 2. desktop Exec wrapping and rollback =="
 DESK="$TMP/test-electron.desktop"
 cat > "$DESK" <<'EOS'
@@ -201,6 +238,50 @@ else
 fi
 assert_ok "env -S file unchanged" cmp -s "$TMP/env-s.orig" "$ENVS_DESK"
 assert_ok "no backup for refused env -S" test ! -e "${ENVS_DESK}.u2604-bak"
+
+echo "== 2b. desktop gpu-compositing wrapping =="
+GPU_DESK="$TMP/gpu-compositing.desktop"
+cp "$TMP/orig.desktop" "$GPU_DESK"
+"$RUN" --wrap-desktop --gpu-compositing --runner "$RUNNER_PATH" "$GPU_DESK" > "$TMP/wrap-gpu.out"
+assert_ok "gpu wrap backup created" test -f "${GPU_DESK}.u2604-bak"
+assert_ok "gpu wrap backup is original" cmp -s "$TMP/orig.desktop" "${GPU_DESK}.u2604-bak"
+assert_ok "gpu wrap Exec simple line" \
+    grep -qxF "Exec=$RUNNER_PATH --gpu-compositing /usr/bin/fake-electron --foo %U" "$GPU_DESK"
+assert_ok "gpu wrap Exec env line" \
+    grep -qxF "Exec=env BAMF_DESKTOP_FILE_HINT=test $RUNNER_PATH --gpu-compositing /usr/bin/fake-electron --new %F" "$GPU_DESK"
+cp "$GPU_DESK" "$TMP/gpu-wrapped-once.desktop"
+GPU_MTIME_BEFORE=$(stat -c '%y' "$GPU_DESK")
+"$RUN" --wrap-desktop --gpu-compositing --runner "$RUNNER_PATH" "$GPU_DESK" > "$TMP/wrap-gpu2.out"
+assert_ok "gpu second wrap is idempotent (content)" cmp -s "$TMP/gpu-wrapped-once.desktop" "$GPU_DESK"
+assert_contains "gpu second wrap reports already wrapped" "$TMP/wrap-gpu2.out" "already wrapped"
+assert_ok "gpu second wrap exact mode zero writes (mtime)" \
+    test "$GPU_MTIME_BEFORE" = "$(stat -c '%y' "$GPU_DESK")"
+
+GPU_ENV_DESK="$TMP/gpu-env.desktop"
+cp "$TMP/orig.desktop" "$GPU_ENV_DESK"
+U2604_ELECTRON_GPU_COMP=1 "$RUN" --wrap-desktop --runner "$RUNNER_PATH" "$GPU_ENV_DESK" > "$TMP/wrap-gpu-env.out"
+assert_ok "env gpu wrap inserts --gpu-compositing" \
+    grep -qxF "Exec=$RUNNER_PATH --gpu-compositing /usr/bin/fake-electron --foo %U" "$GPU_ENV_DESK"
+
+MODE_DESK="$TMP/gpu-mode-switch.desktop"
+cp "$TMP/orig.desktop" "$MODE_DESK"
+"$RUN" --wrap-desktop --runner "$RUNNER_PATH" "$MODE_DESK" > /dev/null
+"$RUN" --wrap-desktop --gpu-compositing --refresh-backup --runner "$RUNNER_PATH" "$MODE_DESK" \
+    > "$TMP/wrap-mode-up.out"
+assert_ok "mode switch default -> gpu rewrites Exec" \
+    grep -qxF "Exec=$RUNNER_PATH --gpu-compositing /usr/bin/fake-electron --foo %U" "$MODE_DESK"
+assert_ok "mode switch preserves original backup" cmp -s "$TMP/orig.desktop" "${MODE_DESK}.u2604-bak"
+"$RUN" --wrap-desktop --gpu-compositing --runner "$RUNNER_PATH" "$MODE_DESK" \
+    > "$TMP/wrap-mode-norefresh.out"
+assert_contains "mode switch without --refresh-backup reports already wrapped" \
+    "$TMP/wrap-mode-norefresh.out" "already wrapped"
+assert_ok "mode switch without --refresh-backup leaves gpu Exec unchanged" \
+    grep -qxF "Exec=$RUNNER_PATH --gpu-compositing /usr/bin/fake-electron --foo %U" "$MODE_DESK"
+"$RUN" --wrap-desktop --refresh-backup --runner "$RUNNER_PATH" "$MODE_DESK" \
+    > "$TMP/wrap-mode-down.out"
+assert_ok "mode switch gpu -> default rewrites Exec" \
+    grep -qxF "Exec=$RUNNER_PATH /usr/bin/fake-electron --foo %U" "$MODE_DESK"
+assert_not_contains "mode switch gpu -> default removes --gpu-compositing" "$MODE_DESK" "--gpu-compositing"
 
 echo "== 3. u2604-gpu-diag bundle and privacy =="
 FAKE_BIN="$TMP/fakebin"
