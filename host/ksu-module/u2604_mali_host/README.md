@@ -24,6 +24,7 @@ u2604_mali_host/
 │   ├── touchpad-grab-supervisor.sh # u2604-touchpad-grabd 守护（T19-FS 全屏独占）
 │   ├── kbd-grab-supervisor.sh      # u2604-kbd-grabd 守护（T15+T19 磁吸键盘独占）
 │   ├── u2604-powersave-watch.sh    # T22 息屏/后台空闲状态发布 + 亮屏 Anland 前台 120Hz 自动锁定 + T57 前台 top-app 调度与 Mali 优先进程
+│   ├── u2604-sched-tune.sh         # XRING O1 前台 CPU 调度档（默认 perf，两段温控降档，后台/熄屏/停容器精确还原，sched-profile/no-sched-tune）
 │   ├── u2604-fps-lock.sh           # 可逆 SurfaceFlinger 1035 内置屏刷新率锁定/解锁（lock/unlock/status）
 │   ├── gpufreq-boost-supervisor.sh # u2604-gpufreq-boostd 守护（第 2 层）
 │   ├── gpufreq-boost-watchdog.sh   # gpufreq-boost-supervisor.sh 的守护（第 3 层）
@@ -41,7 +42,8 @@ u2604_mali_host/
 │   └── u2604-kbd-uinput-test.c     # 键盘 uinput 白名单一致性测试（35 checks）
 └── tests/                      # T34 PC 侧单元 / 集成测试（见 §4）
     ├── daemon-idle-unit.c          # kbd / touchpad 空转策略单测（各 20 checks）
-    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试：含多容器 VPN 跟随 / 随机后缀 pidfile 回归（32 checks）
+    ├── gate-verify.sh              # 生命周期门控 + 假守护集成测试：含多容器 VPN 跟随 / 随机后缀 pidfile 回归 / 停容器还原调度档（35 checks）
+    ├── sched-tune-unit.sh          # XRING O1 前台调度档离线单测：perf/balanced/温控降档/cooldown/哨兵/崩溃恢复/零写入/WALT 写序（403 checks）
     ├── vpn-sync-unit.sh            # VPN 路由同步离线单测：拆分前缀 / 切表 / 清理 / wlan0 误判回归 / FIFO 事件循环（56 checks）
     ├── u2604-kbd-led-unit.c        # Caps Lock LED / Nanosic /dev/nanodev0 单测（104 checks）
     ├── u2604-kbd-caps-sync-unit.c  # HyperOS↔Ubuntu Caps Lock 双向继承单测（87 checks）
@@ -100,6 +102,7 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 | `kbd-grab-supervisor.sh` | 磁吸键盘双 HID collection（`Xiaomi Keyboard` + `Xiaomi Consumer`）独占与 `/dev/uinput` 回注（**T15+T19**：全屏或小窗获焦时均可抓取；容器 bridge 将 5 个系统快捷键 F1/F2/F3/F5/F6 经 `HOST_KEY` 交由本守护注入 uinput 还给 HyperOS，其余键与 `Fn+F1..F12` 送入容器） | `kbd.sock`、`kbd-ctl.sock` |
 | `post-fs-data.sh` | KSU 后置钩子：在所有模块 `sepolicy.rule` 加载完成后重放本模块规则，保证 `allow untrusted_app_34 droidspacesd fd use` 稳定生效（Anland `sync_file` fence 不被拒） | — |
 | `u2604-powersave-watch.sh` | **T22** 息屏/后台空闲 watcher：每秒读取背光节点与 `oom_score_adj`，原子发布 `powersave.state` 并经 `powersave.poke` FIFO 通知容器内 `u2604-powersave-agent`；亮屏且 Anland 前台时调用 `u2604-fps-lock.sh lock 120`，切后台/熄屏/停止立即解锁（可用 `no-fps-lock` 哨兵关闭） | `powersave.state`、`powersave.poke` |
+| `u2604-sched-tune.sh` | **XRING O1 前台 CPU 调度档**（一次性脚本，0 常驻进程）：亮屏且 `com.anland.consumer` 前台时默认 `perf`（解冻 CPU8/9、`uclamp.min=50.00`、hispeed/WALT 调优），温控二级保护自动降到 `balanced` 或进入 `cooldown` 并恢复原厂；后台/熄屏/停止容器精确还原首次保存的原值。`sched-profile`（`perf`/`balanced`/`off`，缺省 `perf`）、`no-sched-tune` 哨兵 | `run/sched-orig.state`、`run/sched-tier.state`、`run/sched-applied.state`、`sched-profile` |
 | `u2604-fps-lock.sh` | 可逆锁定内置屏刷新率（默认 120Hz）/解锁/状态查询；只使用 SurfaceFlinger 事务 1035 与临时非持久化 `cmd display` 请求 | — |
 | `gpufreq-boost-supervisor.sh` | XRING O1 GPU 频率按需升频（第 2 层：持有 `gpufreq-boost.lock` 原子锁目录、指数退避重启 `u2604-gpufreq-boostd`） | `gpufreq-boost.status` |
 | `gpufreq-boost-watchdog.sh` | 第 3 层守护：supervisor 自身被 SIGKILL / lmkd 回收时将其拉起（零空闲开销） | `gpufreq-boost-wd.pid`、`gpufreq-boost.stopping` |
@@ -116,6 +119,14 @@ zip -r -X /tmp/u2604-host-oneclick-1.2.5.zip \
 如需旧版“开机即全量常驻”，创建 `/data/adb/u2604-mali-host/always-on` 即可（无需改脚本）；
 如需关闭 VPN 路由同步（不创建任何 `pref 6098` 规则），创建
 `/data/adb/u2604-mali-host/no-vpn-sync` 哨兵即可（门控将不再拉起该守护）。
+
+**XRING O1 前台 CPU 调度优化（`u2604-sched-tune.sh`，默认 `perf` 常驻）**
+
+- 触发时机：`u2604-powersave-watch.sh` 在亮屏且 `com.anland.consumer` 前台时调用 `--eval`（进入前台立即执行，稳态约每 5 秒复评一次）；切后台、熄屏、watcher 退出时立即 `--restore`。容器停止时 `u2604-host-gate.sh` 也会无条件调用 `--restore`（即使 watcher 被 SIGKILL 也能回到原厂值）。
+- 默认档位为 `perf`：`cpu8/core_ctl/enable=0`（解冻 CPU8/CPU9）、`top-app/cpu.uclamp.min=50.00`（百分比格式）、`policy{2,4,8}/xres/hispeed_freq=1536000/2544000/2793600`（写入前按各自 `scaling_max_freq` 截断）、WALT `sched_upmigrate=75 75 75` / `sched_downmigrate=65 65 65` / `sched_boost=1` / `sched_walt_rotate_big_tasks=1` / `sched_min_task_util_for_{boost,uclamp}=35`。
+- 两段温控：`shell≥45°C`、`board≥43°C` 或 `soc≥70°C` 时 `perf` 平滑降到 `balanced`（`uclamp.min=25.00`、`sched_boost=0`、WALT `85/75`、`policy8=2400000`、`policy4` 保留 ≥1728000 的原值；回 `perf` 需同时满足 `shell<42°C`、`board<40°C`、`soc<66°C`）。`shell≥49°C`、`board≥47°C`、`soc≥75°C`、`battery≥41.0°C` 或 `gpufreq-boost.status` 出现 `thermal_guard=1`/`THERMAL_COOLDOWN` 时立即恢复原厂并进入 `cooldown`（恢复需 `shell<43°C`、`board<41°C`、`soc<70°C`、`battery<40.0°C` 且无热保护）。温度节点按 `thermal_zone*/type` 动态解析，只读不写；缺失/不可读时自动跳过。
+- 精确还原：首次写入前将每个节点的原始值原子保存到 `run/sched-orig.state`（0600，之后绝不覆盖）；`--restore` 逐项写回并删除 `sched-orig.state`/`sched-applied.state`，档位归 `off`。幂等：档位未变且写入值仍匹配时 0 次 sysfs 写入。
+- 控制：`sh /data/adb/u2604-mali-host/u2604-sched-tune.sh --profile balanced|perf|off` 持久化档位（缺省 `perf`），`--status` 查看当前档位/温度/节点值；创建 `/data/adb/u2604-mali-host/no-sched-tune` 哨兵可强制 `off` 并立即还原。绝不写 `thermal_message/*`、`gpufreq`/`ddr_devfreq`/`l3_devfreq` 或 `/system`/`/vendor`/`/odm`。
 
 **`refresh-display.sh` 的 `attached()` 判定**
 
@@ -177,9 +188,10 @@ gcc -O2 -Wall -Wextra -Werror -o /tmp/kbd-caps-sync-unit tests/u2604-kbd-caps-sy
 /tmp/kbd-caps-sync-unit
 
 # T34 门控 / 息屏限频离线集成测试：
-sh tests/gate-verify.sh            # 32/32
+sh tests/gate-verify.sh            # 35/35
 sh tests/powersave-idle-verify.sh  # 5/5
 sh tests/vpn-sync-unit.sh          # 56/56
+sh tests/sched-tune-unit.sh        # 403/403
 ```
 
 `tests/idle-runtime-verify.sh` 与 `tests/t19-daemon-itest-with-client.sh` 需要先在

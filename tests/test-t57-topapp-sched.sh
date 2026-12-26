@@ -2,6 +2,8 @@
 # tests/test-t57-topapp-sched.sh -- PC-side unit/integration tests for:
 #   * T57 foreground-only top-app cgroup scheduling + Mali CSF priority in
 #     u2604-powersave-watch.sh, plus Nice=-5 on u2604-touchpad-bridge.service;
+#   * expanded container workload promotion/restore and the foreground
+#     u2604-sched-tune.sh --eval/--restore lifecycle hook;
 #   * T60 relaxed gnome-shell malloc thresholds / restored 2G shader cache in
 #     u2604-perf-trim.sh (tight malloc settings stay on portal services).
 #
@@ -94,6 +96,9 @@ setup() {
     unset U2604_PS_CONTAINER_PIDFILE U2604_PS_CTR_ROOT
     unset U2604_PS_CONTAINER_ROOT
     unset U2604_PS_RENICE_CMD
+    unset U2604_PS_SCHED_TUNE U2604_PS_SCHED_TUNE_SCRIPT
+    unset U2604_PS_SCHED_EVAL_EVERY U2604_PS_SCHED_NO_SENTINEL
+    unset SCHED_LOG
 
     export U2604_PS_PERSIST=$T/persist
     export U2604_PS_SOCK_DIR=$T/sock
@@ -457,6 +462,149 @@ set_proc_nice 200 gnome-shell -10
 start_watch || bad "I: watcher never started"
 check "I: gnome-shell at nice -10 is nudged back by +5" \
       "$(has_line "$RENICE_LOG" "-n 5 200" && echo 1 || echo 0)"
+teardown
+
+# J. Expanded interactive container workloads: promoted to top-app cgroups
+#    only, never reniced/Mali-prioritized, and cleanly reverted on background
+#    and screen-off. Host-side same-name decoys stay untouched.
+setup
+for _wp in 211:chromium 212:chrome 213:firefox 214:electron 215:code \
+           216:wine 217:wine64 218:wineserver 219:box64 220:steam \
+           221:cc1 222:cc1plus 223:clang 224:rustc 225:ninja 226:make; do
+    make_proc "${_wp%%:*}" "${_wp#*:}" "$T/ctrroot"
+done
+# cmdline fallback workload (comm unavailable) must also be classified.
+make_proc 227 "" "$T/ctrroot"
+printf '/usr/bin/box64\000/home/user/game.exe\000' > "$T/proc/227/cmdline"
+for _dp in 321:chromium 322:make 323:firefox 324:clang; do
+    make_proc "${_dp%%:*}" "${_dp#*:}" "$T/hostroot"
+done
+start_watch || bad "J: watcher never started"
+_wl_pids="211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227"
+for _p in $_wl_pids; do
+    check "J: container workload pid $_p moved to cpuset top-app" \
+          "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
+    check "J: container workload pid $_p moved to cpuctl top-app" \
+          "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+for _p in 321 322 323 324; do
+    check "J: host decoy $_p never promoted to top-app" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
+check "J: activation promotes 4 base + 17 workload PIDs" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 21 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 21 ] && echo 1 || echo 0)"
+check "J: workloads are NOT reniced (only gnome-shell)" \
+      "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && has_line "$RENICE_LOG" "-n -5 200" && echo 1 || echo 0)"
+check "J: workloads are NOT added to Mali priority (only gnome-shell)" \
+      "$([ "$(line_count "$U2604_PS_MALI_PRIO_ADD")" -eq 1 ] && has_line "$U2604_PS_MALI_PRIO_ADD" "200" && echo 1 || echo 0)"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "J: gate stalled on background"
+for _p in $_wl_pids; do
+    check "J: background returns workload pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+    check "J: background returns workload pid $_p to root cpuctl" \
+          "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
+done
+check "J: background does not rewrite top-app cgroups" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 21 ] && echo 1 || echo 0)"
+printf '0\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "J: gate stalled on re-foreground"
+check "J: re-foreground promotes workloads again" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 42 ] && has_line "$U2604_PS_CPUSET_TOPAPP" "211" && has_line "$U2604_PS_CPUSET_TOPAPP" "227" && echo 1 || echo 0)"
+printf '0\n' > "$T/backlight"
+advance 1 || bad "J: gate stalled on screen-off"
+for _p in $_wl_pids; do
+    check "J: screen-off returns workload pid $_p to root cpuset" \
+          "$(has_line "$U2604_PS_CPUSET_ROOT" "$_p" && echo 1 || echo 0)"
+done
+teardown
+
+# K. TERM/exit restores promoted workload PIDs to the root cgroups.
+setup
+make_proc 211 chromium "$T/ctrroot"
+make_proc 212 make "$T/ctrroot"
+start_watch || bad "K: watcher never started"
+check "K: workloads promoted before TERM" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "211" && has_line "$U2604_PS_CPUSET_TOPAPP" "212" && echo 1 || echo 0)"
+kill -TERM "$WPID" 2>/dev/null
+: > "$GATE_DIR/go"
+wait "$WPID" 2>/dev/null || true
+WPID=""
+check "K: TERM returns workload PIDs to root cpuset" \
+      "$(has_line "$U2604_PS_CPUSET_ROOT" "211" && has_line "$U2604_PS_CPUSET_ROOT" "212" && echo 1 || echo 0)"
+check "K: TERM returns workload PIDs to root cpuctl" \
+      "$(has_line "$U2604_PS_CPUCTL_ROOT" "211" && has_line "$U2604_PS_CPUCTL_ROOT" "212" && echo 1 || echo 0)"
+teardown
+
+# L. u2604-sched-tune.sh lifecycle hook: --eval on foreground entry, slow
+#    periodic thermal re-eval, immediate --restore on background/screen-off/
+#    TERM, and zero calls in steady background/screen-off.
+setup
+cat > "$T/persist/u2604-sched-tune.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SCHED_LOG"
+exit 0
+EOF
+chmod 755 "$T/persist/u2604-sched-tune.sh"
+: > "$T/sched.log"
+export U2604_PS_SCHED_TUNE_SCRIPT=$T/persist/u2604-sched-tune.sh
+export SCHED_LOG=$T/sched.log
+start_watch || bad "L: watcher never started"
+check "L: foreground entry calls --eval" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 1 ] && has_line "$SCHED_LOG" "--eval" && echo 1 || echo 0)"
+advance 4 || bad "L: gate stalled before periodic eval"
+check "L: no per-second eval during first 4 steady ticks" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 1 ] && echo 1 || echo 0)"
+advance 1 || bad "L: gate stalled at periodic eval"
+check "L: steady foreground re-evaluates every ~5 ticks" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 2 ] && echo 1 || echo 0)"
+printf '100\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "L: gate stalled on background"
+check "L: background immediately calls --restore" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 3 ] && [ "$(tail -n 1 "$SCHED_LOG")" = "--restore" ] && echo 1 || echo 0)"
+advance 4 || bad "L: gate stalled in background"
+check "L: steady background makes zero sched-tune calls" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 3 ] && echo 1 || echo 0)"
+printf '0\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "L: gate stalled on re-foreground"
+check "L: re-foreground calls --eval again" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 4 ] && [ "$(tail -n 1 "$SCHED_LOG")" = "--eval" ] && echo 1 || echo 0)"
+printf '0\n' > "$T/backlight"
+advance 1 || bad "L: gate stalled on screen-off"
+check "L: screen-off immediately calls --restore" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 5 ] && [ "$(tail -n 1 "$SCHED_LOG")" = "--restore" ] && echo 1 || echo 0)"
+advance 1 || bad "L: gate stalled entering saver"
+advance 4 || bad "L: gate stalled in saver"
+check "L: steady screen-off saver makes zero sched-tune calls" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 5 ] && echo 1 || echo 0)"
+printf '255\n' > "$T/backlight"
+advance 1 || bad "L: gate stalled on screen-on"
+check "L: screen-on foreground calls --eval again" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 6 ] && [ "$(tail -n 1 "$SCHED_LOG")" = "--eval" ] && echo 1 || echo 0)"
+kill -TERM "$WPID" 2>/dev/null
+: > "$GATE_DIR/go"
+wait "$WPID" 2>/dev/null || true
+WPID=""
+check "L: TERM/exit calls --restore" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 7 ] && [ "$(tail -n 1 "$SCHED_LOG")" = "--restore" ] && echo 1 || echo 0)"
+teardown
+
+# M. no-sched-tune sentinel suppresses all sched-tune hooks (zero calls).
+setup
+cat > "$T/persist/u2604-sched-tune.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SCHED_LOG"
+exit 0
+EOF
+chmod 755 "$T/persist/u2604-sched-tune.sh"
+: > "$T/sched.log"
+: > "$T/persist/no-sched-tune"
+export U2604_PS_SCHED_TUNE_SCRIPT=$T/persist/u2604-sched-tune.sh
+export SCHED_LOG=$T/sched.log
+start_watch || bad "M: watcher never started"
+advance 6 || bad "M: gate stalled with sentinel"
+check "M: no-sched-tune sentinel results in zero sched-tune calls" \
+      "$([ "$(line_count "$SCHED_LOG")" -eq 0 ] && echo 1 || echo 0)"
 teardown
 
 printf '\n== T60 perf-trim config verification ==\n'

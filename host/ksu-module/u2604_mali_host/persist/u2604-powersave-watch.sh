@@ -37,7 +37,10 @@
 #   desktop's gnome-shell, Xwayland and both input bridges are moved into
 #   Android's top-app cpuset (cpus 2-9) and top-app cpuctl (shares=5120,
 #   latency_sensitive=1); gnome-shell is reniced to -5 and registered with the
-#   Mali CSF driver via add_prioritized_process.  Process discovery is scoped to
+#   Mali CSF driver via add_prioritized_process.  Interactive container user
+#   workloads (chromium/chrome/firefox/electron/code/wine/box64/steam/compilers
+#   /ninja/make) are promoted to the top-app cgroups too, while gnome-shell
+#   stays the ONLY renice -5 / Mali-prioritized process.  Process discovery is scoped to
 #   the running container by matching /proc/<pid>/root (or the container's
 #   mount/pid namespace) against the container init PID, so unrelated Android
 #   processes are never touched.  The scan only runs on an inactive -> active
@@ -47,6 +50,13 @@
 #   traps/exits, every recorded PID is returned to the root cgroups and
 #   gnome-shell is removed from the Mali priority list.  Opt out with
 #   $PERSIST/no-topapp-sched or U2604_TOPAPP_SCHED=0.
+#
+# XRING O1 FOREGROUND CPU SCHEDULING TIERS
+#   On foreground entry the watcher invokes u2604-sched-tune.sh --eval (default
+#   perf tier), re-evaluates thermal tier roughly every 5 s while foreground,
+#   and invokes --restore immediately on background/screen-off/stop.  The
+#   helper has no resident process and screen-off/background steady state
+#   performs zero forks for it.
 #
 # FAULT SAFETY
 #   The container agent must never be left locked in saver. Three independent
@@ -124,6 +134,14 @@ TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
 TOPAPP_NO_SENTINEL=${U2604_PS_TOPAPP_NO_SENTINEL:-$PERSIST/no-topapp-sched}
 RENICE_CMD=${U2604_PS_RENICE_CMD:-}
 
+# XRING O1 foreground CPU scheduling tier hook (u2604-sched-tune.sh).  The
+# script is stateless/one-shot: this watcher only invokes it on foreground
+# enter/exit and every ~5 s while foreground for thermal re-evaluation.
+SCHED_TUNE_ENABLE=${U2604_PS_SCHED_TUNE:-1}
+SCHED_TUNE_SCRIPT=${U2604_PS_SCHED_TUNE_SCRIPT:-$PERSIST/u2604-sched-tune.sh}
+SCHED_EVAL_EVERY=${U2604_PS_SCHED_EVAL_EVERY:-5}
+SCHED_NO_SENTINEL=${U2604_PS_SCHED_NO_SENTINEL:-$PERSIST/no-sched-tune}
+
 # --- numeric guards --------------------------------------------------------
 # A typo in an env override must not turn into a busy loop or a never-idle
 # watcher: every tunable is validated once, here.
@@ -139,6 +157,7 @@ IDLE_THRESHOLD=$(num_or "$IDLE_THRESHOLD" 60)
 SOFF_CONFIRM=$(num_or "$SOFF_CONFIRM" 1)
 HB_EVERY=$(num_or "$HB_EVERY" 10)
 PID_RESCAN=$(num_or "$PID_RESCAN" 10)
+SCHED_EVAL_EVERY=$(num_or "$SCHED_EVAL_EVERY" 5)
 [ "$POLL" -ge 1 ] || POLL=1
 # SAVER_POLL must be a positive decimal; anything else falls back to 0.25.
 case "$SAVER_POLL" in
@@ -147,6 +166,7 @@ case "$SAVER_POLL" in
 esac
 [ "$PID_RESCAN" -ge 1 ] || PID_RESCAN=1
 [ "$HB_EVERY" -ge 1 ] || HB_EVERY=1
+[ "$SCHED_EVAL_EVERY" -ge 1 ] || SCHED_EVAL_EVERY=5
 umask 022
 mkdir -p "$PERSIST" "$RUN_DIR" 2>/dev/null
 chmod 0700 "$RUN_DIR" 2>/dev/null
@@ -348,9 +368,10 @@ topapp_gs_alive() {
     _ga_pid=$1
     [ -n "$_ga_pid" ] || return 1
     [ -d "$PROC/$_ga_pid" ] || return 1
+    # $(cat), not `read`: mksh truncates zero-size procfs/sysfs nodes on read.
     _ga_comm=""
     if [ -r "$PROC/$_ga_pid/comm" ]; then
-        read -r _ga_comm < "$PROC/$_ga_pid/comm" 2>/dev/null
+        _ga_comm=$(cat "$PROC/$_ga_pid/comm" 2>/dev/null)
     fi
     case "$_ga_comm" in
         '') return 0 ;;
@@ -373,7 +394,7 @@ topapp_apply_pids() {
         [ "$_ap_p" = "$$" ] && continue
         _ap_comm=""
         if [ -r "$_ap_d/comm" ]; then
-            read -r _ap_comm < "$_ap_d/comm" 2>/dev/null
+            _ap_comm=$(cat "$_ap_d/comm" 2>/dev/null)
         fi
         _ap_kind=""
         case "$_ap_comm" in
@@ -381,15 +402,24 @@ topapp_apply_pids() {
             Xwayland) _ap_kind=xw ;;
             u2604-touchpad-*) _ap_kind=tp ;;
             u2604-kbd-bridg*) _ap_kind=kb ;;
+            # Interactive container user workloads: promoted to top-app cgroup
+            # only, never reniced/Mali-prioritized (gnome-shell stays alone).
+            chromium*|chrome*|firefox*|electron*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _ap_kind=wl ;;
         esac
         if [ -z "$_ap_kind" ] && [ -z "$_ap_comm" ] && [ -r "$_ap_d/cmdline" ]; then
-            _ap_cmd=""
-            IFS= read -r _ap_cmd < "$_ap_d/cmdline" 2>/dev/null
+            _ap_cmd=$(tr '\0' ' ' < "$_ap_d/cmdline" 2>/dev/null)
             case "$_ap_cmd" in
                 *gnome-shell*) _ap_kind=gs ;;
                 *Xwayland*) _ap_kind=xw ;;
                 *u2604-touchpad-bridge*) _ap_kind=tp ;;
                 *u2604-kbd-bridge*) _ap_kind=kb ;;
+                *)
+                    _ap_base=${_ap_cmd%% *}
+                    _ap_base=${_ap_base##*/}
+                    case "$_ap_base" in
+                        chromium*|chrome*|firefox*|electron*|code|wine*|box64*|steam*|cc1*|clang*|rustc*|ninja*|make) _ap_kind=wl ;;
+                    esac
+                    ;;
             esac
         fi
         [ -n "$_ap_kind" ] || continue
@@ -497,6 +527,42 @@ topapp_sched_set() {
         return 0
     fi
     topapp_sched_revert "$_ts_reason"
+    return 0
+}
+
+# --- XRING O1 foreground CPU scheduling tier hook --------------------------
+# Lifecycle edges only: --eval on foreground entry, a slow thermal --eval
+# every SCHED_EVAL_EVERY seconds while foreground, and --restore immediately
+# on background/screen-off/stop.  Screen-off/background steady state never
+# forks for this feature.
+sched_tune_run() {
+    _sr_arg=$1
+    [ -f "$SCHED_TUNE_SCRIPT" ] || return 0
+    sh "$SCHED_TUNE_SCRIPT" "$_sr_arg" >> "$LOG" 2>&1 || true
+    return 0
+}
+
+sched_tune_tick() {
+    _st_want=$1
+    if [ "$_st_want" = "1" ]; then
+        if [ "$_sched_live" != "1" ]; then
+            sched_tune_run --eval
+            _sched_live=1
+            _sched_eval_in=$SCHED_EVAL_EVERY
+        else
+            _sched_eval_in=$((_sched_eval_in - 1))
+            if [ "$_sched_eval_in" -le 0 ]; then
+                sched_tune_run --eval
+                _sched_eval_in=$SCHED_EVAL_EVERY
+            fi
+        fi
+    else
+        if [ "$_sched_live" = "1" ]; then
+            sched_tune_run --restore
+            _sched_live=0
+        fi
+        _sched_eval_in=0
+    fi
     return 0
 }
 
@@ -667,6 +733,8 @@ _start_epoch=""
 _topapp_state=inactive
 _topapp_pids=""
 _topapp_gs_pid=""
+_sched_live=0
+_sched_eval_in=0
 _ic_ref_root=""
 _ic_ref_pidns=""
 _ic_ref_mntns=""
@@ -699,6 +767,9 @@ finish() {
     fps_lock_set 0 watcher_stop
     # T57: never leave container desktop PIDs parked in top-app.
     topapp_sched_set 0 watcher_stop
+    # XRING O1: never leave tuned CPU scheduling behind on watcher stop.
+    sched_tune_run --restore
+    _sched_live=0
     [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
     log "watcher stop (state handed back to active)"
     exit 0
@@ -854,6 +925,16 @@ while [ "$STOP" = "0" ]; do
         _topapp_reason=screen_on_anland_fg
     fi
     topapp_sched_set "$_topapp_want" "$_topapp_reason"
+
+    # XRING O1: apply/evaluate foreground CPU scheduling tiers; restore
+    # immediately when Anland leaves foreground or the screen turns off.
+    _sched_want=0
+    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] \
+       && [ "$SCHED_TUNE_ENABLE" = "1" ] \
+       && [ ! -e "$SCHED_NO_SENTINEL" ]; then
+        _sched_want=1
+    fi
+    sched_tune_tick "$_sched_want"
 
     # The very first publication documents that the watcher came up, unless the
     # tablet is already idle, in which case the computed reason is kept.

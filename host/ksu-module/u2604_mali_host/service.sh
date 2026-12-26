@@ -23,7 +23,8 @@ SOCK_DIR=/data/local/tmp/mb-sock-ubuntu2604
 if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
    [ ! -x "$PERSIST/u2604-host-gate.sh" ] || \
    [ ! -x "$PERSIST/u2604-ftun-guard.sh" ] || \
-   [ ! -x "$PERSIST/u2604-vpn-sync.sh" ]; then
+   [ ! -x "$PERSIST/u2604-vpn-sync.sh" ] || \
+   [ ! -x "$PERSIST/u2604-sched-tune.sh" ]; then
     if [ -d "${0%/*}/persist" ]; then
         mkdir -p "$PERSIST" "$PERSIST/ko" "$SOCK_DIR"
         chmod 1777 "$SOCK_DIR" 2>/dev/null || true

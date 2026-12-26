@@ -9,6 +9,7 @@
 #     desktop daemons stay tied to ubuntu2604;
 #   * ALL containers stopped -> 2-check debounce stops vpn-sync + --cleanup;
 #   * random-suffix test.pid.AbCdEf never counts as a running container;
+#   * container stop/gate TERM calls u2604-sched-tune.sh --restore;
 #   * gate TERM -> cleans up and exits;
 #   * --start-all / --stop-all helpers used by service.sh/customize.sh.
 
@@ -88,6 +89,17 @@ EOF
     chmod 755 "$P/u2604-vpn-sync.sh"
 }
 
+# Fake u2604-sched-tune.sh: records --restore invocations so the gate's
+# container-stop restoration hook can be verified without touching sysfs.
+make_fake_sched_tune() {
+    cat > "$P/u2604-sched-tune.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$P/sched-restore.log"
+exit 0
+EOF
+    chmod 755 "$P/u2604-sched-tune.sh"
+}
+
 daemon_pids() {
     for _dp_f in anland-sock-watch.pid brightness-sup.pid touchpad-sup.pid \
                  kbd-sup.pid u2604-powersave-watch.pid gpufreq-boost-wd.pid; do
@@ -145,6 +157,7 @@ make_fake_daemon kbd-grab-supervisor.sh kbd-sup.pid
 make_fake_daemon u2604-powersave-watch.sh u2604-powersave-watch.pid
 make_fake_daemon gpufreq-boost-watchdog.sh gpufreq-boost-wd.pid
 make_fake_vpn_sync
+make_fake_sched_tune
 : > "$P/u2604-kbd-grabd"
 : > "$P/u2604-touchpad-grabd"
 chmod 755 "$P/u2604-kbd-grabd" "$P/u2604-touchpad-grabd"
@@ -188,6 +201,7 @@ check "container-up: gate starts u2604-vpn-sync.sh" \
 
 # Container disappears -> debounce keeps daemons for at least one check.
 rm -f "$P/vpn-cleanup.marker"
+rm -f "$P/sched-restore.log"
 kill -TERM "$CPID" 2>/dev/null
 wait "$CPID" 2>/dev/null
 CPID=""
@@ -208,6 +222,13 @@ check "container-down confirmed: vpn-sync stopped" \
       "$(vpn_down && echo 1 || echo 0)"
 check "container-down confirmed: vpn-sync --cleanup invoked" \
       "$([ -e "$P/vpn-cleanup.marker" ] && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 200 ] && ! grep -Fxq -- "--restore" "$P/sched-restore.log" 2>/dev/null; do
+    sleep 0.01
+    _i=$((_i + 1))
+done
+check "container-down confirmed: u2604-sched-tune.sh --restore invoked" \
+      "$(grep -Fxq -- "--restore" "$P/sched-restore.log" 2>/dev/null && echo 1 || echo 0)"
 
 # Container restarts -> daemons come back.
 sleep 60 >/dev/null 2>&1 &
@@ -294,6 +315,7 @@ SPID=""
 rm -f "$T/test.pid.AbCdEf"
 
 # Gate TERM -> cleanup stops daemons and removes its pidfile.
+rm -f "$P/sched-restore.log"
 kill -TERM "$GPID" 2>/dev/null
 _i=0
 while [ "$_i" -lt 500 ] && [ -d "/proc/$GPID" ]; do sleep 0.02; _i=$((_i + 1)); done
@@ -305,6 +327,13 @@ check "gate TERM: gate pidfile removed" \
       "$([ ! -e "$P/u2604-host-gate.pid" ] && echo 1 || echo 0)"
 check "gate TERM: vpn-sync stopped" \
       "$(vpn_down && echo 1 || echo 0)"
+_i=0
+while [ "$_i" -lt 200 ] && ! grep -Fxq -- "--restore" "$P/sched-restore.log" 2>/dev/null; do
+    sleep 0.01
+    _i=$((_i + 1))
+done
+check "gate TERM: u2604-sched-tune.sh --restore invoked" \
+      "$(grep -Fxq -- "--restore" "$P/sched-restore.log" 2>/dev/null && echo 1 || echo 0)"
 GPID=""
 
 # Legacy helpers.
@@ -321,6 +350,7 @@ check "--start-all starts u2604-vpn-sync.sh" \
 check "--start-all clears stale gpufreq-boost.stopping sentinel" \
       "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
 : > "$P/gpufreq-boost.stopping"
+rm -f "$P/sched-restore.log"
 sh "$GATE" --stop-all 2>/dev/null
 check "--stop-all stops all daemons" \
       "$(all_daemons_down && echo 1 || echo 0)"
@@ -328,6 +358,8 @@ check "--stop-all stops u2604-vpn-sync.sh" \
       "$(vpn_down && echo 1 || echo 0)"
 check "--stop-all removes gpufreq-boost.stopping sentinel" \
       "$([ ! -e "$P/gpufreq-boost.stopping" ] && echo 1 || echo 0)"
+check "--stop-all invokes u2604-sched-tune.sh --restore" \
+      "$(grep -Fxq -- "--restore" "$P/sched-restore.log" 2>/dev/null && echo 1 || echo 0)"
 
 # no-vpn-sync sentinel: --start-all must skip the VPN sync daemon.
 : > "$P/no-vpn-sync"

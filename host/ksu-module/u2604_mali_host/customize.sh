@@ -16,6 +16,7 @@ for f in anland-sock-watch.sh brightness-supervisor.sh \
          gpufreq-boost-supervisor.sh gpufreq-boost-watchdog.sh \
          kbd-grab-supervisor.sh touchpad-grab-supervisor.sh \
          u2604-host-gate.sh u2604-vpn-sync.sh u2604-ftun-guard.sh \
+         u2604-sched-tune.sh \
          u2604-v760-host-preflight.sh \
          u2604-powersave-watch.sh u2604-fps-lock.sh refresh-display.sh \
          load-usb-serial.sh \
@@ -33,6 +34,14 @@ if [ -x "$PERSIST/u2604-vpn-sync.sh" ]; then
     ui_print "- u2604-vpn-sync.sh installed (0755)"
 else
     ui_print "! u2604-vpn-sync.sh missing or not executable in $PERSIST"
+fi
+if [ -f "$PERSIST/u2604-sched-tune.sh" ]; then
+    chmod 755 "$PERSIST/u2604-sched-tune.sh"
+fi
+if [ -x "$PERSIST/u2604-sched-tune.sh" ]; then
+    ui_print "- u2604-sched-tune.sh installed (0755)"
+else
+    ui_print "! u2604-sched-tune.sh missing or not executable in $PERSIST"
 fi
 # Optional GPL-2.0 USB-to-serial modules for g284 kernel (loaded manually via load-usb-serial.sh)
 for m in ch341.ko cp210x.ko pl2303.ko; do

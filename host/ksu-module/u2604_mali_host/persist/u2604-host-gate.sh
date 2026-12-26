@@ -340,6 +340,7 @@ stop_desktop_daemons() {
     # is left in PERSIST while the container is stopped.
     rm -f "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
     stop_pidfile "u2604-powersave-watch.sh" u2604-powersave-watch.pid
+    sh "$PERSIST/u2604-sched-tune.sh" --restore >/dev/null 2>&1 || true
     stop_pidfile "kbd-grab-supervisor.sh" kbd-sup.pid
     stop_pidfile "u2604-kbd-grabd" kbd.pid
     stop_pidfile "touchpad-grab-supervisor.sh" touchpad-sup.pid
