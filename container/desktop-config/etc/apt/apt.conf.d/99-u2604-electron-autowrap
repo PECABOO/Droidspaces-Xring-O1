@@ -1,0 +1,1 @@
+DPkg::Post-Invoke { "if [ -x /usr/local/bin/u2604-electron-autowrap ]; then /usr/local/bin/u2604-electron-autowrap --system --quiet || true; fi"; };

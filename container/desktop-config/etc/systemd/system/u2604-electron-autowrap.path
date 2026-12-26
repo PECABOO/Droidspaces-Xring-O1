@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch system application directories for Electron .desktop changes
+
+[Path]
+PathChanged=/usr/share/applications
+PathChanged=/usr/local/share/applications
+Unit=u2604-electron-autowrap.service
+
+[Install]
+WantedBy=multi-user.target

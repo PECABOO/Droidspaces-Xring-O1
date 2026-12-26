@@ -22,12 +22,15 @@
 #
 # Usage:
 #   u2604-electron-run [--print-command] [--] APP [APP-ARGS...]
-#   u2604-electron-run --wrap-desktop [--runner PATH] FILE...
+#   u2604-electron-run --wrap-desktop [--refresh-backup] [--runner PATH] FILE...
 #   u2604-electron-run --rollback-desktop FILE...
 #
 # Desktop wrapping creates FILE.u2604-bak once, rewrites only Exec= lines
 # atomically, inserts the runner after any leading `env` assignments/options,
-# refuses symlinks, and is idempotent. Rollback restores the backup verbatim.
+# refuses symlinks, and is idempotent. With --refresh-backup, an existing
+# regular backup is atomically refreshed from an unwrapped target (for package
+# upgrades that replace the .desktop file). Rollback restores the backup
+# verbatim.
 #
 # Environment:
 #   U2604_ELECTRON_SAFE=1        enable safe mode flags (truthy: 1/true/yes/on)
@@ -50,6 +53,7 @@ SAFE_FLAGS=(
 
 MODE=run
 PRINT_ONLY=0
+REFRESH_BACKUP=0
 RUNNER=${U2604_ELECTRON_RUN_PATH:-/usr/local/bin/u2604-electron-run}
 
 usage() {
@@ -61,7 +65,7 @@ Run mode:
   u2604-electron-run --help
 
 Desktop helper:
-  u2604-electron-run --wrap-desktop [--runner /usr/local/bin/u2604-electron-run] FILE...
+  u2604-electron-run --wrap-desktop [--refresh-backup] [--runner /usr/local/bin/u2604-electron-run] FILE...
   u2604-electron-run --rollback-desktop FILE...
 
 Environment:
@@ -281,9 +285,21 @@ wrap_desktop_file() {
         return 0
     fi
     local bak=${file}.u2604-bak
-    if [ -e "$bak" ]; then
-        warn "backup already exists, refusing to overwrite: $bak (run --rollback-desktop first)"
+    local refresh=0
+    if [ -L "$bak" ]; then
+        warn "backup is a symlink, refusing to overwrite: $bak"
         return 1
+    fi
+    if [ -e "$bak" ]; then
+        if [ "$REFRESH_BACKUP" -ne 1 ]; then
+            warn "backup already exists, refusing to overwrite: $bak (run --rollback-desktop first)"
+            return 1
+        fi
+        if [ ! -f "$bak" ]; then
+            warn "backup is not a regular file, refusing to overwrite: $bak"
+            return 1
+        fi
+        refresh=1
     fi
 
     local tmp rc=0 line prefix val newval off
@@ -322,16 +338,36 @@ wrap_desktop_file() {
         warn "no Exec= line found in $file"
         return 1
     fi
-    cp -p -- "$file" "$bak" || {
-        rm -f "$tmp"
-        warn "failed to create backup for $file"
-        return 1
-    }
+    if [ "$refresh" -eq 1 ]; then
+        local tmpbak
+        tmpbak=$(mktemp "${bak}.u2604.XXXXXX") || {
+            rm -f "$tmp"
+            return 1
+        }
+        if ! cp -p -- "$file" "$tmpbak"; then
+            rm -f "$tmp" "$tmpbak"
+            warn "failed to refresh backup for $file"
+            return 1
+        fi
+        chmod --reference="$file" "$tmpbak" 2>/dev/null || true
+        chown --reference="$file" "$tmpbak" 2>/dev/null || true
+        if ! mv -f -- "$tmpbak" "$bak"; then
+            rm -f "$tmp" "$tmpbak"
+            warn "failed to replace backup for $file"
+            return 1
+        fi
+    else
+        cp -p -- "$file" "$bak" || {
+            rm -f "$tmp"
+            warn "failed to create backup for $file"
+            return 1
+        }
+    fi
     chmod --reference="$file" "$tmp" 2>/dev/null || true
     chown --reference="$file" "$tmp" 2>/dev/null || true
     if ! mv -f -- "$tmp" "$file"; then
         rm -f "$tmp"
-        rm -f "$bak"
+        [ "$refresh" -eq 1 ] || rm -f "$bak"
         warn "failed to replace $file"
         return 1
     fi
@@ -373,6 +409,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --wrap-desktop)
             MODE=wrap
+            shift
+            ;;
+        --refresh-backup)
+            REFRESH_BACKUP=1
             shift
             ;;
         --rollback-desktop)

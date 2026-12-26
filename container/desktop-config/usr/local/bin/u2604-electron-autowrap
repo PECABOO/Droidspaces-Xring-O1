@@ -1,0 +1,772 @@
+#!/usr/bin/env bash
+#
+# u2604-electron-autowrap — zero-idle automatic wrapper for Electron .desktop
+# launchers installed by packages or refreshed by .deb upgrades.
+#
+# High-precision, read-only detection: only regular non-symlink *.desktop
+# files are inspected, standalone browsers and Terminal=true entries are
+# rejected, and Electron is confirmed from filesystem markers next to the
+# resolved executable (or shell-wrapper install dirs). Target binaries are
+# never executed.
+#
+# Already-wrapped files cause zero writes so systemd.path PathChanged= never
+# retriggers in a loop.
+
+set -euo pipefail
+
+RUNNER=/usr/local/bin/u2604-electron-run
+ROOT=
+USER_MODE=0
+SYSTEM_MODE=0
+DRY_RUN=0
+VERBOSE=0
+QUIET=0
+ROLLBACK_ALL=0
+
+declare -a EXPLICIT_DIRS=()
+declare -a TARGET_DIRS=()
+declare -a IGNORE_FILES=()
+declare -a IGNORE_PATTERNS=()
+declare -a SENTINEL_FILES=()
+declare -a CANDIDATE_DIRS=()
+
+DESKTOP_EXEC=
+EXEC_TOKEN=
+RESOLVED_EXEC=
+T_END=0
+T_TOK=
+RC=0
+
+usage() {
+    cat <<'EOF'
+u2604-electron-autowrap — safe automatic Electron .desktop wrapper
+
+Usage:
+  u2604-electron-autowrap --system [OPTIONS]
+  u2604-electron-autowrap --user [OPTIONS]
+  u2604-electron-autowrap --dir DIR [...] [OPTIONS]
+
+Targets:
+  --system              /usr/share/applications and /usr/local/share/applications
+  --user                ${XDG_DATA_HOME:-$HOME/.local/share}/applications
+  --dir DIR             explicit desktop directory (repeatable; overrides defaults)
+
+Options:
+  --runner PATH         wrapper runner (default: /usr/local/bin/u2604-electron-run)
+  --root PREFIX         root prefix for resolving absolute Exec= paths (tests)
+  --ignore-file PATH    ignore-list file (repeatable; overrides defaults)
+  --sentinel-file PATH  global disable sentinel path (overrides defaults)
+  --dry-run             report actions without modifying anything
+  --rollback-all        restore every regular *.desktop with a regular backup
+  --verbose             print skip/detection details
+  --quiet               suppress non-error output
+  -h, --help            show this help
+
+Defaults:
+  ignore file:   /etc/u2604/electron-autowrap.ignore
+                 plus ~/.config/u2604/electron-autowrap.ignore in --user mode
+  sentinel file: /etc/u2604/no-electron-autowrap
+                 plus ~/.config/u2604/no-electron-autowrap in --user mode
+EOF
+}
+
+die() {
+    printf 'u2604-electron-autowrap: %s\n' "$*" >&2
+    exit 2
+}
+
+warn() {
+    printf 'u2604-electron-autowrap: warning: %s\n' "$*" >&2
+}
+
+info() {
+    [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"
+}
+
+verbose() {
+    if [ "$QUIET" -eq 0 ] && [ "$VERBOSE" -eq 1 ]; then
+        printf '%s\n' "$*"
+    fi
+}
+
+trim_var() {
+    local value=$1
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    TRIMMED=$value
+}
+
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --system)
+            SYSTEM_MODE=1
+            shift
+            ;;
+        --user)
+            USER_MODE=1
+            shift
+            ;;
+        --dir)
+            [ "$#" -ge 2 ] || die "--dir requires a directory"
+            EXPLICIT_DIRS+=("$2")
+            shift 2
+            ;;
+        --dir=*)
+            EXPLICIT_DIRS+=("${1#*=}")
+            shift
+            ;;
+        --runner)
+            [ "$#" -ge 2 ] || die "--runner requires a path"
+            RUNNER=$2
+            shift 2
+            ;;
+        --runner=*)
+            RUNNER=${1#*=}
+            shift
+            ;;
+        --root)
+            [ "$#" -ge 2 ] || die "--root requires a prefix"
+            ROOT=$2
+            shift 2
+            ;;
+        --root=*)
+            ROOT=${1#*=}
+            shift
+            ;;
+        --ignore-file)
+            [ "$#" -ge 2 ] || die "--ignore-file requires a path"
+            IGNORE_FILES+=("$2")
+            shift 2
+            ;;
+        --ignore-file=*)
+            IGNORE_FILES+=("${1#*=}")
+            shift
+            ;;
+        --sentinel-file)
+            [ "$#" -ge 2 ] || die "--sentinel-file requires a path"
+            SENTINEL_FILES+=("$2")
+            shift 2
+            ;;
+        --sentinel-file=*)
+            SENTINEL_FILES+=("${1#*=}")
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --rollback-all)
+            ROLLBACK_ALL=1
+            shift
+            ;;
+        --verbose)
+            VERBOSE=1
+            shift
+            ;;
+        --quiet)
+            QUIET=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1 (use --help)"
+            ;;
+        *)
+            die "unexpected argument: $1 (use --help)"
+            ;;
+    esac
+done
+
+[ "$#" -eq 0 ] || die "unexpected argument: $1 (use --help)"
+case $RUNNER in
+    '') die "runner path is empty" ;;
+    /*) ;;
+    *) die "runner path must be absolute: $RUNNER" ;;
+esac
+case $ROOT in
+    /) ;;
+    */) ROOT=${ROOT%/} ;;
+esac
+
+if [ "${#EXPLICIT_DIRS[@]}" -gt 0 ]; then
+    TARGET_DIRS=("${EXPLICIT_DIRS[@]}")
+else
+    if [ "$SYSTEM_MODE" -eq 1 ] || { [ "$SYSTEM_MODE" -eq 0 ] && [ "$USER_MODE" -eq 0 ]; }; then
+        TARGET_DIRS+=(/usr/share/applications /usr/local/share/applications)
+    fi
+    if [ "$USER_MODE" -eq 1 ]; then
+        TARGET_DIRS+=("${XDG_DATA_HOME:-${HOME:-}/.local/share}/applications")
+    fi
+fi
+
+if [ "${#IGNORE_FILES[@]}" -eq 0 ]; then
+    IGNORE_FILES+=(/etc/u2604/electron-autowrap.ignore)
+    if [ "$USER_MODE" -eq 1 ]; then
+        IGNORE_FILES+=("${XDG_CONFIG_HOME:-${HOME:-}/.config}/u2604/electron-autowrap.ignore")
+    fi
+fi
+
+if [ "${#SENTINEL_FILES[@]}" -eq 0 ]; then
+    SENTINEL_FILES+=(/etc/u2604/no-electron-autowrap)
+    if [ "$USER_MODE" -eq 1 ]; then
+        SENTINEL_FILES+=("${XDG_CONFIG_HOME:-${HOME:-}/.config}/u2604/no-electron-autowrap")
+    fi
+fi
+
+for sentinel in "${SENTINEL_FILES[@]}"; do
+    if [ -e "$sentinel" ] || [ -L "$sentinel" ]; then
+        verbose "disabled by sentinel: $sentinel"
+        exit 0
+    fi
+done
+
+for ignore_file in "${IGNORE_FILES[@]}"; do
+    if [ ! -f "$ignore_file" ] || [ ! -r "$ignore_file" ]; then
+        verbose "ignore file not present: $ignore_file"
+        continue
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        trim_var "$line"
+        line=$TRIMMED
+        [ -n "$line" ] || continue
+        case $line in
+            \#*) continue ;;
+        esac
+        IGNORE_PATTERNS+=("$line")
+    done < "$ignore_file"
+done
+
+is_ignored_name() {
+    local base=$1 pattern
+    for pattern in "${IGNORE_PATTERNS[@]+"${IGNORE_PATTERNS[@]}"}"; do
+        # The pattern is intentionally a shell glob.
+        # shellcheck disable=SC2254
+        case $base in
+            $pattern) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+is_standalone_browser() {
+    local name=$1
+    case $name in
+        chromium*|google-chrome*|chrome|firefox*|brave*|\
+        microsoft-edge*|vivaldi*|opera*|epiphany*|midori*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+next_token() {
+    local s=$1
+    local pos=$2
+    local len=${#s} c
+    local tok='' quote=''
+    while [ "$pos" -lt "$len" ]; do
+        c=${s:pos:1}
+        case $c in
+            ' '|$'\t') pos=$((pos + 1)) ;;
+            *) break ;;
+        esac
+    done
+    if [ "$pos" -ge "$len" ]; then
+        T_END=$len
+        T_TOK=
+        return 1
+    fi
+    while [ "$pos" -lt "$len" ]; do
+        c=${s:pos:1}
+        if [ -n "$quote" ]; then
+            if [ "$quote" = '"' ] && [ "$c" = '\' ]; then
+                if [ $((pos + 1)) -lt "$len" ]; then
+                    tok+=${s:pos+1:1}
+                    pos=$((pos + 2))
+                else
+                    pos=$((pos + 1))
+                fi
+                continue
+            fi
+            if [ "$c" = "$quote" ]; then
+                quote=
+                pos=$((pos + 1))
+                continue
+            fi
+            tok+=$c
+            pos=$((pos + 1))
+            continue
+        fi
+        case $c in
+            ' '|$'\t') break ;;
+            '"'|"'")
+                quote=$c
+                pos=$((pos + 1))
+                ;;
+            '\')
+                if [ $((pos + 1)) -lt "$len" ]; then
+                    tok+=${s:pos+1:1}
+                    pos=$((pos + 2))
+                else
+                    pos=$((pos + 1))
+                fi
+                ;;
+            *)
+                tok+=$c
+                pos=$((pos + 1))
+                ;;
+        esac
+    done
+    T_END=$pos
+    T_TOK=$tok
+    return 0
+}
+
+extract_executable() {
+    local value=$1 pos=0 tok base
+    next_token "$value" 0 || return 1
+    tok=$T_TOK
+    base=${tok##*/}
+    if [ "$base" != env ]; then
+        EXEC_TOKEN=$tok
+        return 0
+    fi
+    pos=$T_END
+    while next_token "$value" "$pos"; do
+        tok=$T_TOK
+        pos=$T_END
+        case $tok in
+            --)
+                next_token "$value" "$pos" || return 1
+                EXEC_TOKEN=$T_TOK
+                return 0
+                ;;
+            -S|--split-string|-S*|--split-string=*)
+                return 1
+                ;;
+            -u|-C|--unset|--chdir)
+                next_token "$value" "$pos" || return 1
+                pos=$T_END
+                ;;
+            -*)
+                ;;
+            *=*)
+                ;;
+            '')
+                ;;
+            *)
+                EXEC_TOKEN=$tok
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+parse_desktop_entry() {
+    local file=$1 line section key raw
+    local in_entry=0 seen_entry=0 seen_exec=0
+    local type_value='' terminal_value=''
+    DESKTOP_EXEC=
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        if [[ $line =~ ^[[:space:]]*\[(.*)\][[:space:]]*$ ]]; then
+            section=${BASH_REMATCH[1]}
+            if [ "$section" = "Desktop Entry" ]; then
+                in_entry=1
+                seen_entry=1
+            else
+                in_entry=0
+            fi
+            continue
+        fi
+        [ "$in_entry" -eq 1 ] || continue
+        if [[ $line =~ ^[[:space:]]*([A-Za-z0-9-]+)[[:space:]]*=(.*)$ ]]; then
+            key=${BASH_REMATCH[1]}
+            raw=${BASH_REMATCH[2]}
+            trim_var "$raw"
+            raw=$TRIMMED
+            case $key in
+                Type)
+                    [ -n "$type_value" ] || type_value=$raw
+                    ;;
+                Terminal)
+                    [ -n "$terminal_value" ] || terminal_value=$raw
+                    ;;
+                Exec)
+                    if [ "$seen_exec" -eq 0 ]; then
+                        DESKTOP_EXEC=$raw
+                        seen_exec=1
+                    fi
+                    ;;
+            esac
+        fi
+    done < "$file"
+    [ "$seen_entry" -eq 1 ] || return 1
+    [ "$type_value" = "Application" ] || return 1
+    case ${terminal_value,,} in
+        true|yes|1) return 1 ;;
+    esac
+    return 0
+}
+
+resolve_root_path() {
+    local logical=$1 remaining resolved_dir comp rest next link loops=0
+    remaining=${logical#/}
+    resolved_dir=${ROOT:-/}
+    while [ -n "$remaining" ]; do
+        comp=${remaining%%/*}
+        case $remaining in
+            */*) rest=${remaining#*/} ;;
+            *) rest= ;;
+        esac
+        case $comp in
+            ''|'.')
+                remaining=$rest
+                continue
+                ;;
+            '..')
+                if [ "$resolved_dir" != "${ROOT:-/}" ] && [ "$resolved_dir" != "/" ]; then
+                    resolved_dir=$(dirname -- "$resolved_dir")
+                fi
+                remaining=$rest
+                continue
+                ;;
+        esac
+        next="${resolved_dir%/}/${comp}"
+        if [ -L "$next" ]; then
+            loops=$((loops + 1))
+            [ "$loops" -le 40 ] || return 1
+            link=$(readlink -- "$next") || return 1
+            if [[ $link == /* ]]; then
+                resolved_dir=${ROOT:-/}
+                link=${link#/}
+                if [ -n "$rest" ]; then
+                    if [ -n "$link" ]; then
+                        remaining="${link}/${rest}"
+                    else
+                        remaining=$rest
+                    fi
+                else
+                    remaining=$link
+                fi
+            else
+                if [ -n "$rest" ]; then
+                    remaining="${link}/${rest}"
+                else
+                    remaining=$link
+                fi
+            fi
+            continue
+        fi
+        resolved_dir=$next
+        remaining=$rest
+    done
+    if [ "$resolved_dir" = "/" ]; then
+        printf '/\n'
+    else
+        printf '%s\n' "${resolved_dir%/}"
+    fi
+}
+
+resolve_executable() {
+    local cmd=$1 candidate dir resolved logical
+    RESOLVED_EXEC=
+    if [[ $cmd == */* ]]; then
+        if [[ $cmd == /* ]]; then
+            if [ -n "$ROOT" ]; then
+                logical=$cmd
+            else
+                candidate=$cmd
+            fi
+        else
+            if [ -n "$ROOT" ]; then
+                logical="/${cmd}"
+            else
+                candidate=$cmd
+            fi
+        fi
+        if [ -n "$ROOT" ]; then
+            resolved=$(resolve_root_path "$logical") || return 1
+        else
+            [ -f "$candidate" ] || return 1
+            resolved=$(readlink -f -- "$candidate" 2>/dev/null) || resolved=$candidate
+        fi
+        [ -f "$resolved" ] || return 1
+        RESOLVED_EXEC=$resolved
+        return 0
+    fi
+
+    local -a path_dirs=()
+    local old_ifs=$IFS
+    IFS=:
+    read -r -a path_dirs <<< "${PATH:-}"
+    IFS=$old_ifs
+    for dir in "${path_dirs[@]+"${path_dirs[@]}"}"; do
+        [ -n "$dir" ] || continue
+        if [ -n "$ROOT" ]; then
+            if [[ $dir == "$ROOT" ]]; then
+                logical="/${cmd}"
+            elif [[ $dir == "$ROOT"/* ]]; then
+                logical="${dir#"$ROOT"}/${cmd}"
+            elif [[ $dir == /* ]]; then
+                logical="${dir}/${cmd}"
+            else
+                logical="/${dir}/${cmd}"
+            fi
+            resolved=$(resolve_root_path "$logical") || continue
+        else
+            candidate="${dir}/${cmd}"
+            [ -f "$candidate" ] || continue
+            resolved=$(readlink -f -- "$candidate" 2>/dev/null) || resolved=$candidate
+        fi
+        [ -f "$resolved" ] || continue
+        RESOLVED_EXEC=$resolved
+        return 0
+    done
+    return 1
+}
+
+add_candidate_dir() {
+    local dir=$1 existing
+    [ -n "$dir" ] || return 0
+    while [ "$dir" != "/" ] && [[ $dir == */ ]]; do
+        dir=${dir%/}
+    done
+    [ -d "$dir" ] || return 0
+    for existing in "${CANDIDATE_DIRS[@]+"${CANDIDATE_DIRS[@]}"}"; do
+        if [ "$existing" = "$dir" ]; then
+            return 0
+        fi
+    done
+    if [ "${#CANDIDATE_DIRS[@]}" -ge 64 ]; then
+        return 0
+    fi
+    CANDIDATE_DIRS+=("$dir")
+}
+
+add_dirs_for_path() {
+    local path=$1 parent
+    [ -n "$path" ] || return 0
+    while [ "$path" != "/" ] && [[ $path == */ ]]; do
+        path=${path%/}
+    done
+    if [ -d "$path" ]; then
+        add_candidate_dir "$path"
+    fi
+    parent=$(dirname -- "$path")
+    add_candidate_dir "$parent"
+    add_candidate_dir "$(dirname -- "$parent")"
+}
+
+is_text_file() {
+    local file=$1 magic raw stripped
+    [ -f "$file" ] && [ -r "$file" ] || return 1
+    magic=$(head -c 2 -- "$file" 2>/dev/null || true)
+    if [ "$magic" = '#!' ]; then
+        return 0
+    fi
+    raw=$(head -c 4096 -- "$file" 2>/dev/null | wc -c)
+    stripped=$(head -c 4096 -- "$file" 2>/dev/null | tr -d '\000' | wc -c)
+    [ "$raw" -gt 0 ] && [ "$raw" -eq "$stripped" ]
+}
+
+scan_script_paths() {
+    local script=$1 ref mapped count=0 root_norm=${ROOT%/}
+    while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        mapped=$ref
+        if [ -n "$root_norm" ] && [[ $ref != "$root_norm"/* ]]; then
+            mapped="${root_norm}${ref}"
+        fi
+        add_dirs_for_path "$mapped"
+        count=$((count + 1))
+        [ "$count" -lt 128 ] || break
+    done < <(
+        head -c 262144 -- "$script" 2>/dev/null \
+            | LC_ALL=C grep -oE '/[A-Za-z0-9._+@%~-]+(/[A-Za-z0-9._+@%~-]+)*' \
+            | head -n 128 \
+            || true
+    )
+}
+
+has_strong_marker() {
+    local dir=$1
+    [ -f "$dir/resources/app.asar" ] && return 0
+    [ -f "$dir/resources/default_app.asar" ] && return 0
+    [ -f "$dir/resources/electron.asar" ] && return 0
+    [ -f "$dir/resources/app/package.json" ] && return 0
+    return 1
+}
+
+has_runtime_marker() {
+    local dir=$1
+    [ -f "$dir/icudtl.dat" ] || return 1
+    if [ ! -f "$dir/chrome_100_percent.pak" ] && [ ! -f "$dir/resources.pak" ]; then
+        return 1
+    fi
+    if [ ! -f "$dir/libffmpeg.so" ] && [ ! -f "$dir/libGLESv2.so" ] \
+        && [ ! -f "$dir/v8_context_snapshot.bin" ] && [ ! -f "$dir/snapshot_blob.bin" ]; then
+        return 1
+    fi
+    return 0
+}
+
+is_electron_install() {
+    local resolved_base=$1 dir
+    for dir in "${CANDIDATE_DIRS[@]+"${CANDIDATE_DIRS[@]}"}"; do
+        if has_strong_marker "$dir"; then
+            verbose "Electron marker (strong) in: $dir"
+            return 0
+        fi
+        if [ "$resolved_base" != "" ] \
+            && ! is_standalone_browser "$resolved_base" \
+            && has_runtime_marker "$dir"; then
+            verbose "Electron marker (runtime bundle) in: $dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+already_wrapped_by_runner() {
+    local file=$1
+    awk -v r="$RUNNER" '
+        /^[[:space:]]*Exec[[:space:]]*=/ && index($0, r) > 0 { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
+process_file() {
+    local file=$1 base cmd cmd_base resolved resolved_base
+    if [ -L "$file" ] || [ ! -f "$file" ]; then
+        verbose "skip not-regular file: $file"
+        return 0
+    fi
+    base=${file##*/}
+    if is_ignored_name "$base"; then
+        verbose "skip ignored: $file"
+        return 0
+    fi
+    if ! parse_desktop_entry "$file"; then
+        verbose "skip non-Application or Terminal entry: $file"
+        return 0
+    fi
+    if [ -z "$DESKTOP_EXEC" ]; then
+        verbose "skip missing Exec=: $file"
+        return 0
+    fi
+    if ! extract_executable "$DESKTOP_EXEC"; then
+        verbose "skip unsupported Exec=: $file"
+        return 0
+    fi
+    cmd=$EXEC_TOKEN
+    cmd_base=${cmd##*/}
+    if is_standalone_browser "$cmd_base"; then
+        verbose "skip standalone browser command: $file"
+        return 0
+    fi
+    if ! resolve_executable "$cmd"; then
+        verbose "skip unresolved executable: $file"
+        return 0
+    fi
+    resolved=$RESOLVED_EXEC
+    resolved_base=${resolved##*/}
+    if is_standalone_browser "$resolved_base"; then
+        verbose "skip standalone browser executable: $file"
+        return 0
+    fi
+
+    CANDIDATE_DIRS=()
+    add_dirs_for_path "$resolved"
+    if is_text_file "$resolved"; then
+        scan_script_paths "$resolved"
+    fi
+    if ! is_electron_install "$resolved_base"; then
+        verbose "skip non-Electron application: $file"
+        return 0
+    fi
+    if already_wrapped_by_runner "$file"; then
+        verbose "already wrapped: $file"
+        return 0
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        info "would wrap: $file"
+        return 0
+    fi
+    if [ "$QUIET" -eq 1 ]; then
+        if ! "$RUNNER" --wrap-desktop --refresh-backup --runner "$RUNNER" "$file" >/dev/null; then
+            warn "failed to wrap: $file"
+            return 1
+        fi
+    else
+        if ! "$RUNNER" --wrap-desktop --refresh-backup --runner "$RUNNER" "$file"; then
+            warn "failed to wrap: $file"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+process_dir() {
+    local dir=$1 file
+    if [ ! -d "$dir" ]; then
+        verbose "skip missing directory: $dir"
+        return 0
+    fi
+    while IFS= read -r -d '' file; do
+        process_file "$file" || RC=1
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.desktop' -print0 2>/dev/null | sort -z)
+}
+
+rollback_dir() {
+    local dir=$1 file bak
+    if [ ! -d "$dir" ]; then
+        verbose "skip missing directory: $dir"
+        return 0
+    fi
+    while IFS= read -r -d '' file; do
+        if [ -L "$file" ] || [ ! -f "$file" ]; then
+            continue
+        fi
+        bak="${file}.u2604-bak"
+        if [ -L "$bak" ] || [ ! -f "$bak" ]; then
+            continue
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            info "would rollback: $file"
+            continue
+        fi
+        if [ "$QUIET" -eq 1 ]; then
+            if ! "$RUNNER" --rollback-desktop "$file" >/dev/null; then
+                warn "failed to rollback: $file"
+                RC=1
+            fi
+        else
+            if ! "$RUNNER" --rollback-desktop "$file"; then
+                warn "failed to rollback: $file"
+                RC=1
+            fi
+        fi
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.desktop' -print0 2>/dev/null | sort -z)
+}
+
+RC=0
+for target_dir in "${TARGET_DIRS[@]+"${TARGET_DIRS[@]}"}"; do
+    if [ "$ROLLBACK_ALL" -eq 1 ]; then
+        rollback_dir "$target_dir"
+    else
+        process_dir "$target_dir"
+    fi
+done
+exit "$RC"

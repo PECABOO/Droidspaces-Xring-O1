@@ -1,0 +1,6 @@
+[Unit]
+Description=Wrap newly installed user Electron .desktop launchers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/u2604-electron-autowrap --user --quiet
