@@ -8,7 +8,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.1 新基线**（`Alhkxsj/mesa` `main@1d45bee2` + 3 个重基 MIT 补丁；`kbase-20261208` 的 12 个补丁中已有 9 个合入上游） |
+| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.1 新基线**（`Alhkxsj/mesa` `main@1d45bee2` + 3 个重基 MIT 补丁 + 3 个 clean-room PanVK 补丁；`kbase-20261208` 的 12 个补丁中已有 9 个合入上游） |
 | [`patches-kbase-20261208/`](patches-kbase-20261208/) | v1.2.0 统一基线（`Alhkxsj/mesa` `main` @ `kbase-20261208` / `d7d33b99` + XRING O1 PanVK/Native Panfrost P0+P1 共 12 个 MIT 补丁） |
 | [`patches/`](patches/) | v1.1.0 早期参考补丁（5 个 MIT 补丁，保留供对照） |
 | [`u2604-gpu-stack`](u2604-gpu-stack) | 容器内 GPU 栈切换命令（`status` / `panvk` / `panfrost` / `bridge`） |
@@ -17,20 +17,23 @@
 
 ---
 
-## 零、`main@1d45bee2` 3 补丁系列（`patches-kbase-20261218/`，v1.2.1）
+## 零、`main@1d45bee2` 6 补丁系列（`patches-kbase-20261218/`，v1.2.1）
 
 上游 [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) 的 `main` 已推进到
 `1d45bee2864986fbcf9d2f89424fd7b57cbf7c52`（`kbase-20261208` 标签随后只指向文档提交）。
 对比 `d7d33b99..1d45bee2` 的 31 个提交后确认：**`patches-kbase-20261208/` 的 12 个补丁中
 有 9 个已合入 / 被上游等价实现覆盖**（`0001` 核心数白名单由 `9016d141`/`3574de86` 的
 `pan_get_model()` 取代；`0002`、`0003`、`0005`、`0006`、`0007`、`0008`、`0009`、`0010`
-分别由 `169825e4`、`a28f2af5` 合入或改进）。因此新基线只需保留 3 个重基后的干净 MIT 补丁：
+分别由 `169825e4`、`a28f2af5` 合入或改进）。因此新基线保留 3 个重基后的干净 MIT 补丁，并叠加 3 个 clean-room PanVK 修正补丁（`0004`–`0006`）：
 
 | 补丁 | 对应旧补丁 | 说明 |
 |---|---|---|
 | `0001-panfrost-kbase-skip-112-byte-CSG_CREATE-probe-on-16-.patch` | 旧 `0004` | 16 核 G925（`PAN_PROD_ID(13, 8, 0)`）自动跳过 `0xc070803a` 112 字节 `CSG_CREATE` 探测，保留 `PANVK_KBASE_CSG_CREATE_1_18=0/1` 覆盖与单元测试 |
 | `0002-xring-o1-export-and-import-kbase-sync_file-fences.patch` | 旧 `0011` | P0：导出/导入 kbase `sync_file` fence（`PANFROST_KBASE_SYNC_FD`，默认启用；`=0` 回退旧路径） |
 | `0003-xring-o1-batch-KCPU-fence-export-widen-non-OOM-fast-.patch` | 旧 `0012` | P1-A：`CQS_WAIT` + `FENCE_SIGNAL` 单 ioctl 批量入队（`PANFROST_KBASE_KCPU_BATCH`，内核不支持自动回落双次入队）；P1-B：非 OOM 快路径放宽至 4096×4096（`PANFROST_KBASE_FAST_BATCH_4K`） |
+| `0004-panvk-emit-fragment-job-for-resolve-only-empty-rende.patch` | — | `CmdEndRendering2KHR` 将活动的 tile-internal resolve 目标视为需要 FBD/fragment job，修复仅 resolve 的空 render pass 不发射 fragment job |
+| `0005-panvk-kbase-gate-VK_EXT_multisampled_render_to_singl.patch` | — | 以 `PANVK_KBASE_MSRTSS`（默认 Android 开、非 Android 关，`=1/0` 覆盖）在 `apiVersion1.4` 上同时门控 `VK_EXT_multisampled_render_to_single_sampled` 扩展与 `multisampledRenderToSingleSampled` 特性，并补齐能力单测 |
+| `0006-panvk-kbase-add-PANVK_KBASE_WLS_PAD-guard-for-small-.patch` | — | 以 `PANVK_KBASE_WLS_PAD` 对 `0 < wls_size <= 4096` 的小型 compute WLS 分配按 `pan_wls_adjust_size(wls_size) * 2` 填充，保持 WLS 缓存键一致 |
 
 作者 / 提交者统一为 `PECABOO <227432649+PECABOO@users.noreply.github.com>`。
 `patches-kbase-20261208/` 保持原样作为 v1.2.0 历史基线，不删除、不改写。
@@ -83,7 +86,7 @@ for p in /path/to/container/panvk/patches-kbase-20261208/*.patch; do
 done
 ```
 
-> v1.2.1 起推荐使用上面的 `main@1d45bee2` + `patches-kbase-20261218/` 3 补丁系列；
+> v1.2.1 起推荐使用上面的 `main@1d45bee2` + `patches-kbase-20261218/` 6 补丁系列；
 > 本节保留用于复现 v1.2.0 基线或对照旧补丁。
 
 ### 2. 构建 PanVK + Zink/kopper 栈（`/opt/u2604-panvk`）
@@ -161,6 +164,8 @@ panfrost-run glxinfo -B
 | `PAN_KMOD_RESTRICT_TO_BACKENDS` | `kbase` | 限制 `pan_kmod` 后端 |
 | `PANVK_KBASE_DRI3_IDLE_FENCE` | `1` | XWayland DRI3/Present 空闲同步围栏 |
 | `PANVK_KBASE_WAIT_WFE` | `0` | 仅设为 `1` 时启用 AArch64 WFE 等待 |
+| `PANVK_KBASE_MSRTSS` | Android `1` / 非 Android `0` | 在 `apiVersion1.4` 上启用 `VK_EXT_multisampled_render_to_single_sampled`；`=1/0` 显式覆盖 |
+| `PANVK_KBASE_WLS_PAD` | Android `0` / 非 Android `1` | 对 `0 < wls_size <= 4096` 的小型 compute WLS 分配填充至 `pan_wls_adjust_size(wls_size) * 2` |
 | `PANFROST_KBASE_SYNC_FD` | `true` | P0 `sync_file` 异步导入导出 |
 | `PANFROST_KBASE_KCPU_BATCH` | `true` | P1-A KCPU 双命令批量入队 |
 | `PANFROST_KBASE_FAST_BATCH_4K` | `true` | P1-B 非 OOM 快路径 4K 阈值 |

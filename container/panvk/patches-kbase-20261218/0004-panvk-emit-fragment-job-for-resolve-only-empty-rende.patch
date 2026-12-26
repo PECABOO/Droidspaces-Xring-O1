@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 26 Dec 2026 17:23:46 +0800
+# Subject: [PATCH 4/6] panvk: emit fragment job for resolve-only empty render passes
+#
+#
+# CmdEndRendering2KHR now treats active tile-internal resolve targets like clear attachments when deciding whether to emit FBDs/fragment job for empty render passes, so resolve-only empty render passes still emit the required fragment job.
+
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+index 9c76a15c..9674165c 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+@@ -12105,14 +12105,19 @@ panvk_per_arch(CmdEndRendering2KHR)(
+       panvk_per_arch(cmd_select_tile_size)(cmdbuf);
+ 
+       const struct pan_fb_load *fb_load = &cmdbuf->state.gfx.render.fb.load;
+-      bool clear = fb_load->z.in_bounds_load == PAN_FB_LOAD_CLEAR ||
+-                   fb_load->s.in_bounds_load == PAN_FB_LOAD_CLEAR;
++      const struct pan_fb_resolve *fb_resolve =
++         &cmdbuf->state.gfx.render.fb.resolve;
++      bool needs_fb_descs =
++         fb_load->z.in_bounds_load == PAN_FB_LOAD_CLEAR ||
++         fb_load->s.in_bounds_load == PAN_FB_LOAD_CLEAR ||
++         fb_resolve->z.iview != NULL || fb_resolve->s.iview != NULL;
+       for (unsigned rt = 0; rt < PAN_MAX_RTS; rt++) {
+-         if (fb_load->rts[rt].in_bounds_load == PAN_FB_LOAD_CLEAR)
+-            clear = true;
++         if (fb_load->rts[rt].in_bounds_load == PAN_FB_LOAD_CLEAR ||
++             fb_resolve->rts[rt].iview != NULL)
++            needs_fb_descs = true;
+       }
+ 
+-      if (clear && !inherits_render_ctx(cmdbuf)) {
++      if (needs_fb_descs && !inherits_render_ctx(cmdbuf)) {
+          bool needs_crc_tiler =
+             (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) &&
+             render_needs_crc_patch(cmdbuf);
