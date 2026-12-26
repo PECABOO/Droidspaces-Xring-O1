@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # test-electron-diag.sh — unit tests for u2604-electron-run and u2604-gpu-diag
 # plus shellcheck / bash -n / privacy redline checks.
@@ -86,6 +87,7 @@ FAKE_APP="$TMP/fake-electron"
 cat > "$FAKE_APP" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$@"
+printf 'ENV:LIBVA_DRIVER_NAME=%s\n' "${LIBVA_DRIVER_NAME-<unset>}"
 EOS
 chmod +x "$FAKE_APP"
 
@@ -135,7 +137,8 @@ assert_contains "app path with spaces works" "$TMP/run-space.out" "--use-angle=v
 assert_contains "app arg with space path works" "$TMP/run-space.out" "--space-arg"
 
 echo "== 1b. GPU compositing opt-in run mode =="
-"$RUN" --gpu-compositing "$FAKE_APP" --gpu-arg > "$TMP/run-gpu-cli.out"
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    "$RUN" --gpu-compositing "$FAKE_APP" --gpu-arg > "$TMP/run-gpu-cli.out"
 for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
          --enable-features=Vulkan,DefaultANGLEVulkan \
          --use-webgpu-adapter=opengles --ignore-gpu-blocklist; do
@@ -144,7 +147,8 @@ done
 assert_not_contains "gpu-compositing replaces wayland ozone" "$TMP/run-gpu-cli.out" "--ozone-platform=wayland"
 assert_contains "gpu-compositing preserves user arg" "$TMP/run-gpu-cli.out" "--gpu-arg"
 
-U2604_ELECTRON_GPU_COMP=1 "$RUN" "$FAKE_APP" --env-arg > "$TMP/run-gpu-env.out"
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_GPU_COMP=1 "$RUN" "$FAKE_APP" --env-arg > "$TMP/run-gpu-env.out"
 for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
          --enable-features=Vulkan,DefaultANGLEVulkan \
          --use-webgpu-adapter=opengles --ignore-gpu-blocklist; do
@@ -152,7 +156,8 @@ for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
 done
 assert_contains "U2604_ELECTRON_GPU_COMP=1 preserves user arg" "$TMP/run-gpu-env.out" "--env-arg"
 
-U2604_ELECTRON_GPU_COMP=yes "$RUN" "$FAKE_APP" > "$TMP/run-gpu-env-yes.out"
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_GPU_COMP=yes "$RUN" "$FAKE_APP" > "$TMP/run-gpu-env-yes.out"
 assert_contains "U2604_ELECTRON_GPU_COMP=yes injects x11" "$TMP/run-gpu-env-yes.out" "--ozone-platform=x11"
 
 U2604_ELECTRON_GPU_COMP=0 "$RUN" "$FAKE_APP" > "$TMP/run-gpu-env0.out"
@@ -160,7 +165,8 @@ assert_contains "U2604_ELECTRON_GPU_COMP=0 keeps wayland default" "$TMP/run-gpu-
 assert_not_contains "U2604_ELECTRON_GPU_COMP=0 omits Vulkan feature" \
     "$TMP/run-gpu-env0.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
 
-"$RUN" --gpu-compositing "$FAKE_APP" \
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    "$RUN" --gpu-compositing "$FAKE_APP" \
     --ozone-platform=wayland --enable-features=Custom > "$TMP/run-gpu-override.out"
 assert_contains "gpu mode honors user --ozone-platform" "$TMP/run-gpu-override.out" "--ozone-platform=wayland"
 assert_not_contains "gpu mode suppresses default x11 when overridden" \
@@ -170,6 +176,85 @@ assert_not_contains "gpu mode suppresses default Vulkan feature when overridden"
     "$TMP/run-gpu-override.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
 assert_ok "gpu mode --ozone-platform not duplicated" \
     test "$(grep -ac '^--ozone-platform=' "$TMP/run-gpu-override.out")" -eq 1
+
+echo "== 1c. VA-API flag selection (T74 Phase 2) =="
+MOCK_SOCK="$TMP/vdec.sock"
+python3 - "$MOCK_SOCK" <<'PY'
+import socket
+import sys
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.close()
+PY
+assert_ok "mock vdec socket created" test -S "$MOCK_SOCK"
+MOCK_DRIVER="$TMP/u2604_drv_video.so"
+printf 'mock u2604 vaapi driver\n' > "$MOCK_DRIVER"
+assert_ok "mock VA-API driver readable" test -r "$MOCK_DRIVER"
+
+env -u LIBVA_DRIVER_NAME -u U2604_ELECTRON_NO_VAAPI \
+    U2604_VDEC_SOCKET="$TMP/missing-vdec.sock" \
+    U2604_VAAPI_DRIVER_SO="$MOCK_DRIVER" \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-vaapi-fallback.out"
+assert_contains "VA-API fallback keeps Vulkan,DefaultANGLEVulkan" \
+    "$TMP/run-vaapi-fallback.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
+assert_not_contains "VA-API fallback omits VulkanFromANGLE" \
+    "$TMP/run-vaapi-fallback.out" "VulkanFromANGLE"
+assert_not_contains "VA-API fallback omits render-node-override" \
+    "$TMP/run-vaapi-fallback.out" "--render-node-override=/dev/dri/card0"
+assert_contains "VA-API fallback does not export LIBVA_DRIVER_NAME" \
+    "$TMP/run-vaapi-fallback.out" "ENV:LIBVA_DRIVER_NAME=<unset>"
+
+env -u LIBVA_DRIVER_NAME -u U2604_ELECTRON_NO_VAAPI \
+    U2604_VDEC_SOCKET="$MOCK_SOCK" \
+    U2604_VAAPI_DRIVER_SO="$TMP/missing-driver.so" \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-vaapi-nodrv.out"
+assert_contains "VA-API fallback when driver missing" \
+    "$TMP/run-vaapi-nodrv.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
+assert_not_contains "VA-API missing driver omits VulkanFromANGLE" \
+    "$TMP/run-vaapi-nodrv.out" "VulkanFromANGLE"
+
+env -u LIBVA_DRIVER_NAME -u U2604_ELECTRON_NO_VAAPI \
+    U2604_VDEC_SOCKET="$MOCK_SOCK" \
+    U2604_VAAPI_DRIVER_SO="$MOCK_DRIVER" \
+    "$RUN" --gpu-compositing "$FAKE_APP" --vaapi-arg \
+    > "$TMP/run-vaapi-active.out"
+for f in --ozone-platform=x11 --use-gl=angle --use-angle=vulkan \
+         --render-node-override=/dev/dri/card0 \
+         --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,VaapiIgnoreDriverChecks,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL \
+         --use-webgpu-adapter=opengles --ignore-gpu-blocklist; do
+    assert_contains "VA-API active injects $f" "$TMP/run-vaapi-active.out" "$f"
+done
+assert_contains "VA-API active exports LIBVA_DRIVER_NAME=u2604" \
+    "$TMP/run-vaapi-active.out" "ENV:LIBVA_DRIVER_NAME=u2604"
+assert_contains "VA-API active preserves user arg" \
+    "$TMP/run-vaapi-active.out" "--vaapi-arg"
+assert_ok "VA-API active does not use plain GPU feature list" \
+    test "$(grep -ac '^--enable-features=Vulkan,DefaultANGLEVulkan$' "$TMP/run-vaapi-active.out")" -eq 0
+
+LIBVA_DRIVER_NAME=custom \
+    U2604_ELECTRON_NO_VAAPI=0 \
+    U2604_VDEC_SOCKET="$MOCK_SOCK" \
+    U2604_VAAPI_DRIVER_SO="$MOCK_DRIVER" \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-vaapi-preserve.out"
+assert_contains "VA-API active preserves custom LIBVA_DRIVER_NAME" \
+    "$TMP/run-vaapi-preserve.out" "ENV:LIBVA_DRIVER_NAME=custom"
+
+env -u LIBVA_DRIVER_NAME \
+    U2604_ELECTRON_NO_VAAPI=1 \
+    U2604_VDEC_SOCKET="$MOCK_SOCK" \
+    U2604_VAAPI_DRIVER_SO="$MOCK_DRIVER" \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-vaapi-disabled.out"
+assert_contains "U2604_ELECTRON_NO_VAAPI=1 falls back to Vulkan,DefaultANGLEVulkan" \
+    "$TMP/run-vaapi-disabled.out" "--enable-features=Vulkan,DefaultANGLEVulkan"
+assert_not_contains "NO_VAAPI omits VulkanFromANGLE" \
+    "$TMP/run-vaapi-disabled.out" "VulkanFromANGLE"
+assert_not_contains "NO_VAAPI omits render-node-override" \
+    "$TMP/run-vaapi-disabled.out" "--render-node-override=/dev/dri/card0"
+assert_not_contains "NO_VAAPI omits AcceleratedVideoDecodeLinuxGL" \
+    "$TMP/run-vaapi-disabled.out" "AcceleratedVideoDecodeLinuxGL"
+assert_contains "NO_VAAPI does not export LIBVA_DRIVER_NAME" \
+    "$TMP/run-vaapi-disabled.out" "ENV:LIBVA_DRIVER_NAME=<unset>"
 
 echo "== 2. desktop Exec wrapping and rollback =="
 DESK="$TMP/test-electron.desktop"

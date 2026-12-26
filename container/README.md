@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: LicenseRef-MITNC-1.0 -->
 # container/ — 容器内（Ubuntu 26.04）GPU / 桌面 / 键鼠 / 功耗 / 性能 / Wine 栈
 
-容器内核心技术栈：**Mali 图形**（Mesa `main@1d45bee2` 3 补丁 / 历史 `kbase-20261208` + `xwayland-kbase v1.2.0` 及加固补丁 + `libgbm` shim）、**GNOME 50 + `mutter-anland` 主线桌面**（及早期 `niri-anland` 对比路线）、**键鼠桥接**（`input-bridges`，含三指手势重构）、**T22 省电闭环**（`powersave`）、**T35 性能裁剪**（`perf-trim`）、**T26 本地内核模块编译**（`kbuild-tools`）、**桌面系统配置与自研 `@u2604` 扩展**（`desktop-config`、`gnome-extensions`）、**平板 UX 润色**（`tablet-ux`）以及 **Wine + DXVK + 原生 ARM64 Steam**。
+容器内核心技术栈：**Mali 图形**（Mesa `main@1d45bee2` 3 补丁 / 历史 `kbase-20261208` + `xwayland-kbase v1.2.0` 及加固补丁 + `libgbm` shim）、**GNOME 50 + `mutter-anland` 主线桌面**（及早期 `niri-anland` 对比路线）、**键鼠桥接**（`input-bridges`，含三指手势重构）、**T22 省电闭环**（`powersave`）、**T35 性能裁剪**（`perf-trim`）、**T26 本地内核模块编译**（`kbuild-tools`）、**T74 Phase 2 VA-API 硬解**（`vaapi-vdec`）、**桌面系统配置与自研 `@u2604` 扩展**（`desktop-config`、`gnome-extensions`）、**平板 UX 润色**（`tablet-ux`）以及 **Wine + DXVK + 原生 ARM64 Steam**。
 
 ```text
 container/
@@ -16,6 +17,7 @@ container/
 ├── powersave/                              # T22 亮熄屏省电闭环守护、CLI、devfreq 钩子与单测（见 powersave/README.md）
 ├── perf-trim/                              # T35 RAM/CPU/GPU 裁剪套件与只读采样器（见 perf-trim/README.md）
 ├── kbuild-tools/                           # T26 平板本地 ARM64 模块编译与 kCFI 审计（见 kbuild-tools/README.md）
+├── vaapi-vdec/                             # T74 Phase 2 纯用户态 VA-API 1.23 驱动 + render-node 垫片（见 vaapi-vdec/README.md）
 ├── desktop-config/                         # 会话入口、PipeWire 48kHz、PAM、udev、Chromium、fstrim、音量同步、electron-run、gpu-diag
 ├── gnome-extensions/                       # 自研 GNOME Shell 50 扩展（android-brightness / clock-left / snappy-swipe / caps-lock LED）
 ├── tablet-ux/                              # 小米平板 5/6/6S Pro/7/8 Pro 可回滚 UX 润色脚本（见其 README.md）
@@ -28,6 +30,7 @@ container/
 ## 0. 组件速览
 
 - **GPU / Xwayland**：[`panvk/README.md`](panvk/README.md)（`main@1d45bee2` + `patches-kbase-20261218/` 3 个 MIT 补丁；`u2604-gpu-stack`）、[`xwayland/README.md`](xwayland/README.md)（`xwayland-kbase v1.2.0` + 2 个审计加固补丁 + GNOME `Xwayland` 包装）以及 [`mutter-anland/README.md`](mutter-anland/README.md)。
+- **VA-API 硬解**：[`vaapi-vdec/README.md`](vaapi-vdec/README.md)（T74 Phase 2 纯用户态 VA-API 1.23 驱动 + `/dev/dma_heap/system` 持久预导出 + 可选 DRM render-node `LD_PRELOAD` 垫片；含构建/测试与实机数据）。
 - **输入 / 功耗 / 性能 / 系统配置 / 升级**：[`input-bridges/README.md`](input-bridges/README.md)、[`powersave/README.md`](powersave/README.md)、[`perf-trim/README.md`](perf-trim/README.md)、[`desktop-config/README.md`](desktop-config/README.md)、[`gnome-extensions/README.md`](gnome-extensions/README.md)、[`tablet-ux/README.md`](tablet-ux/README.md) 与 [`upgrade/README-UPGRADE.md`](upgrade/README-UPGRADE.md)。
 - **外设构建与 Wine**：[`kbuild-tools/README.md`](kbuild-tools/README.md)、[`wine/BUILD-DXVK-BOX64.md`](wine/BUILD-DXVK-BOX64.md) 与 [`wine/t14-polish/README.md`](wine/t14-polish/README.md)（72 项离线测试）。
 
@@ -80,6 +83,7 @@ legacy `niri-anland` 对比路线（可选）：以桌面用户（非 root）运
   sudo u2604-perf-trim.sh --rollback --restart-desktop   # 可选 --disable-animations / --keep-eager-xwayland（默认保留动画）
   ```
 - **Electron / 诊断**（[`desktop-config/README.md`](desktop-config/README.md)）：`u2604-electron-run` 注入纯 ANGLE → Vulkan → PanVK 参数（`U2604_ELECTRON_SAFE=1` 追加保守开关；`--print-command` 仅预览；`--wrap-desktop`/`--rollback-desktop` 带 `.u2604-bak` 幂等包装 `.desktop`）；`u2604-gpu-diag -o /tmp/u2604-gpu-diag.tar.gz` 输出 `0600` 只读脱敏诊断包。详见 [`../docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](../docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)。
+- **T74 Phase 2 VA-API 硬解**（[`vaapi-vdec/README.md`](vaapi-vdec/README.md)）：`u2604_drv_video.so` 经宿主 `u2604-vdecd`（由 `u2604-host-gate.sh` 随容器启停）零拷贝下发 NV12 DMA-BUF；`/dev/dma_heap/system` 持久预导出适配 Chromium/Electron 45，`ffmpeg`/`mpv` 走解码后零拷贝；覆盖 H.264 VUI zero-reorder + crop、HEVC H.265 §7.3.6.1 inline-RPS 重写、VP9 透传与 AV1 Sequence Header OBU 合成。`u2604-electron-run --gpu-compositing` 在 `/opt/mb-sock/vdec.sock` 与驱动就绪时注入 `--render-node-override=/dev/dri/card0`、`VulkanFromANGLE`、`AcceleratedVideoDecodeLinuxGL`、`AcceleratedVideoDecodeLinuxZeroCopyGL`（`U2604_ELECTRON_NO_VAAPI=1` 回退普通 GPU 合成；`/etc/profile.d/u2604-vaapi.sh` 导出 `LIBVA_DRIVER_NAME=u2604`）。真机实测：`ffmpeg` H.264 1080p / HEVC 4K `PSNR=inf`，Bilibili Electron 45 4K60 H.264 CPU -43.2% / RAM -76.7%，4K120 HEVC ~118 FPS / 95 MB RAM，1080p60/4K60/VP9 0 dropped frames，SMPTE 彩条目视正确。
 - **三指触控板与平板 UX（Wave B2）**：宿主 `u2604-touchpad-grabd.c` 经协议头 `u2604_tp_{proto,raw,mt,3fg,xlate}.h` 向容器桥 `u2604-touchpad-bridge.c` 发送原始 MT 槽位质心帧，抓取/接入使用私有探针 fd、≤300 ms 中性态门控与 drain（修复 Stop→Start 后轻点变右键及 1/2 指失效），桥在移除 libinput 设备前先恢复 absinfo 分辨率；桥接按几何推导 GNOME 手势单位（默认 `GAIN=2.5`、`SENSITIVITY_X/Y=1.0`），`snappy-swipe@u2604` 扩展/schema 以 `touchpad-speed=0.4` 抵消增益得到 1:1 全行程进度，默认 `settle-ms=300` + `enable-animations=true`；`u2604-tablet-ux-polish.sh` 负责字体/Chromium/触控板与动画配置对账/dconf/书签并支持 `--rollback`。键鼠桥同时提供 Xiaomi Keyboard 物理 Caps Lock LED 双向同步（`/dev/nanodev0` 66 字节 Nanosic 帧 + `capslock-led@u2604` 扩展）。`ubuntu2604-desktop-session` 与 `panvk-run` / `panfrost-run` 默认设置 `PANVK_KBASE_MTK_PROFILE=off` 等 MTK-only 探测关闭开关。
 - **Droidspaces v7.6.0 容器侧**：运行 `u2604-v760-preflight.sh` 只读检查；`xring-card0.sh` 软失败并在 `devtmpfs=0` 时补建设备节点；宿主侧迁移/预检见 [`../host/README.md`](../host/README.md)，保持 `unprivileged=0`、`bind_mounts` 无选项、`enable_pulseaudio=0`。
 

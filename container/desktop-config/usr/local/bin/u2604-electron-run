@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 #
 # u2604-electron-run — universal Electron GPU-path wrapper for Droidspaces-Xring-O1
 #
@@ -23,10 +24,21 @@
 #   --use-webgpu-adapter=opengles
 #   --ignore-gpu-blocklist
 #
+# When the T74 Phase 2 host vdec socket and the container u2604 VA-API driver
+# are both present (and U2604_ELECTRON_NO_VAAPI is not truthy), GPU-compositing
+# mode uses the live-verified VA-API flag set instead:
+#
+#   --render-node-override=/dev/dri/card0
+#   --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,VaapiIgnoreDriverChecks,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
+#
+# and run mode exports LIBVA_DRIVER_NAME=u2604 when it is unset.
+#
 # Escape hatch:
 #   U2604_ELECTRON_SAFE=1
 #     Also injects --disable-partial-raster --disable-gpu-rasterization
 #     (keeps GPU compositing, disables GPU raster / partial raster).
+#   U2604_ELECTRON_NO_VAAPI=1
+#     Disables VA-API flag selection and falls back to plain GPU compositing.
 #
 # User-supplied switches with the same key override the wrapper defaults
 # (e.g. passing --use-angle=gl skips the default --use-angle=vulkan).
@@ -44,10 +56,14 @@
 # verbatim.
 #
 # Environment:
-#   U2604_ELECTRON_SAFE=1        enable safe mode flags (truthy: 1/true/yes/on)
-#   U2604_ELECTRON_GPU_COMP=1    opt-in XWayland + Vulkan GPU compositing
-#   U2604_ELECTRON_RUN_PATH      runner path used by --wrap-desktop
-#                                (default: /usr/local/bin/u2604-electron-run)
+#   U2604_ELECTRON_SAFE=1         enable safe mode flags (truthy: 1/true/yes/on)
+#   U2604_ELECTRON_GPU_COMP=1     opt-in XWayland + Vulkan GPU compositing
+#   U2604_ELECTRON_NO_VAAPI=1     disable u2604 VA-API flags (GPU fallback)
+#   U2604_VDEC_SOCKET             host vdec socket (default: /opt/mb-sock/vdec.sock)
+#   U2604_VAAPI_DRIVER_SO         u2604 VA-API driver path (default:
+#                                 /usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so)
+#   U2604_ELECTRON_RUN_PATH       runner path used by --wrap-desktop
+#                                 (default: /usr/local/bin/u2604-electron-run)
 
 set -euo pipefail
 
@@ -64,6 +80,16 @@ GPU_COMPOSITING_FLAGS=(
     --use-gl=angle
     --use-angle=vulkan
     --enable-features=Vulkan,DefaultANGLEVulkan
+    --use-webgpu-adapter=opengles
+    --ignore-gpu-blocklist
+)
+# shellcheck disable=SC2054  # Chromium --enable-features list uses commas
+GPU_COMPOSITING_VAAPI_FLAGS=(
+    --ozone-platform=x11
+    --use-gl=angle
+    --use-angle=vulkan
+    --render-node-override=/dev/dri/card0
+    --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,VaapiIgnoreDriverChecks,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
     --use-webgpu-adapter=opengles
     --ignore-gpu-blocklist
 )
@@ -90,9 +116,13 @@ Desktop helper:
   u2604-electron-run --rollback-desktop FILE...
 
 Environment:
-  U2604_ELECTRON_SAFE=1      add --disable-partial-raster --disable-gpu-rasterization
-  U2604_ELECTRON_GPU_COMP=1  opt-in XWayland + ANGLE/Skia Vulkan GPU compositing
-  U2604_ELECTRON_RUN_PATH    default runner path for --wrap-desktop
+  U2604_ELECTRON_SAFE=1       add --disable-partial-raster --disable-gpu-rasterization
+  U2604_ELECTRON_GPU_COMP=1   opt-in XWayland + ANGLE/Skia Vulkan GPU compositing
+  U2604_ELECTRON_NO_VAAPI=1   disable u2604 VA-API flags (GPU fallback)
+  U2604_VDEC_SOCKET=PATH      host vdec socket (default: /opt/mb-sock/vdec.sock)
+  U2604_VAAPI_DRIVER_SO=PATH  u2604 VA-API driver path
+                              (default: /usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so)
+  U2604_ELECTRON_RUN_PATH     default runner path for --wrap-desktop
 EOF
 }
 
@@ -127,10 +157,18 @@ has_switch() {
 # ---------------------------------------------------------------- run mode
 build_flags() {
     FLAGS=()
+    VAAPI_ACTIVE=0
     local f key
     local -a active_flags=("${DEFAULT_FLAGS[@]}")
     if [ "$GPU_COMPOSITING" -eq 1 ]; then
-        active_flags=("${GPU_COMPOSITING_FLAGS[@]}")
+        if ! truthy "${U2604_ELECTRON_NO_VAAPI:-}" \
+           && [ -S "${U2604_VDEC_SOCKET:-/opt/mb-sock/vdec.sock}" ] \
+           && [ -r "${U2604_VAAPI_DRIVER_SO:-/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so}" ]; then
+            active_flags=("${GPU_COMPOSITING_VAAPI_FLAGS[@]}")
+            VAAPI_ACTIVE=1
+        else
+            active_flags=("${GPU_COMPOSITING_FLAGS[@]}")
+        fi
     fi
     for f in "${active_flags[@]}"; do
         key=${f%%=*}
@@ -162,6 +200,9 @@ run_mode() {
         fi
         printf '\n'
         return 0
+    fi
+    if [ "$VAAPI_ACTIVE" -eq 1 ] && [ -z "${LIBVA_DRIVER_NAME:-}" ]; then
+        export LIBVA_DRIVER_NAME=u2604
     fi
     exec "$app" ${FLAGS[@]+"${FLAGS[@]}"} "$@"
 }
@@ -487,6 +528,7 @@ rollback_desktop_file() {
 }
 
 GPU_COMPOSITING=0
+VAAPI_ACTIVE=0
 if truthy "${U2604_ELECTRON_GPU_COMP:-}"; then
     GPU_COMPOSITING=1
 fi

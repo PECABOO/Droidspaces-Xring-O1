@@ -3,7 +3,7 @@
 # u2604-host-gate.sh -- container-lifecycle gate for the host daemons.
 #
 # While ubuntu2604 is NOT running there is no reason for the keyboard,
-# touchpad, brightness, powersave, GPU-boost, display-socket or VPN-sync
+# touchpad, brightness, powersave, GPU-boost, display-socket, video-decode or VPN-sync
 # daemons to be resident: they only waste CPU, battery and /proc read
 # traffic.  This single lightweight gate replaces them at boot:
 #
@@ -179,6 +179,8 @@ socket_owner_alive() {
             _so_pat=u2604-brightnessd; _so_pf=brightness.pid ;;
         mali.sock)
             _so_pat=u2604-mali-bridge; _so_pf=server.pid ;;
+        vdec.sock)
+            _so_pat=u2604-vdecd; _so_pf=vdec.pid ;;
     esac
     if [ -n "$_so_pat" ]; then
         _so_pid=$(cat "$PERSIST/$_so_pf" 2>/dev/null)
@@ -205,7 +207,7 @@ socket_owner_alive() {
 
 clean_stale_sockets() {
     for _cs in touchpad.sock touchpad-ctl.sock kbd.sock kbd-ctl.sock \
-               brightness.sock mali.sock kbd-caps.sock; do
+               brightness.sock mali.sock kbd-caps.sock vdec.sock; do
         if [ -S "$SOCK_DIR/$_cs" ]; then
             socket_owner_alive "$_cs" && continue
             rm -f "$SOCK_DIR/$_cs" 2>/dev/null
@@ -350,6 +352,7 @@ stop_desktop_daemons() {
     stop_pidfile "anland-sock-watch.sh" anland-sock-watch.pid
     stop_pidfile "u2604-mali-host/supervisor.sh" sup.pid
     stop_pidfile "u2604-mali-bridge" server.pid
+    stop_pidfile "u2604-vdecd" vdec.pid
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
@@ -415,6 +418,21 @@ start_desktop_daemons() {
         start_guarded "u2604-powersave-watch.sh" \
                       "u2604-powersave-watch.sh" \
                       "u2604-powersave-watch.pid"
+    if [ -x "$PERSIST/u2604-vdecd" ] && \
+       [ ! -e "$PERSIST/no-vdec" ]; then
+        _vd_pid=$(cat "$PERSIST/vdec.pid" 2>/dev/null)
+        case "$_vd_pid" in
+            ''|*[!0-9]*) _vd_pid="" ;;
+        esac
+        if [ -z "$_vd_pid" ] || [ ! -d "/proc/$_vd_pid" ] || \
+           ! grep -q "u2604-vdecd" "/proc/$_vd_pid/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/u2604-vdecd" \
+                --socket "$SOCK_DIR/vdec.sock" \
+                --pidfile "$PERSIST/vdec.pid" \
+                --allow-uid 0,1000 \
+                </dev/null >/dev/null 2>&1 &
+        fi
+    fi
 
     # Belt-and-braces: a stale STOPMARK from an interrupted stop must never
     # prevent the watchdog/supervisor we are about to launch from working.
