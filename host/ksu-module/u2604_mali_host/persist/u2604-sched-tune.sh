@@ -521,7 +521,7 @@ thermal_hot() {
     [ "$THERMAL_GUARD" = "1" ] && return 0
     int_ge "$THERMAL_SHELL" 49000 && return 0
     int_ge "$THERMAL_BOARD" 47000 && return 0
-    int_ge "$THERMAL_SOC" 75000 && return 0
+    int_ge "$THERMAL_SOC" 92000 && return 0
     int_ge "$THERMAL_BATT" 410 && return 0
     return 1
 }
@@ -529,21 +529,21 @@ thermal_hot() {
 thermal_warm() {
     int_ge "$THERMAL_SHELL" 45000 && return 0
     int_ge "$THERMAL_BOARD" 43000 && return 0
-    int_ge "$THERMAL_SOC" 70000 && return 0
+    int_ge "$THERMAL_SOC" 86000 && return 0
     return 1
 }
 
 thermal_warm_cool() {
     int_lt "$THERMAL_SHELL" 42000 || return 1
     int_lt "$THERMAL_BOARD" 40000 || return 1
-    int_lt "$THERMAL_SOC" 66000 || return 1
+    int_lt "$THERMAL_SOC" 80000 || return 1
     return 0
 }
 
 thermal_cooldown_recover() {
     int_lt "$THERMAL_SHELL" 43000 || return 1
     int_lt "$THERMAL_BOARD" 41000 || return 1
-    int_lt "$THERMAL_SOC" 70000 || return 1
+    int_lt "$THERMAL_SOC" 86000 || return 1
     int_lt "$THERMAL_BATT" 400 || return 1
     [ "$THERMAL_GUARD" != "1" ] || return 1
     return 0

@@ -362,13 +362,32 @@ set_board 43000
 run_sched --eval
 check_eq "thermal: board 43C triggers warm step-down" "$(tier)" "balanced"
 set_board 33000
-set_soc 70000
+
+# SoC warm threshold (86C) / recovery hysteresis (80C).
+reset_case
+run_sched --apply perf
+set_soc 86000
 run_sched --eval
-check_eq "thermal: soc 70C keeps/enters warm balanced" "$(tier)" "balanced"
-set_soc 33000
-set_shell 41000
+check_eq "thermal: soc 86C boundary triggers warm balanced" "$(tier)" "balanced"
+check_balanced "thermal soc 86C stepdown" 1728000
+set_soc 80000
 run_sched --eval
-check_eq "thermal: cool return to perf" "$(tier)" "perf"
+check_eq "thermal: soc 80C boundary holds balanced hysteresis" "$(tier)" "balanced"
+set_soc 79999
+run_sched --eval
+check_eq "thermal: soc 79.999C recovers balanced -> perf" "$(tier)" "perf"
+check_perf "thermal soc recover"
+
+# Cool chassis with soc 85C must not prematurely step down/cooldown.
+reset_case
+run_sched --apply perf
+set_shell 35000
+set_board 38000
+set_soc 85000
+set_batt 349
+run_sched --eval
+check_eq "thermal: soc 85C with cool chassis stays perf" "$(tier)" "perf"
+check_perf "thermal soc 85C cool chassis"
 
 # 6. hot cooldown triggers, hysteresis and recovery.
 hot_trigger_case() { # <desc> <shell> <soc> <batt> <guard>
@@ -387,10 +406,18 @@ hot_trigger_case() { # <desc> <shell> <soc> <batt> <guard>
 }
 
 hot_trigger_case "shell 49C" 49000 33000 320 "thermal_guard=0"
-hot_trigger_case "soc 75C" 33000 75000 320 "thermal_guard=0"
+hot_trigger_case "soc 92C" 33000 92000 320 "thermal_guard=0"
 hot_trigger_case "battery 41.0C" 33000 33000 410 "thermal_guard=0"
 hot_trigger_case "thermal_guard=1" 33000 33000 320 "thermal_guard=1"
 hot_trigger_case "THERMAL_COOLDOWN" 33000 33000 320 "THERMAL_COOLDOWN"
+
+# SoC below 92C hot boundary stays warm balanced (never cooldown).
+reset_case
+run_sched --apply perf
+set_soc 91999
+run_sched --eval
+check_eq "thermal: soc 91.999C below hot threshold stays balanced not cooldown" "$(tier)" "balanced"
+check_balanced "thermal soc below hot" 1728000
 
 # Battery 41.0C trigger had board 33000? hot trigger overlays board only via
 # default; board 47C case needs board temp set, so run that one explicitly.
@@ -405,7 +432,7 @@ run_sched --eval
 check_eq "cooldown: cools back below recovery thresholds -> perf" "$(tier)" "perf"
 check_perf "cooldown recovery"
 
-# Hysteresis: hot at 49C, hold at 44C, recover only below 43/41/70/40C.
+# Hysteresis: hot at 49C, hold at 44C, recover only below 43/41/86/40C.
 reset_case
 run_sched --apply perf
 set_shell 49000
@@ -421,11 +448,33 @@ run_sched --eval
 check_eq "hysteresis: 43C (boundary) still holds cooldown" "$(tier)" "cooldown"
 set_shell 42000
 set_board 40000
-set_soc 69000
+set_soc 86000
 set_batt 390
 run_sched --eval
-check_eq "hysteresis: below 43/41/70/40 recovers to perf" "$(tier)" "perf"
+check_eq "hysteresis: soc 86C boundary still holds cooldown" "$(tier)" "cooldown"
+check_stock "hysteresis soc 86C hold"
+set_soc 85999
+run_sched --eval
+check_eq "hysteresis: below 43/41/86/40 recovers to perf" "$(tier)" "perf"
 check_perf "hysteresis recover"
+
+# SoC hot hysteresis: 92C enters cooldown, 90/86C hold, below 86C recovers.
+reset_case
+run_sched --apply perf
+set_soc 92000
+run_sched --eval
+check_eq "soc hot hysteresis: 92C enters cooldown" "$(tier)" "cooldown"
+check_stock "soc hot hysteresis enter"
+set_soc 90000
+run_sched --eval
+check_eq "soc hot hysteresis: 90C holds cooldown" "$(tier)" "cooldown"
+set_soc 86000
+run_sched --eval
+check_eq "soc hot hysteresis: 86C boundary holds cooldown" "$(tier)" "cooldown"
+set_soc 85999
+run_sched --eval
+check_eq "soc hot hysteresis: below 86C recovers to perf" "$(tier)" "perf"
+check_perf "soc hot hysteresis recover"
 
 reset_case
 run_sched --apply perf
