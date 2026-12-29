@@ -128,7 +128,9 @@ FPS_LOCK_ENABLE=${U2604_PS_FPS_LOCK_ENABLE:-1}
 FPS_LOCK_SCRIPT=${U2604_PS_FPS_LOCK_SCRIPT:-$PERSIST/u2604-fps-lock.sh}
 FPS_LOCK_HZ=${U2604_PS_FPS_LOCK_HZ:-120}
 FPS_LOCK_NO_SENTINEL=${U2604_PS_FPS_LOCK_NO_SENTINEL:-$PERSIST/no-fps-lock}
+FPS_UNLOCK_GRACE=${U2604_PS_FPS_UNLOCK_GRACE:-3}
 _fps_lock_state=unknown
+_fps_lost_since=""
 
 # T57 foreground-only top-app scheduling opt-out.
 TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
@@ -162,6 +164,7 @@ HB_EVERY=$(num_or "$HB_EVERY" 10)
 PID_RESCAN=$(num_or "$PID_RESCAN" 10)
 TOPAPP_RESCAN_EVERY=$(num_or "$TOPAPP_RESCAN_EVERY" 15)
 SCHED_EVAL_EVERY=$(num_or "$SCHED_EVAL_EVERY" 5)
+FPS_UNLOCK_GRACE=$(num_or "$FPS_UNLOCK_GRACE" 3)
 [ "$POLL" -ge 1 ] || POLL=1
 # SAVER_POLL must be a positive decimal; anything else falls back to 0.25.
 case "$SAVER_POLL" in
@@ -172,6 +175,7 @@ esac
 [ "$TOPAPP_RESCAN_EVERY" -ge 1 ] || TOPAPP_RESCAN_EVERY=15
 [ "$HB_EVERY" -ge 1 ] || HB_EVERY=1
 [ "$SCHED_EVAL_EVERY" -ge 1 ] || SCHED_EVAL_EVERY=5
+[ "$FPS_UNLOCK_GRACE" -ge 0 ] || FPS_UNLOCK_GRACE=3
 umask 022
 mkdir -p "$PERSIST" "$RUN_DIR" 2>/dev/null
 chmod 0700 "$RUN_DIR" 2>/dev/null
@@ -815,6 +819,24 @@ anland_fg() {
     return 1
 }
 
+# anland_visible: 1 when any consumer process is visible (0 == top-app,
+# 100..102 == HyperOS floating window, <= 200 == perceptible overlay),
+# excluding true background (700/900).
+anland_visible() {
+    [ -n "$_pids" ] || return 1
+    # shellcheck disable=SC2086  # deliberate word splitting: a pid list
+    for _av_p in $_pids; do
+        [ -d "$PROC/$_av_p" ] || continue
+        _av_o=""
+        read -r _av_o < "$PROC/$_av_p/oom_score_adj" 2>/dev/null
+        case "$_av_o" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$_av_o" -le 200 ] && return 0
+    done
+    return 1
+}
+
 # --- lifecycle -------------------------------------------------------------
 
 STOP=0
@@ -950,6 +972,7 @@ while [ "$STOP" = "0" ]; do
     # Screen-off fast path: unlock immediately even while already in saver
     # steady state, then the low-overhead loop below costs zero forks.
     if [ "$_screen" = "0" ]; then
+        _fps_lost_since=""
         [ "$_fps_lock_state" = "0" ] || fps_lock_set 0 screen_off
         topapp_sched_set 0 screen_off
     fi
@@ -978,6 +1001,11 @@ while [ "$STOP" = "0" ]; do
         _next_scan_at=0
     fi
 
+    _vis=0
+    if [ "$_fg" = "1" ] || { [ "$_screen" = "1" ] && [ -n "$_pids" ] && anland_visible; }; then
+        _vis=1
+    fi
+
     _idle_for=0
     if [ "$_screen" = "1" ] && [ "$_fg" = "1" ]; then
         # Interactive: the idle clock is fully reset, and recovery is immediate
@@ -985,6 +1013,12 @@ while [ "$STOP" = "0" ]; do
         _idle_since=0
         _want=active
         _reason=foreground
+    elif [ "$_screen" = "1" ] && [ "$_vis" = "1" ]; then
+        # Visible behind a HyperOS freeform window / overlay (oom_score_adj <= 200):
+        # keep the desktop active so GPU/power profiles are not throttled mid-session.
+        _idle_since=0
+        _want=active
+        _reason=visible_overlay
     else
         [ "$_idle_since" = "0" ] && _idle_since=$_now
         _idle_for=$((_now - _idle_since))
@@ -1009,15 +1043,46 @@ while [ "$STOP" = "0" ]; do
         fi
     fi
 
-    # Lock 120 Hz only on screen-on + Anland foreground; immediately unlock on
-    # any other condition (screen off handled above, background/opt-out here).
+    # Lock 120 Hz on screen-on + Anland foreground. While already locked, keep
+    # the lock as long as Anland stays visible (e.g. HyperOS floating window
+    # oom_score_adj <= 200) to avoid 120->60->120 mode thrash; wait for
+    # FPS_UNLOCK_GRACE seconds after visibility is lost before unlocking.
+    # Screen-off, opt-out sentinels and watcher exit always unlock immediately.
     _fps_want=0
     _fps_reason=background
-    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] \
+    if [ "$_screen" = "1" ] \
        && [ ! -e "$FPS_LOCK_NO_SENTINEL" ] \
        && [ ! -e "$DISABLE_LOCAL" ] && [ ! -e "$DISABLE_SHARED" ]; then
-        _fps_want=1
-        _fps_reason=screen_on_anland_fg
+        if [ "$_fg" = "1" ]; then
+            _fps_lost_since=""
+            _fps_want=1
+            _fps_reason=screen_on_anland_fg
+        elif [ "$_fps_lock_state" = "1" ]; then
+            if anland_visible; then
+                _fps_lost_since=""
+                _fps_want=1
+                _fps_reason=screen_on_anland_visible
+            else
+                [ -n "$_fps_lost_since" ] || _fps_lost_since=$_now
+                _fps_lost_for=$((_now - _fps_lost_since))
+                [ "$_fps_lost_for" -ge 0 ] || _fps_lost_for=0
+                if [ "$_fps_lost_for" -lt "$FPS_UNLOCK_GRACE" ]; then
+                    _fps_want=1
+                    _fps_reason=grace
+                else
+                    _fps_lost_since=""
+                fi
+            fi
+        else
+            _fps_lost_since=""
+        fi
+    else
+        _fps_lost_since=""
+        if [ "$_screen" = "0" ]; then
+            _fps_reason=screen_off
+        elif [ -e "$FPS_LOCK_NO_SENTINEL" ] || [ -e "$DISABLE_LOCAL" ] || [ -e "$DISABLE_SHARED" ]; then
+            _fps_reason=disabled
+        fi
     fi
     fps_lock_set "$_fps_want" "$_fps_reason"
 

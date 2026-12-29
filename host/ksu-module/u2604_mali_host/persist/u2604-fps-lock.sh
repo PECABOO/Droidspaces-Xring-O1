@@ -121,21 +121,22 @@ select_mode() {
     '
 }
 
-# Pick a mode with maximum refresh-rate distance from current fps.
+# Pick a non-identical mode closest in refresh rate to current fps to minimize
+# panel mode-switch jump (e.g. 120 Hz -> 90 Hz instead of 120 Hz -> 60 Hz).
 pick_other_mode() {
     printf '%s\n' "$1" | awk -v cur="$2" '
-        BEGIN { best_diff = -1; best = "" }
+        BEGIN { best_diff = 999999; best = "" }
         {
             sf = $1; w = $2; h = $3; fps = $4
             diff = fps - cur
             if (diff < 0) diff = -diff
-            if (diff > best_diff) {
+            if (diff > 0.5 && diff < best_diff) {
                 best_diff = diff
                 best = sf " " w " " h " " fps
             }
         }
         END {
-            if (best != "" && best_diff > 0.5) print best
+            if (best != "") print best
         }
     '
 }

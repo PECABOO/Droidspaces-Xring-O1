@@ -62,6 +62,12 @@ ls -l /data/adb/modules/u2604_mali_host/post-fs-data.sh   # 期望 0755
 su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'
 ```
 
+### HyperOS 小窗 / 实体键盘输入偶发黑屏一瞬（`3200×2136 ↔ 3200×2135`）
+
+- **现象**：在容器全屏上方打开 HyperOS 小窗（如微信），在小窗内切换页面或使用实体键盘打字时，底层容器画面偶发黑屏 1–2 秒后恢复。
+- **根因**：HyperOS 在小窗唤起/收起 `VRI-InputMethod` 时会向底层 Anland 下发 1 px 的 `IME bottom inset`；Anland 默认开启「软键盘弹出时抬升桌面」（`keyboard_floating=false`），导致 `SurfaceView` 在 `3200×2136` 与 `3200×2135` 间反复跳变并触发整链路断开重连。
+- **修复**：在 **Anland 设置 → Keyboard & Keys → Virtual Keyboard** 中关闭 **`Raise desktop when soft keyboard opens`**（对应 `anland_settings.xml` 写入 `<boolean name="keyboard_floating" value="true" />`），即可永久锁定 `bottomMargin = 0`，不再触发 1 px 重连黑屏。
+
 ### 社区报障模板
 
 提交 issue 时请复制以下模板，**必须附原生截图**（GNOME Print-Screen 或 `gnome-screenshot`）；手机拍屏无法量出 16/32 px 周期。

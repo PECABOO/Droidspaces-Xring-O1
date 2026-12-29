@@ -933,6 +933,63 @@ check "T57: touchpad bridge service sets Nice=-5" \
 check "T57: touchpad bridge ExecStart preserved" \
       "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'ExecStart=/usr/local/bin/u2604-touchpad-bridge' && echo 1 || echo 0)"
 
+printf '\n== HyperOS floating-window fps-lock visibility & grace verification ==\n'
+
+# V. anland_visible() keeps fps-lock held for oom_score_adj=102 (HyperOS
+#    floating window) and 200 (perceptible overlay), unlocks after
+#    FPS_UNLOCK_GRACE seconds on oom_score_adj=700 (Home/background), and
+#    unlocks immediately (0 s grace) on screen-off or disable sentinel.
+setup
+export U2604_PS_FPS_UNLOCK_GRACE=3
+export FPS_LOG=$T/fps-lock.log
+: > "$FPS_LOG"
+cat > "$T/persist/u2604-fps-lock.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FPS_LOG"
+exit 0
+EOF
+chmod 755 "$T/persist/u2604-fps-lock.sh"
+start_watch || bad "V: watcher never started"
+check "V: foreground locks 120 Hz" \
+      "$([ "$(line_count "$FPS_LOG")" -eq 1 ] && [ "$(tail -n 1 "$FPS_LOG")" = "lock 120" ] && echo 1 || echo 0)"
+# HyperOS floating window (oom=102): top-app sched reverts, fps-lock stays on!
+printf '102\n' > "$T/proc/400/oom_score_adj"
+advance 5 || bad "V: gate stalled with oom=102"
+check "V: oom=102 keeps fps-lock held (no unlock)" \
+      "$(! has_line "$FPS_LOG" "unlock" && [ "$(line_count "$FPS_LOG")" -eq 1 ] && echo 1 || echo 0)"
+# Boundary oom=200: still visible, still locked.
+printf '200\n' > "$T/proc/400/oom_score_adj"
+advance 4 || bad "V: gate stalled with oom=200"
+check "V: oom=200 keeps fps-lock held (no unlock)" \
+      "$(! has_line "$FPS_LOG" "unlock" && [ "$(line_count "$FPS_LOG")" -eq 1 ] && echo 1 || echo 0)"
+# True background (oom=700): grace period holds for < 3 s, unlocks at >= 3 s.
+printf '700\n' > "$T/proc/400/oom_score_adj"
+advance 2 || bad "V: gate stalled during grace ticks"
+check "V: oom=700 within grace (<3s) keeps fps-lock held" \
+      "$(! has_line "$FPS_LOG" "unlock" && echo 1 || echo 0)"
+advance 2 || bad "V: gate stalled past grace threshold"
+check "V: oom=700 past grace (>=3s) unlocks fps-lock" \
+      "$([ "$(tail -n 1 "$FPS_LOG")" = "unlock" ] && [ "$(line_count "$FPS_LOG")" -eq 2 ] && echo 1 || echo 0)"
+# Re-enter foreground -> re-locks; screen-off -> unlocks IMMEDIATELY (0 s grace).
+printf '0\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "V: gate stalled on re-foreground"
+check "V: re-foreground re-locks 120 Hz" \
+      "$([ "$(tail -n 1 "$FPS_LOG")" = "lock 120" ] && [ "$(line_count "$FPS_LOG")" -eq 3 ] && echo 1 || echo 0)"
+printf '0\n' > "$T/backlight"
+advance 1 || bad "V: gate stalled on screen-off"
+check "V: screen-off unlocks immediately (0s grace)" \
+      "$([ "$(tail -n 1 "$FPS_LOG")" = "unlock" ] && [ "$(line_count "$FPS_LOG")" -eq 4 ] && echo 1 || echo 0)"
+# Disable sentinel while in oom=102 unlocks immediately (0 s grace).
+printf '255\n' > "$T/backlight"
+advance 1 || bad "V: gate stalled on wake"
+printf '102\n' > "$T/proc/400/oom_score_adj"
+advance 1 || bad "V: gate stalled on oom=102"
+: > "$T/persist/no-fps-lock"
+advance 1 || bad "V: gate stalled on no-fps-lock sentinel"
+check "V: no-fps-lock sentinel unlocks immediately even at oom=102" \
+      "$([ "$(tail -n 1 "$FPS_LOG")" = "unlock" ] && [ "$(line_count "$FPS_LOG")" -eq 6 ] && echo 1 || echo 0)"
+teardown
+
 printf '\nt57-t60: pass=%d fail=%d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then
     printf 'failed:%s\n' "$FAILED"

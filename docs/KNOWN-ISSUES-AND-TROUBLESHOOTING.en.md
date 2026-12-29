@@ -62,6 +62,12 @@ ls -l /data/adb/modules/u2604_mali_host/post-fs-data.sh   # expect 0755
 su -c '/data/adb/ksu/bin/ksud sepolicy apply /data/adb/modules/u2604_mali_host/sepolicy.rule'
 ```
 
+### Brief black flash in HyperOS freeform windows / physical keyboard typing (`3200×2136 ↔ 3200×2135`)
+
+- **Symptom**: While a HyperOS freeform window (e.g., WeChat) is open over fullscreen Anland, switching pages inside the small window or typing on the physical keyboard occasionally causes the underlying desktop to flash black for 1–2 seconds.
+- **Root cause**: HyperOS delivers a 1 px `IME bottom inset` when `VRI-InputMethod` attaches/detaches; Anland's default setting (`keyboard_floating=false`) shrinks `SurfaceView` between `3200×2136` and `3200×2135`, causing Anland to tear down and reconnect its render thread and DMA-BUF pool.
+- **Fix**: Open **Anland Settings → Keyboard & Keys → Virtual Keyboard** and turn **OFF** **`Raise desktop when soft keyboard opens`** (`<boolean name="keyboard_floating" value="true" />` in `anland_settings.xml`).
+
 ### Bug report template
 
 Copy this template when opening an issue. A **native screenshot** (GNOME Print-Screen or `gnome-screenshot`) is mandatory; phone-camera photos cannot measure the 16/32 px period.

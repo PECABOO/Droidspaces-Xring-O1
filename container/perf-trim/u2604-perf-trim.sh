@@ -25,7 +25,7 @@ PURGE_BACKUP=0
 GPU_CAP_FREQ=""
 VOLSYNC_POLL="5.0"
 POWERSAVE_TICK="15"
-ANLAND_KEEPALIVE_MS="3200"
+ANLAND_KEEPALIVE_MS="2000"
 
 SESSION_USER="ubuntu"
 SESSION_UID="1000"
@@ -150,7 +150,7 @@ Options:
   --gpu-cap-freq HZ        Override T22 idle GPU cap (default: auto ~200 MHz step)
   --volsync-poll SEC       Override u2604-volume-sync poll interval (default: 5.0)
   --powersave-tick SEC     Override T22 agent safety tick (default: 15)
-  --anland-keepalive MS    Override mutter-anland idle keepalive ms (default: 3200)
+  --anland-keepalive MS    Override mutter-anland idle keepalive ms (default: 2000)
   --restart-desktop        Cleanly restart desktop-session.service after apply/rollback
   --purge-backup           Remove backup directory after successful --rollback
   -h, --help               Show this help

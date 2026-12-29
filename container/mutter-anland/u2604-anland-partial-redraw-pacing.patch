@@ -161,13 +161,13 @@
        !backend->target_ready || backend->frame_pending)
      return;
  
-+  /* Coalesce with a frame-clock tick that is already pending: when the stage
-+   * view has a redraw clip queued (e.g. a Wayland client commit), the next
-+   * frame-clock tick will paint and present it. Arming the 8 ms timer here
-+   * races that tick and drifts the presentation phase with redundant
-+   * full-screen keepalive frames. ANLAND_KEEPALIVE_MODE=legacy restores the
++  /* Coalesce only the 8 ms trailing release tick with a frame-clock tick that
++   * is already pending; never skip the idle_keepalive_ms safety fallback
++   * timer (otherwise an idle desktop can starve keepalive and hit Anland's
++   * 5 s producer_wait timeout). ANLAND_KEEPALIVE_MODE=legacy restores the
 +   * unconditional timer for A/B testing. */
-+  if (backend->keepalive_coalesce && backend->stage_view &&
++  if (backend->trailing_release_ticks > 0 && backend->keepalive_coalesce &&
++      backend->stage_view &&
 +      clutter_stage_view_has_redraw_clip (CLUTTER_STAGE_VIEW (backend->stage_view)))
 +    return;
 +
