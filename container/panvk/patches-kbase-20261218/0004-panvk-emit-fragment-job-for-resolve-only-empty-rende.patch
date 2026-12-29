@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: MIT
 # From: PECABOO <227432649+PECABOO@users.noreply.github.com>
-# Date: Sat, 26 Dec 2026 17:23:46 +0800
-# Subject: [PATCH 4/6] panvk: emit fragment job for resolve-only empty render passes
-#
+# Date: Tue, 29 Dec 2026 12:53:36 +0800
+# Subject: [PATCH] panvk: emit fragment job for resolve-only empty render passes
 #
 # CmdEndRendering2KHR now treats active tile-internal resolve targets like clear attachments when deciding whether to emit FBDs/fragment job for empty render passes, so resolve-only empty render passes still emit the required fragment job.
 
 diff --git a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
-index 9c76a15c..9674165c 100644
+index 25bc5087..2bea6621 100644
 --- a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
 +++ b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
-@@ -12105,14 +12105,19 @@ panvk_per_arch(CmdEndRendering2KHR)(
+@@ -10828,14 +10828,19 @@ panvk_per_arch(CmdEndRendering2KHR)(
        panvk_per_arch(cmd_select_tile_size)(cmdbuf);
  
        const struct pan_fb_load *fb_load = &cmdbuf->state.gfx.render.fb.load;

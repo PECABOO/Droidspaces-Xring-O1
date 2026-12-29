@@ -89,6 +89,28 @@ case "$obj" in
                 cat "$rf"
                 ;;
             add)
+                if [ -e "$STATE/fail_add" ]; then
+                    exit 2
+                fi
+                pref=""; src=""; tbl=""; act_tok=""
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        pref) pref=$2; shift 2 ;;
+                        from) src=$2; shift 2 ;;
+                        lookup|table) tbl=$2; shift 2 ;;
+                        unreachable|prohibit|blackhole) act_tok=$1; shift ;;
+                        *) shift ;;
+                    esac
+                done
+                if [ -n "$act_tok" ]; then
+                    [ -n "$pref" ] || exit 2
+                    printf '%s: from %s %s\n' "$pref" "$src" "$act_tok" >> "$rf"
+                else
+                    [ -n "$pref" ] && [ -n "$tbl" ] || exit 2
+                    printf '%s: from %s lookup %s\n' "$pref" "$src" "$tbl" >> "$rf"
+                fi
+                ;;
+            del)
                 pref=""; src=""; tbl=""
                 while [ $# -gt 0 ]; do
                     case "$1" in
@@ -98,24 +120,25 @@ case "$obj" in
                         *) shift ;;
                     esac
                 done
-                [ -n "$pref" ] && [ -n "$tbl" ] || exit 2
-                printf '%s: from %s lookup %s\n' "$pref" "$src" "$tbl" >> "$rf"
-                ;;
-            del)
-                pref=""
-                while [ $# -gt 0 ]; do
-                    case "$1" in
-                        pref) pref=$2; shift 2 ;;
-                        *) shift ;;
-                    esac
-                done
                 if ! grep -q "^${pref}:" "$rf" 2>/dev/null; then
                     exit 2
                 fi
-                awk -v p="${pref}:" '
-                    !done && $1 == p { done = 1; next }
+                awk -v p="${pref}:" -v s="$src" -v t="$tbl" '
+                    BEGIN { done = 0 }
+                    !done && $1 == p {
+                        ms = (s == "" || index($0, "from " s " ") > 0 || $0 ~ ("from " s "$"))
+                        mt = (t == "" || index($0, "lookup " t " ") > 0 || $0 ~ ("lookup " t "$"))
+                        if (ms && mt) { done = 1; next }
+                    }
                     { print }
-                ' "$rf" > "$rf.tmp" && mv "$rf.tmp" "$rf"
+                    END { if (!done) exit 2 }
+                ' "$rf" > "$rf.tmp"
+                _rc=$?
+                if [ "$_rc" != 0 ]; then
+                    rm -f "$rf.tmp"
+                    exit 2
+                fi
+                mv "$rf.tmp" "$rf"
                 ;;
             *)
                 exit 2
@@ -177,6 +200,8 @@ setup() {
     export U2604_VPN_SYNC_BACKOFF=0.2
     export FAKE_IP_STATE="$T/state"
     unset RULE_PREF
+    unset U2604_VPN_KILLSWITCH
+    unset U2604_VPN_KILLSWITCH_PREF
     unset IP_BIN
     unset PERSIST
     unset RUN_DIR
@@ -654,6 +679,117 @@ check "daemon: monitor child gone (zero orphan)" \
 _orph=$(ps -eo pid=,args= 2>/dev/null | grep -F "$T/state/events" | grep -v grep | wc -l | tr -d ' ')
 check "daemon: no process still tailing the event stream (got $_orph)" \
       "$([ "$_orph" = 0 ] && echo 1 || echo 0)"
+teardown
+
+# --- 11. T79-VPN: add-before-delete order on switch & add-fail safety ------
+setup
+vpn_up tun0 1035 yes
+vpn_up tun1 1036 yes
+vpn_rules_on tun0
+run_once
+: > "$T/state/ip.log"
+vpn_rules_off
+vpn_rules_on tun1
+run_once
+_add_ln=$(grep -n '^-4 rule add pref 6098 from 172.28.0.0/16 lookup 1036' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+_del_ln=$(grep -n '^-4 rule del pref 6098 from 172.28.0.0/16 lookup 1035' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+check "add-before-delete: v4 add 1036 occurs before del 1035" \
+      "$([ -n "$_add_ln" ] && [ -n "$_del_ln" ] && [ "$_add_ln" -lt "$_del_ln" ] && echo 1 || echo 0)"
+_add6_ln=$(grep -n '^-6 rule add pref 6098 from fd64:7370::/48 lookup 1036' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+_del6_ln=$(grep -n '^-6 rule del pref 6098 from fd64:7370::/48 lookup 1035' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+check "add-before-delete: v6 add 1036 occurs before del 1035" \
+      "$([ -n "$_add6_ln" ] && [ -n "$_del6_ln" ] && [ "$_add6_ln" -lt "$_del6_ln" ] && echo 1 || echo 0)"
+check "add-before-delete: exactly one v4/v6 rule remains for 1036" \
+      "$([ "$(count4 6098)" = 1 ] && [ "$(count6 6098)" = 1 ] && rule4_of 6098 | grep -Fq 'lookup 1036' && echo 1 || echo 0)"
+# Simulate ip rule add failure during switch tun1 -> tun0: old rule MUST survive
+: > "$T/state/fail_add"
+vpn_rules_off
+vpn_rules_on tun0
+run_once
+rm -f "$T/state/fail_add"
+check "add-before-delete: old v4 rule kept when rule add fails" \
+      "$([ "$(count4 6098)" = 1 ] && rule4_of 6098 | grep -Fq 'lookup 1036' && echo 1 || echo 0)"
+check "add-before-delete: add failure logged as WARN" \
+      "$(grep -Fq 'WARN v4 rule add failed' "$T/run/vpn-sync.log" && echo 1 || echo 0)"
+teardown
+
+# --- 12. T79-VPN: preemption detection (pref < 6098) -----------------------
+setup
+vpn_up tun0 1035 yes
+vpn_rules_on tun0
+# Normal baseline rules (0 local, 6090 to main, 6095 local_network) must NOT warn
+run_once
+check "preempt: no false positive on normal 0/6090/6095 rules" \
+      "$(! grep -Fq 'WARN preempt' "$T/run/vpn-sync.log" && echo 1 || echo 0)"
+# Inject a same-source v4 rule at 6097 and an unpref'd catch-all v6 rule at 5210
+printf '6097: from 172.28.0.0/16 lookup wlan0\n' >> "$T/state/rules4"
+printf '5210: from all lookup wg0\n' >> "$T/state/rules6"
+run_once
+check "preempt: warns on v4 pref 6097 same-source shadow rule" \
+      "$(grep -Fq 'WARN preempt -4 pref 6097' "$T/run/vpn-sync.log" && echo 1 || echo 0)"
+check "preempt: warns on v6 pref 5210 catch-all shadow rule" \
+      "$(grep -Fq 'WARN preempt -6 pref 5210' "$T/run/vpn-sync.log" && echo 1 || echo 0)"
+check "preempt: does NOT delete or modify foreign rules" \
+      "$([ "$(count4 6097)" = 1 ] && [ "$(count6 5210)" = 1 ] && echo 1 || echo 0)"
+teardown
+
+# --- 13. T79-VPN: optional kill-switch (default off, on, recovery, cleanup) -
+# Default off: VPN down installs zero unreachable rules
+setup
+vpn_up tun0 1035 yes
+vpn_rules_on tun0
+run_once
+vpn_rules_off
+run_once
+check "killswitch=0 (default): no unreachable rule when VPN down" \
+      "$([ "$(count4 6099)" = 0 ] && [ "$(count6 6099)" = 0 ] && echo 1 || echo 0)"
+teardown
+
+# Enabled: VPN up -> no killswitch; VPN down -> add 6099 unreachable BEFORE del 6098
+setup
+export U2604_VPN_KILLSWITCH=1
+vpn_up tun0 1035 yes
+vpn_rules_on tun0
+run_once
+check "killswitch=1: no unreachable rule while VPN is up" \
+      "$([ "$(count4 6099)" = 0 ] && [ "$(count6 6099)" = 0 ] && rule4_of 6098 | grep -Fq 'lookup 1035' && echo 1 || echo 0)"
+: > "$T/state/ip.log"
+vpn_rules_off
+run_once
+_ks_add=$(grep -n '^-4 rule add pref 6099 from 172.28.0.0/16 unreachable' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+_ks_del=$(grep -n '^-4 rule del pref 6098' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+check "killswitch=1: v4+v6 unreachable installed at pref 6099 when VPN down" \
+      "$(rule4_of 6099 | grep -Fq 'from 172.28.0.0/16 unreachable' && rule6_of 6099 | grep -Fq 'from fd64:7370::/48 unreachable' && echo 1 || echo 0)"
+check "killswitch=1: add 6099 unreachable occurs BEFORE del 6098" \
+      "$([ -n "$_ks_add" ] && [ -n "$_ks_del" ] && [ "$_ks_add" -lt "$_ks_del" ] && echo 1 || echo 0)"
+check "killswitch=1: pref 6098 removed when VPN down" \
+      "$([ "$(count4 6098)" = 0 ] && [ "$(count6 6098)" = 0 ] && echo 1 || echo 0)"
+# Idempotent while VPN stays down
+_n1=$(wc -l < "$T/state/ip.log" | tr -d ' ')
+run_once
+tail -n "+$((_n1 + 1))" "$T/state/ip.log" > "$T/ks-idem.log"
+check "killswitch=1: repeated --once while VPN down issues zero add/del" \
+      "$(! grep -Eq 'rule (add|del)' "$T/ks-idem.log" && echo 1 || echo 0)"
+# VPN recovery: add 6098 BEFORE clearing 6099
+: > "$T/state/ip.log"
+vpn_rules_on tun0
+run_once
+_rec_add=$(grep -n '^-4 rule add pref 6098 from 172.28.0.0/16 lookup 1035' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+_rec_del=$(grep -n '^-4 rule del pref 6099' "$T/state/ip.log" | head -n 1 | cut -d: -f1)
+check "killswitch=1: recovery installs 6098 and removes 6099" \
+      "$(rule4_of 6098 | grep -Fq 'lookup 1035' && [ "$(count4 6099)" = 0 ] && [ "$(count6 6099)" = 0 ] && echo 1 || echo 0)"
+check "killswitch=1: recovery adds 6098 BEFORE deleting 6099" \
+      "$([ -n "$_rec_add" ] && [ -n "$_rec_del" ] && [ "$_rec_add" -lt "$_rec_del" ] && echo 1 || echo 0)"
+# Status reports killswitch=1
+OUT=$(sh "$VPN" --status 2>&1)
+check "killswitch=1: --status reports killswitch=1" \
+      "$(printf '%s\n' "$OUT" | grep -Fq 'killswitch=1' && echo 1 || echo 0)"
+# Container stop (--cleanup) removes 6099 cleanly
+vpn_rules_off
+run_once
+OUT=$(sh "$VPN" --cleanup 2>&1)
+check "killswitch=1: --cleanup removes all 6098 and 6099 rules" \
+      "$([ "$(count4 6098)" = 0 ] && [ "$(count6 6098)" = 0 ] && [ "$(count4 6099)" = 0 ] && [ "$(count6 6099)" = 0 ] && echo 1 || echo 0)"
 teardown
 
 printf 'vpn-sync-unit: pass=%d fail=%d\n' "$PASS" "$FAIL"

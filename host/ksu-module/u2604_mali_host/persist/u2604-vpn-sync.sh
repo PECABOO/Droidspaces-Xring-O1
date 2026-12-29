@@ -28,10 +28,24 @@
 # SUBCOMMANDS
 #   --daemon   (default) run the event loop
 #   --once     sync once and exit
-#   --cleanup  remove all pref 6098 rules (and stale fifo/pidfile)
+#   --cleanup  remove all pref 6098 (and killswitch) rules (and stale fifo/pidfile)
 #   --status   print detected VPN, current pref rules and daemon pid
 #
-# Opt-out: /data/adb/u2604-mali-host/no-vpn-sync removes all pref 6098 rules
+# HARDENING (T79-VPN, adapted from Droidspaces-OSS 4f41636f94)
+#   1. Add-before-delete: when switching upstream table/rule at $RULE_PREF,
+#      insert the new rule first and only delete the exact stale rule(s)
+#      afterwards (leaving old rules untouched if add fails).
+#   2. Preemption detection: scan `ip rule show` for rules with pref < $RULE_PREF
+#      that could shadow the container subnet (excluding normal system local,
+#      6090 return-path and Droidspaces 6095 local_network rules) and log a
+#      clear WARN without modifying Android's own policy rules.
+#   3. Optional kill-switch (U2604_VPN_KILLSWITCH=1, default 0): when enabled
+#      and VPN is down, install `unreachable` rules at $KILLSWITCH_PREF
+#      (default 6099, strictly between 6098 and Droidspaces's 6100 wlan0 rule)
+#      so container traffic cannot fall back to direct wlan0.  Automatically
+#      cleared when VPN recovers, no-vpn-sync is set, or --cleanup/SIGTERM runs.
+#
+# Opt-out: /data/adb/u2604-mali-host/no-vpn-sync removes all managed rules
 # and exits 0.  Exact-PID signalling only: no pkill, no killall.
 
 # shellcheck shell=sh
@@ -41,6 +55,8 @@ RUN_DIR=${U2604_VPN_SYNC_RUN_DIR:-${RUN_DIR:-$PERSIST/run}}
 IP_BIN=${U2604_VPN_SYNC_IP:-${IP_BIN:-/system/bin/ip}}
 RT_TABLES_FILE=${U2604_VPN_SYNC_RT_TABLES:-${RT_TABLES_FILE:-/data/misc/net/rt_tables}}
 RULE_PREF=${U2604_VPN_SYNC_PREF:-${RULE_PREF:-6098}}
+KILLSWITCH=${U2604_VPN_KILLSWITCH:-0}
+KILLSWITCH_PREF=${U2604_VPN_KILLSWITCH_PREF:-6099}
 MON_BACKOFF=${U2604_VPN_SYNC_BACKOFF:-${MON_BACKOFF:-2}}
 
 V4_SRC=172.28.0.0/16
@@ -48,6 +64,13 @@ V6_SRC=fd64:7370::/48
 
 case "$RULE_PREF" in
     ''|*[!0-9]*) RULE_PREF=6098 ;;
+esac
+case "$KILLSWITCH" in
+    1) ;;
+    *) KILLSWITCH=0 ;;
+esac
+case "$KILLSWITCH_PREF" in
+    ''|*[!0-9]*) KILLSWITCH_PREF=6099 ;;
 esac
 case "$MON_BACKOFF" in
     ''|*[!0-9.]*|*.*.*) MON_BACKOFF=2 ;;
@@ -145,25 +168,37 @@ is_vpn_iface() {
 
 # --- rule inspection / mutation --------------------------------------------
 
-# Print "from_token lookup_token" for every rule at $RULE_PREF in the given
-# address family.  Empty output means no pref rule is installed.
-rule_pref_tokens() {
-    "$IP_BIN" "$1" rule show 2>/dev/null | awk -v p="$RULE_PREF:" '
+# Print "from_token lookup_token" for every rule at <pref> (default $RULE_PREF)
+# in the given address family.  For action rules without lookup (e.g.
+# unreachable), lookup_token is the action token ("unreachable").
+rule_pref_tokens_at() {
+    _rpta_fam=$1
+    _rpta_pref=$2
+    "$IP_BIN" "$_rpta_fam" rule show 2>/dev/null | awk -v p="${_rpta_pref}:" '
         $1 == p {
             src = ""; tok = ""
             for (i = 1; i <= NF; i++) {
                 if ($i == "from" && src == "") src = $(i + 1)
                 if ($i == "lookup" && tok == "") tok = $(i + 1)
+                if ($i == "unreachable" && tok == "") tok = "unreachable"
             }
             print src, tok
         }'
 }
 
-rule_pref_one_line() {
-    rule_pref_tokens "$1" | awk '
+rule_pref_tokens() {
+    rule_pref_tokens_at "$1" "$RULE_PREF"
+}
+
+rule_pref_one_line_at() {
+    rule_pref_tokens_at "$1" "$2" | awk '
         BEGIN { s = "" }
         { s = (s == "" ? $0 : s " ; " $0) }
         END { print s }'
+}
+
+rule_pref_one_line() {
+    rule_pref_one_line_at "$1" "$RULE_PREF"
 }
 
 # matches_pref <src> <table> <family>: true when exactly one pref rule exists
@@ -183,24 +218,183 @@ matches_pref() {
     return 0
 }
 
-# Delete every rule at $RULE_PREF in the given family.  `ip rule del pref N`
+# matches_killswitch <src> <family>: true when exactly one unreachable rule
+# exists at $KILLSWITCH_PREF for <src>.
+matches_killswitch() {
+    _mk_src=$1
+    _mk_fam=$2
+    _mk=$(rule_pref_tokens_at "$_mk_fam" "$KILLSWITCH_PREF")
+    [ -n "$_mk" ] || return 1
+    _mk_n=$(printf '%s\n' "$_mk" | awk 'END { print NR }')
+    [ "$_mk_n" = "1" ] || return 1
+    _mk_csrc=${_mk%% *}
+    _mk_ctok=${_mk#* }
+    [ "$_mk_csrc" = "$_mk_src" ] && [ "$_mk_ctok" = "unreachable" ]
+}
+
+# Delete every rule at <pref> in the given family.  `ip rule del pref N`
 # removes one rule per call and exits non-zero once none remain.
-del_pref() {
-    while "$IP_BIN" "$1" rule del pref "$RULE_PREF" 2>/dev/null; do
+del_pref_at() {
+    while "$IP_BIN" "$1" rule del pref "$2" 2>/dev/null; do
         :
     done
+}
+
+del_pref() {
+    del_pref_at "$1" "$RULE_PREF"
+}
+
+# del_stale_pref_rules <fam> <keep_src> <keep_tbl>: remove all rules at
+# $RULE_PREF that do not match (<keep_src>, <keep_tbl>), plus any duplicate
+# matching rules beyond the first one.  Uses exact (from, lookup) deletion so
+# the newly-inserted rule is never dropped.
+del_stale_pref_rules() {
+    _ds_fam=$1
+    _ds_src=$2
+    _ds_tbl=$3
+    _ds_old=$(rule_pref_tokens "$_ds_fam")
+    [ -n "$_ds_old" ] || return 0
+    _ds_kept=0
+    _ds_file=$RUN_DIR/.vpn-sync-old.$$
+    printf '%s\n' "$_ds_old" > "$_ds_file" 2>/dev/null
+    while IFS=' ' read -r _ds_csrc _ds_ctok; do
+        [ -n "$_ds_csrc" ] || continue
+        if [ "$_ds_kept" = "0" ] && [ "$_ds_csrc" = "$_ds_src" ] && \
+           same_table "$_ds_ctok" "$_ds_tbl"; then
+            _ds_kept=1
+            continue
+        fi
+        if [ -n "$_ds_ctok" ] && [ "$_ds_ctok" != "unreachable" ]; then
+            "$IP_BIN" "$_ds_fam" rule del pref "$RULE_PREF" \
+                from "$_ds_csrc" lookup "$_ds_ctok" 2>/dev/null || \
+                "$IP_BIN" "$_ds_fam" rule del pref "$RULE_PREF" 2>/dev/null || true
+        else
+            "$IP_BIN" "$_ds_fam" rule del pref "$RULE_PREF" \
+                from "$_ds_csrc" 2>/dev/null || \
+                "$IP_BIN" "$_ds_fam" rule del pref "$RULE_PREF" 2>/dev/null || true
+        fi
+    done < "$_ds_file"
+    rm -f "$_ds_file" 2>/dev/null
+    return 0
+}
+
+# check_preempting_rules: warn (without modifying Android's own rules) if any
+# policy rule with pref < $RULE_PREF could shadow the container subnet.
+check_preempting_rules_fam() {
+    _cp_fam=$1
+    _cp_src=$2
+    _cp_out=$("$IP_BIN" "$_cp_fam" rule show 2>/dev/null | awk -v rp="$RULE_PREF" -v src="$_cp_src" '
+        {
+            pref = $1
+            sub(/:$/, "", pref)
+            if (pref !~ /^[0-9]+$/) next
+            if (pref + 0 >= rp + 0) next
+            rsrc = ""; rto = ""; rtbl = ""; rfw = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i == "from" && rsrc == "") rsrc = $(i + 1)
+                if ($i == "to" && rto == "") rto = $(i + 1)
+                if ($i == "lookup" && rtbl == "") rtbl = $(i + 1)
+                if ($i == "fwmark" && rfw == "") rfw = $(i + 1)
+            }
+            # Ignore standard Android / Droidspaces rules ahead of $RULE_PREF
+            if (pref + 0 == 0 && (rtbl == "local" || rtbl == "255")) next
+            if (pref + 0 == 6095 && rsrc == src && rtbl == "local_network") next
+            if (rsrc == "all" && rto == src && rtbl == "main") next
+            if (rsrc == src) {
+                print pref, $0
+                next
+            }
+            if (rsrc == "all" && rto == "" && rfw == "") {
+                print pref, $0
+                next
+            }
+        }')
+    [ -n "$_cp_out" ] || return 0
+    _cp_file=$RUN_DIR/.vpn-sync-preempt.$$
+    printf '%s\n' "$_cp_out" > "$_cp_file" 2>/dev/null
+    while IFS= read -r _cp_line; do
+        [ -n "$_cp_line" ] || continue
+        _cp_pref=${_cp_line%% *}
+        _cp_rest=${_cp_line#* }
+        vpn_log "WARN preempt $_cp_fam pref $_cp_pref (< $RULE_PREF) may shadow container rule: $_cp_rest"
+    done < "$_cp_file"
+    rm -f "$_cp_file" 2>/dev/null
+    return 0
+}
+
+check_preempting_rules() {
+    [ -n "$IP_BIN" ] || return 0
+    check_preempting_rules_fam -4 "$V4_SRC"
+    check_preempting_rules_fam -6 "$V6_SRC"
+    return 0
+}
+
+apply_killswitch() {
+    if matches_killswitch "$V4_SRC" -4; then
+        :
+    else
+        if "$IP_BIN" -4 rule add pref "$KILLSWITCH_PREF" from "$V4_SRC" unreachable 2>/dev/null; then
+            # Remove any duplicate/stale entries at KILLSWITCH_PREF
+            _ak_n=$(rule_pref_tokens_at -4 "$KILLSWITCH_PREF" | awk 'END { print NR }')
+            if [ "$_ak_n" != "1" ]; then
+                del_pref_at -4 "$KILLSWITCH_PREF"
+                "$IP_BIN" -4 rule add pref "$KILLSWITCH_PREF" from "$V4_SRC" unreachable 2>/dev/null || true
+            fi
+            vpn_log "v4 killswitch pref $KILLSWITCH_PREF: from $V4_SRC unreachable"
+        else
+            vpn_log "WARN v4 killswitch add failed at pref $KILLSWITCH_PREF"
+        fi
+    fi
+
+    if matches_killswitch "$V6_SRC" -6; then
+        :
+    else
+        if "$IP_BIN" -6 rule add pref "$KILLSWITCH_PREF" from "$V6_SRC" unreachable 2>/dev/null; then
+            _ak_n=$(rule_pref_tokens_at -6 "$KILLSWITCH_PREF" | awk 'END { print NR }')
+            if [ "$_ak_n" != "1" ]; then
+                del_pref_at -6 "$KILLSWITCH_PREF"
+                "$IP_BIN" -6 rule add pref "$KILLSWITCH_PREF" from "$V6_SRC" unreachable 2>/dev/null || true
+            fi
+            vpn_log "v6 killswitch pref $KILLSWITCH_PREF: from $V6_SRC unreachable"
+        else
+            vpn_log "WARN v6 killswitch add failed at pref $KILLSWITCH_PREF"
+        fi
+    fi
+    return 0
+}
+
+clear_killswitch() {
+    [ -n "$IP_BIN" ] || return 0
+    _ck_had=0
+    if [ -n "$(rule_pref_tokens_at -4 "$KILLSWITCH_PREF")" ]; then
+        del_pref_at -4 "$KILLSWITCH_PREF"
+        _ck_had=1
+    fi
+    if [ -n "$(rule_pref_tokens_at -6 "$KILLSWITCH_PREF")" ]; then
+        del_pref_at -6 "$KILLSWITCH_PREF"
+        _ck_had=1
+    fi
+    if [ "$_ck_had" = "1" ]; then
+        vpn_log "killswitch pref $KILLSWITCH_PREF rules removed"
+    fi
+    return 0
 }
 
 cleanup_rules() {
     [ -n "$IP_BIN" ] || return 0
     _cr_had=0
-    [ -n "$(rule_pref_tokens -4)" ] && _cr_had=1
-    [ -n "$(rule_pref_tokens -6)" ] && _cr_had=1
-    del_pref -4
-    del_pref -6
+    if [ -n "$(rule_pref_tokens -4)" ]; then
+        del_pref -4
+        _cr_had=1
+    fi
+    if [ -n "$(rule_pref_tokens -6)" ]; then
+        del_pref -6
+        _cr_had=1
+    fi
     if [ "$_cr_had" = "1" ]; then
         vpn_log "pref $RULE_PREF rules removed (cleanup / vpn down)"
     fi
+    clear_killswitch
     return 0
 }
 
@@ -284,9 +478,11 @@ apply_rules() {
     if matches_pref "$V4_SRC" "$_ar_tbl" -4; then
         :
     else
-        del_pref -4
+        # Add-before-delete: insert the new rule first so there is never an
+        # instant without a container rule between 6095 and 6100.
         if "$IP_BIN" -4 rule add pref "$RULE_PREF" from "$V4_SRC" \
              lookup "$_ar_tbl" 2>/dev/null; then
+            del_stale_pref_rules -4 "$V4_SRC" "$_ar_tbl"
             vpn_log "v4 pref $RULE_PREF: from $V4_SRC lookup $_ar_tbl (iface $DETECT_IFACE)"
         else
             vpn_log "WARN v4 rule add failed: table $_ar_tbl (iface $DETECT_IFACE)"
@@ -297,9 +493,9 @@ apply_rules() {
         if matches_pref "$V6_SRC" "$_ar_tbl" -6; then
             :
         else
-            del_pref -6
             if "$IP_BIN" -6 rule add pref "$RULE_PREF" from "$V6_SRC" \
                  lookup "$_ar_tbl" 2>/dev/null; then
+                del_stale_pref_rules -6 "$V6_SRC" "$_ar_tbl"
                 vpn_log "v6 pref $RULE_PREF: from $V6_SRC lookup $_ar_tbl (iface $DETECT_IFACE)"
             else
                 vpn_log "WARN v6 rule add failed: table $_ar_tbl (iface $DETECT_IFACE)"
@@ -311,6 +507,9 @@ apply_rules() {
             vpn_log "v6 pref $RULE_PREF removed: table $_ar_tbl has no IPv6 routes"
         fi
     fi
+    # VPN is active: clear any killswitch unreachable rules after VPN rules
+    # are in place so recovery never opens a direct-leak window.
+    clear_killswitch
     return 0
 }
 
@@ -319,10 +518,28 @@ sync_vpn() {
         cleanup_rules
         return 0
     fi
+    check_preempting_rules
     if detect_vpn_table; then
         apply_rules "$DETECT_TBL"
     else
-        cleanup_rules
+        if [ "$KILLSWITCH" = "1" ]; then
+            # Add-before-delete: install unreachable rule before removing 6098.
+            apply_killswitch
+            _sv_had=0
+            if [ -n "$(rule_pref_tokens -4)" ]; then
+                del_pref -4
+                _sv_had=1
+            fi
+            if [ -n "$(rule_pref_tokens -6)" ]; then
+                del_pref -6
+                _sv_had=1
+            fi
+            if [ "$_sv_had" = "1" ]; then
+                vpn_log "pref $RULE_PREF rules removed (vpn down, killswitch active at $KILLSWITCH_PREF)"
+            fi
+        else
+            cleanup_rules
+        fi
     fi
     return 0
 }
@@ -399,7 +616,7 @@ run_daemon() {
         fi
         while IFS= read -r line <&3; do
             case "$line" in
-                *tun[0-9]*|*wg[0-9]*|*tailscale*|*utun[0-9]*|*clash*|*sing*|*mihomo*|*ds-br0*|*Deleted*|*lookup*|*6098*|*6100*)
+                *tun[0-9]*|*wg[0-9]*|*tailscale*|*utun[0-9]*|*clash*|*sing*|*mihomo*|*ds-br0*|*Deleted*|*lookup*|*unreachable*|*6098*|*6099*|*6100*)
                     sync_vpn
                     if [ -e "$NO_SENTINEL" ]; then
                         exit 0
@@ -477,8 +694,13 @@ print_status() {
     fi
     _ps_v4=$(rule_pref_one_line -4)
     _ps_v6=$(rule_pref_one_line -6)
+    _ps_ks4=$(rule_pref_one_line_at -4 "$KILLSWITCH_PREF")
+    _ps_ks6=$(rule_pref_one_line_at -6 "$KILLSWITCH_PREF")
     printf 'v4_pref_rule=%s\n' "${_ps_v4:-none}"
     printf 'v6_pref_rule=%s\n' "${_ps_v6:-none}"
+    printf 'killswitch=%s\n' "$KILLSWITCH"
+    printf 'v4_killswitch_rule=%s\n' "${_ps_ks4:-none}"
+    printf 'v6_killswitch_rule=%s\n' "${_ps_ks6:-none}"
     return 0
 }
 

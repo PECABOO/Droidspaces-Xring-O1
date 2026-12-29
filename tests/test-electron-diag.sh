@@ -256,6 +256,39 @@ assert_not_contains "NO_VAAPI omits AcceleratedVideoDecodeLinuxGL" \
 assert_contains "NO_VAAPI does not export LIBVA_DRIVER_NAME" \
     "$TMP/run-vaapi-disabled.out" "ENV:LIBVA_DRIVER_NAME=<unset>"
 
+echo "== 1d. X11 cold-start HiDPI scale injection =="
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_SCALE_FACTOR=2 \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-scale2.out"
+assert_contains "X11 gpu mode injects --force-device-scale-factor=2" \
+    "$TMP/run-scale2.out" "--force-device-scale-factor=2"
+
+U2604_ELECTRON_SCALE_FACTOR=2 \
+    "$RUN" "$FAKE_APP" > "$TMP/run-scale2-wl.out"
+assert_not_contains "Wayland default mode omits --force-device-scale-factor" \
+    "$TMP/run-scale2-wl.out" "--force-device-scale-factor="
+
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_SCALE_FACTOR=2 \
+    U2604_ELECTRON_NO_SCALE=1 \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-noscale.out"
+assert_not_contains "U2604_ELECTRON_NO_SCALE=1 suppresses scale factor" \
+    "$TMP/run-noscale.out" "--force-device-scale-factor="
+
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_SCALE_FACTOR=2 \
+    "$RUN" --gpu-compositing "$FAKE_APP" --force-device-scale-factor=1.5 > "$TMP/run-scale-override.out"
+assert_contains "user --force-device-scale-factor preserved" \
+    "$TMP/run-scale-override.out" "--force-device-scale-factor=1.5"
+assert_not_contains "default scale factor suppressed on user override" \
+    "$TMP/run-scale-override.out" "--force-device-scale-factor=2"
+
+U2604_VDEC_SOCKET="$TMP/no-vdec.sock" \
+    U2604_ELECTRON_SCALE_FACTOR=1 \
+    "$RUN" --gpu-compositing "$FAKE_APP" > "$TMP/run-scale1.out"
+assert_not_contains "scale=1 omits --force-device-scale-factor" \
+    "$TMP/run-scale1.out" "--force-device-scale-factor="
+
 echo "== 2. desktop Exec wrapping and rollback =="
 DESK="$TMP/test-electron.desktop"
 cat > "$DESK" <<'EOS'

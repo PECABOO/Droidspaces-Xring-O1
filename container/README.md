@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-MITNC-1.0 -->
 # container/ — 容器内（Ubuntu 26.04）GPU / 桌面 / 键鼠 / 功耗 / 性能 / Wine 栈
 
-容器内核心技术栈：**Mali 图形**（Mesa `main@1d45bee2` 3 补丁 / 历史 `kbase-20261208` + `xwayland-kbase v1.2.0` 及加固补丁 + `libgbm` shim）、**GNOME 50 + `mutter-anland` 主线桌面**（及早期 `niri-anland` 对比路线）、**键鼠桥接**（`input-bridges`，含三指手势重构）、**T22 省电闭环**（`powersave`）、**T35 性能裁剪**（`perf-trim`）、**T26 本地内核模块编译**（`kbuild-tools`）、**T74 Phase 2 VA-API 硬解**（`vaapi-vdec`）、**桌面系统配置与自研 `@u2604` 扩展**（`desktop-config`、`gnome-extensions`）、**平板 UX 润色**（`tablet-ux`）以及 **Wine + DXVK + 原生 ARM64 Steam**。
+容器内核心技术栈：**Mali 图形**（Mesa `main@cf5d55b6f4` 6 个重基 MIT 补丁 / 历史 `kbase-20261208` + `xwayland-kbase v1.2.0` 及加固补丁 + `libgbm` shim）、**GNOME 50 + `mutter-anland` 主线桌面**（及早期 `niri-anland` 对比路线）、**键鼠桥接**（`input-bridges`，含三指手势重构）、**T22 省电闭环**（`powersave`）、**T35 性能裁剪**（`perf-trim`）、**T26 本地内核模块编译**（`kbuild-tools`）、**T74 Phase 2 VA-API 硬解**（`vaapi-vdec`）、**桌面系统配置与自研 `@u2604` 扩展**（`desktop-config`、`gnome-extensions`）、**平板 UX 润色**（`tablet-ux`）以及 **Wine + DXVK + 原生 ARM64 Steam**。
 
 ```text
 container/
@@ -29,14 +29,14 @@ container/
 
 ## 0. 组件速览
 
-- **GPU / Xwayland**：[`panvk/README.md`](panvk/README.md)（`main@1d45bee2` + `patches-kbase-20261218/` 3 个 MIT 补丁；`u2604-gpu-stack`）、[`xwayland/README.md`](xwayland/README.md)（`xwayland-kbase v1.2.0` + 2 个审计加固补丁 + GNOME `Xwayland` 包装）以及 [`mutter-anland/README.md`](mutter-anland/README.md)。
+- **GPU / Xwayland**：[`panvk/README.md`](panvk/README.md)（`main@cf5d55b6f4` + `patches-kbase-20261218/` 6 个重基 MIT 补丁，原 `0007`/`0008` 已合入上游退休；`u2604-gpu-stack`）、[`xwayland/README.md`](xwayland/README.md)（`xwayland-kbase v1.2.0` + 2 个审计加固补丁 + GNOME `Xwayland` 包装）以及 [`mutter-anland/README.md`](mutter-anland/README.md)。
 - **VA-API 硬解**：[`vaapi-vdec/README.md`](vaapi-vdec/README.md)（T74 Phase 2 纯用户态 VA-API 1.23 驱动 + `/dev/dma_heap/system` 持久预导出 + 可选 DRM render-node `LD_PRELOAD` 垫片；含构建/测试与实机数据）。
 - **输入 / 功耗 / 性能 / 系统配置 / 升级**：[`input-bridges/README.md`](input-bridges/README.md)、[`powersave/README.md`](powersave/README.md)、[`perf-trim/README.md`](perf-trim/README.md)、[`desktop-config/README.md`](desktop-config/README.md)、[`gnome-extensions/README.md`](gnome-extensions/README.md)、[`tablet-ux/README.md`](tablet-ux/README.md) 与 [`upgrade/README-UPGRADE.md`](upgrade/README-UPGRADE.md)。
 - **外设构建与 Wine**：[`kbuild-tools/README.md`](kbuild-tools/README.md)、[`wine/BUILD-DXVK-BOX64.md`](wine/BUILD-DXVK-BOX64.md) 与 [`wine/t14-polish/README.md`](wine/t14-polish/README.md)（72 项离线测试）。
 
 ## 1. Mali 图形栈与 Xwayland
 
-**v1.2.1 新基线**：`Alhkxsj/mesa` `main@1d45bee2` + [`panvk/patches-kbase-20261218/`](panvk/README.md) 3 个重基 MIT 补丁（旧 `kbase-20261208` 12 补丁中 9 个已合入上游）。离屏 Zink `glmark2-es2-wayland` **3,082 → 10,685（+246.7%，3.47×）**，`vkmark` +3.2%。PanVK/Zink 安装于 `/opt/u2604-panvk`，Native Gallium Panfrost 安装于 `/opt/u2604-panfrost-exp`，不覆盖系统 Mesa；默认主力 `GPU_STACK=panvk`。
+**v1.2.7 新基线**：`Alhkxsj/mesa` `main@cf5d55b6f4` + [`panvk/patches-kbase-20261218/`](panvk/README.md) 6 个重基 MIT 补丁（原 `0007`/`0008` 与旧 `kbase-20261208` 12 补丁中 9 个已合入上游退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6；桌面通过 `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink` 默认保持 PanVK+Zink）。离屏 Zink `glmark2-es2-wayland` **3,082 → 10,685（+246.7%，3.47×）**，`vkmark` +3.2%。PanVK/Zink 安装于 `/opt/u2604-panvk`，Native Gallium Panfrost 安装于 `/opt/u2604-panfrost-exp`，不覆盖系统 Mesa；默认主力 `GPU_STACK=panvk`。
 
 ```bash
 adb shell su -c 'cp /sdcard/xring-o3-mali-stack-2026.11.12-v1.tar.zst /data/local/tmp/mb-sock-ubuntu2604/'

@@ -74,6 +74,7 @@ if [ "$GPU_STACK" = "panvk" ]; then
     export __GLX_VENDOR_LIBRARY_NAME="mesa"
     export GALLIUM_DRIVER="zink"
     export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export PANFROST_KBASE_GL_DEFAULT="zink"
     export VK_DRIVER_FILES="/opt/u2604-panvk/panfrost_icd.aarch64.json"
     export VK_ICD_FILENAMES="/opt/u2604-panvk/panfrost_icd.aarch64.json"
     export PANVK_KBASE_DEVICE="/dev/mali0"
@@ -100,6 +101,7 @@ elif [ "$GPU_STACK" = "panfrost" ]; then
     export __GLX_VENDOR_LIBRARY_NAME="mesa"
     unset GALLIUM_DRIVER || true
     export MESA_LOADER_DRIVER_OVERRIDE="panfrost"
+    export PANFROST_KBASE_GL_DEFAULT="panfrost"
     export PANFROST_KBASE_DEVICE="/dev/mali0"
     export PAN_KMOD_RESTRICT_TO_BACKENDS="kbase"
     export VK_DRIVER_FILES="/opt/u2604-panvk/panfrost_icd.aarch64.json"
@@ -115,7 +117,7 @@ elif [ "$GPU_STACK" = "panfrost" ]; then
     export PANVK_KBASE_MEM_GROUP="0"
     unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
 else
-    unset PANFROST_ROOT PANFROST_KBASE_DEVICE || true
+    unset PANFROST_ROOT PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT || true
     unset PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME \
           GBM_BACKENDS_PATH PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
           PANVK_KBASE_DRI3_IDLE_FENCE PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST \
@@ -125,6 +127,7 @@ else
     export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
     export GALLIUM_DRIVER="zink"
     export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export PANFROST_KBASE_GL_DEFAULT="zink"
     export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/90-droidbridge.json"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
 fi
@@ -181,13 +184,14 @@ if [ "$GPU_STACK" = "panvk" ]; then
     ENV_VARS+=(
       PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
+      PANFROST_KBASE_GL_DEFAULT
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
       PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST
       PANVK_KBASE_MEM_GROUP
     )
 elif [ "$GPU_STACK" = "panfrost" ]; then
     ENV_VARS+=(
-      PANFROST_ROOT PANFROST_KBASE_DEVICE
+      PANFROST_ROOT PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT
       VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
@@ -203,7 +207,7 @@ else
       PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST \
       PANVK_KBASE_MEM_GROUP PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET \
       PANVK_KBASE_POWERD_VERBOSE \
-      PANFROST_ROOT PANFROST_KBASE_DEVICE 2>/dev/null || true
+      PANFROST_ROOT PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT 2>/dev/null || true
 fi
 systemctl --user import-environment "${ENV_VARS[@]}" || true
 dbus-update-activation-environment --systemd "${ENV_VARS[@]}" || true

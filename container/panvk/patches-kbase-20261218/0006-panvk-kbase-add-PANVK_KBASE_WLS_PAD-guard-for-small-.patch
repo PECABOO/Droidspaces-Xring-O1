@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # From: PECABOO <227432649+PECABOO@users.noreply.github.com>
-# Date: Sat, 26 Dec 2026 17:24:21 +0800
-# Subject: [PATCH 6/6] panvk/kbase: add PANVK_KBASE_WLS_PAD guard for small compute WLS allocations
-#
+# Date: Tue, 29 Dec 2026 12:53:36 +0800
+# Subject: [PATCH] panvk/kbase: add PANVK_KBASE_WLS_PAD guard for small compute
+#  WLS allocations
 #
 # Add the PANVK_KBASE_WLS_PAD option (default off on Android, on for non-Android hosts) to pad small 0 < wls_size <= 4096 compute WLS allocations to pan_wls_adjust_size(wls_size) * 2, keeping the wls_cache key consistent with the padded allocation size.
 

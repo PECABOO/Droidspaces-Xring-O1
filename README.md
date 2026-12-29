@@ -31,7 +31,7 @@
 | DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.5 |
 | 容器 / 桌面 | Ubuntu 26.04.1 ARM64（稀疏 ext4，systemd PID 1）；GNOME 50 + `mutter-anland` 50.1（GNOME Shell 内建 Xwayland）；legacy `niri-anland` 26.4.0 可选 |
 | 运行时 / 显示 | Droidspaces v7.4.0（兼容 v7.2.0+ 与 v7.6.0）；Anland `5.19 compat` 120 Hz 零拷贝上屏 |
-| 图形栈 | Mesa `main@1d45bee2` + 3 个 XRING O1 补丁（`patches-kbase-20261218/`；旧 `kbase-20261208` 12 补丁保留作历史基线）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁；Zink OpenGL 4.6 / GLES 3.2 |
+| 图形栈 | Mesa `main@cf5d55b6f4` + 6 个重基 XRING O1 MIT 补丁（`patches-kbase-20261218/`，原 `0007`/`0008` 已合入上游退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6；桌面通过 `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink` 默认保持 PanVK+Zink）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁 |
 | Wine / Steam | Hangover 11.16、Box64 v0.4.5、Wine 11.23、DXVK 2.7.1（`arm64ec` / `x32` / `x64`）；原生 ARM64 Steam 在线安装器 |
 | 内存 / 屏幕 | 15.9 GB RAM + 8 GB swapfile + 16 GB zram（lzo-rle）；3200×2136 @ 120 Hz |
 

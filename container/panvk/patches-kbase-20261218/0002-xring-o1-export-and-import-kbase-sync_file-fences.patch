@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: MIT
 # From: PECABOO <227432649+PECABOO@users.noreply.github.com>
 # Date: Fri, 18 Dec 2026 23:33:23 +0800
-# Subject: [PATCH 2/3] xring-o1: export and import kbase sync_file fences
-#
+# Subject: [PATCH] xring-o1: export and import kbase sync_file fences
 #
 # Gallium Panfrost on kbase reported native_fence_fd=false, so mutter-anland fell back to a per-frame glFinish(). Enable EGL_ANDROID_native_fence_sync on kbase behind PANFROST_KBASE_SYNC_FD (default on): exports go through a KCPU CQS wait on the CS queue seqno cell followed by a fence signal, cached per fence and guarded by a device-level lock, and imports are stored as a duplicated sync_file fd instead of going through the kbase syncobj path.
 #
 # PANFROST_KBASE_SYNC_FD=0 restores the pre-P0 behaviour on the same binary. The KCPU queues live on the device and are destroyed before kbase_csf.
 
 diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
-index 99b227ee..badd2f48 100644
+index 7d7d7f95..38c5c33f 100644
 --- a/src/gallium/drivers/panfrost/pan_context.c
 +++ b/src/gallium/drivers/panfrost/pan_context.c
-@@ -1329,6 +1329,11 @@ panfrost_fence_server_sync(struct pipe_context *pctx,
+@@ -1511,6 +1511,11 @@ panfrost_fence_server_sync(struct pipe_context *pctx,
           if (ret <= 0)
              mesa_loge("panfrost: kbase fence_server_sync wait failed (ret=%d, errno=%d)\n",
                        ret, errno);
@@ -300,10 +299,10 @@ index b8719231..7361f56b 100644
  };
  
 diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
-index e765c2b4..fc43f548 100644
+index 9f68cf56..ddfac7a1 100644
 --- a/src/gallium/drivers/panfrost/pan_screen.c
 +++ b/src/gallium/drivers/panfrost/pan_screen.c
-@@ -930,7 +930,9 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+@@ -984,7 +984,9 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
     caps->supported_prim_modes =
     caps->supported_prim_modes_with_restart = modes;
  

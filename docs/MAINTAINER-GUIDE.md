@@ -93,8 +93,8 @@ XringO1-Droidspaces-LKM/
 
 ### 3.2 图形与显示栈（纯容器用户态，不触碰 Android 系统库）
 
-- **Mesa 基线（v1.2.1：`Alhkxsj/mesa` `main@1d45bee2` + 3 个 MIT 补丁）**：
-  - `patches-kbase-20261218/` 仅保留 3 个重基补丁（16 核跳过 112B `CSG_CREATE` 探测、P0 kbase `sync_file` fence 导入导出、P1 KCPU 批量入队 + 4K 非 OOM 快路径）；旧 `kbase-20261208` 12 补丁中 9 个已合入上游，保留作历史基线。真机离屏 Zink `glmark2-es2-wayland` **3,082 → 10,685（+246.7%）**，`vkmark` +3.2%。
+- **Mesa 基线（v1.2.7：`Alhkxsj/mesa` `main@cf5d55b6f4` + 6 个重基 MIT 补丁）**：
+  - `patches-kbase-20261218/` 保留 6 个重基补丁（`0001`–`0003` 重基补丁 + `0004`–`0006` T64 clean-room 补丁；原 `0007`/`0008` 已合入上游并退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6；桌面通过 `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink` 默认保持 PanVK+Zink）；旧 `kbase-20261208` 12 补丁中 9 个已合入上游，保留作历史基线。真机离屏 Zink `glmark2-es2-wayland` **3,082 → 10,685（+246.7%）**，`vkmark` +3.2%。
   - 安装于独立前缀 `/opt/u2604-panvk/`（默认主力）与 `/opt/u2604-panfrost-exp/`（实验可切换），不覆盖系统 Mesa；`u2604-gpu-stack panvk|panfrost|bridge` 切换。
   - **日常默认必须是 `GPU_STACK=panvk`**：`panfrost` 在 120Hz 桌面压测中 SurfaceFlinger `missedFrames` 比 `panvk` 差 **11.2×**（67.3 vs 6.0），直连 kbase 存在低频 CSF 上下文回收 `EIO → noop → SIGSEGV`，原厂 kbase 1.30 拒绝 `KCPU_QUEUE_ENQUEUE nr_commands=2`，且竖屏 `2136×3200`（`stride=8544`）不满足 64B 对齐；`panfrost` 仅在纯 OpenGL 吞吐/较低 gnome-shell RSS 上有优势，对 Vulkan（Steam/DXVK/Chromium）无增益。
   - **已知 Android 侧现象（HyperOS `MI-SF` 刷新率投票死锁）**：Anland 前台静止几乎不出帧时 `MI-SF` 的 `setIdleFps`(→60Hz) 与 `isTpIdleScene`(→120Hz) 约 1.0 s 周期互斥切换，肉眼周期性轻度抽搐；已排除渲染错序/撕裂，`min_refresh_rate`/`is_smart_fps` 无效。不允许改 SurfaceFlinger，未来只能从用户态（Anland/mutter 微量心跳帧）缓解。相关高刷/EDID/HWC watchdog 调研参考 `zhentouzz/Xring-144Hz-Unlock`（MIT）与 `liang1228/Midex`（MIT）。

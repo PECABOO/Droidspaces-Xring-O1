@@ -31,7 +31,7 @@
 | DRM / Root | Only `/dev/dri/card0` (226:0, no `renderD*`); KernelSU `ksud 3.3.1` LKM in `init_boot`; host module `u2604_mali_host` v1.2.5 |
 | Container / Desktop | Ubuntu 26.04.1 ARM64 (sparse ext4, systemd PID 1); GNOME 50 + `mutter-anland` 50.1 (built-in GNOME Shell Xwayland); legacy `niri-anland` 26.4.0 optional |
 | Runtime / Display | Droidspaces v7.4.0 (compatible with v7.2.0+ and v7.6.0); Anland `5.19 compat` 120 Hz zero-copy presentation |
-| Graphics stack | Mesa `main@1d45bee2` + 3 XRING O1 patches (`patches-kbase-20261218/`; old `kbase-20261208` 12-patch set kept as history); `xwayland-kbase` v1.2.0 + 2 audit-hardening patches; Zink OpenGL 4.6 / GLES 3.2 |
+| Graphics stack | Mesa `main@cf5d55b6f4` + 6 rebased XRING O1 MIT patches (`patches-kbase-20261218/`, former `0007`/`0008` merged upstream and retired; includes `dimensity-9300-fullstack`, bundling PanVK+Zink GL 4.6 and Native Panfrost GL 4.6; desktop keeps PanVK+Zink default via `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink`); `xwayland-kbase` v1.2.0 + 2 audit-hardening patches |
 | Wine / Steam | Hangover 11.16, Box64 v0.4.5, Wine 11.23, DXVK 2.7.1 (`arm64ec` / `x32` / `x64`); native ARM64 Steam online installer |
 | RAM / Panel | 15.9 GB RAM + 8 GB swapfile + 16 GB zram (lzo-rle); 3200×2136 @ 120 Hz |
 

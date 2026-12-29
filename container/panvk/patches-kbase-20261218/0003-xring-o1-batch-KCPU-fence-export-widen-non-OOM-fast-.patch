@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # From: PECABOO <227432649+PECABOO@users.noreply.github.com>
 # Date: Fri, 18 Dec 2026 23:34:22 +0800
-# Subject: [PATCH 3/3] xring-o1: batch KCPU fence export + widen non-OOM fast path to 4K
-#
+# Subject: [PATCH] xring-o1: batch KCPU fence export + widen non-OOM fast path
+#  to 4K
 #
 # Two independent, env-switchable optimizations for the kbase-driven Gallium Panfrost desktop stack, both defaulting to on and A/B-able on one binary:
 #
@@ -11,10 +11,10 @@
 # P1-B (PANFROST_KBASE_FAST_BATCH_4K, default 1): widen the guaranteed non-OOM small-batch fast path FB ceiling from 2048x2048 to 4096x4096 so a 3200x2136 full-screen desktop composite hits it instead of packing three incremental-rendering FBDs plus a blocking cs_load32 OOM probe per frame. PANFROST_KBASE_LOG_FAST_BATCH=1 prints running hit/skip counts.
 
 diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
-index badd2f48..a0ef7d24 100644
+index 38c5c33f..ae902a46 100644
 --- a/src/gallium/drivers/panfrost/pan_context.c
 +++ b/src/gallium/drivers/panfrost/pan_context.c
-@@ -120,24 +120,13 @@ panfrost_kbase_async_sync(struct panfrost_context *ctx,
+@@ -125,24 +125,13 @@ panfrost_kbase_async_sync(struct panfrost_context *ctx,
     if (!ctx->csf.kbase_kcpu)
        return false;
  
@@ -47,18 +47,18 @@ index badd2f48..a0ef7d24 100644
           close(sync_fd);
        return false;
 diff --git a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
-index 802076d9..1cf38fd1 100644
+index 6d0788e5..6e1d4866 100644
 --- a/src/gallium/drivers/panfrost/pan_csf.c
 +++ b/src/gallium/drivers/panfrost/pan_csf.c
-@@ -28,6 +28,7 @@
- #include "kmod/kbase_kmod.h"
+@@ -29,6 +29,7 @@
  #include "panvk_kbase_dvfs.h"
+ #include "util/cache_ops.h"
  #include "util/libsync.h"
 +#include "util/u_atomic.h"
  #endif
  
  #if PAN_ARCH < 10
-@@ -1340,6 +1341,25 @@ emit_ir_fbd(struct pan_csf_tiler_oom_ctx *ctx, enum pan_rendering_pass pass,
+@@ -1348,6 +1349,25 @@ emit_ir_fbd(struct pan_csf_tiler_oom_ctx *ctx, enum pan_rendering_pass pass,
  #endif
  }
  
@@ -84,7 +84,7 @@ index 802076d9..1cf38fd1 100644
  void
  GENX(csf_emit_fbds)(struct panfrost_batch *batch, struct pan_fb_info *fb,
                      struct pan_tls_info *tls)
-@@ -1380,24 +1400,39 @@ GENX(csf_emit_fbds)(struct panfrost_batch *batch, struct pan_fb_info *fb,
+@@ -1388,24 +1408,39 @@ GENX(csf_emit_fbds)(struct panfrost_batch *batch, struct pan_fb_info *fb,
  
  #ifdef HAVE_PAN_KMOD_KBASE
     /* Guaranteed non-OOM small batches (<= 8K non-indirect vertices, <= 32
@@ -182,7 +182,7 @@ index 789ad9f6..b4e4edc7 100644
              close(sync_fd);
           mtx_unlock(&dev->kbase_fence_lock);
 diff --git a/src/panfrost/lib/kmod/kbase_csf.c b/src/panfrost/lib/kmod/kbase_csf.c
-index a2fbe859..2e8ceb31 100644
+index 714f9e64..b5aeeab4 100644
 --- a/src/panfrost/lib/kmod/kbase_csf.c
 +++ b/src/panfrost/lib/kmod/kbase_csf.c
 @@ -27,6 +27,7 @@
@@ -193,7 +193,7 @@ index a2fbe859..2e8ceb31 100644
  
  #define CSF_PAGE_SIZE 4096u
  #define CSF_MAX_GROUPS 256u
-@@ -2040,8 +2041,9 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
+@@ -2085,8 +2086,9 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
   * copied out of userspace at enqueue time, so the staging array only needs to
   * live for the duration of the ioctl.
   *
@@ -205,7 +205,7 @@ index a2fbe859..2e8ceb31 100644
   */
  struct kbase_csf_kcpu {
     struct kbase_csf_context *ctx;
-@@ -2147,3 +2149,136 @@ kbase_csf_kcpu_cqs_wait(struct kbase_csf_kcpu *kcpu, uint64_t addr, uint32_t val
+@@ -2192,3 +2194,136 @@ kbase_csf_kcpu_cqs_wait(struct kbase_csf_kcpu *kcpu, uint64_t addr, uint32_t val
  
     return kbase_csf_kcpu_enqueue(kcpu, &command);
  }
@@ -343,10 +343,10 @@ index a2fbe859..2e8ceb31 100644
 +   return kbase_csf_kcpu_fence_signal(kcpu, fd);
 +}
 diff --git a/src/panfrost/lib/kmod/kbase_csf.h b/src/panfrost/lib/kmod/kbase_csf.h
-index fe34ad91..608aeeae 100644
+index 84823e40..ea8fa50c 100644
 --- a/src/panfrost/lib/kmod/kbase_csf.h
 +++ b/src/panfrost/lib/kmod/kbase_csf.h
-@@ -161,4 +161,30 @@ int kbase_csf_kcpu_fence_signal(struct kbase_csf_kcpu *kcpu, int *fd);
+@@ -163,4 +163,30 @@ int kbase_csf_kcpu_fence_signal(struct kbase_csf_kcpu *kcpu, int *fd);
  int kbase_csf_kcpu_cqs_wait(struct kbase_csf_kcpu *kcpu, uint64_t addr,
                              uint32_t val);
  

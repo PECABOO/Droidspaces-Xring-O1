@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# T79-Mutter: exponential backoff for Anland consumer reconnect polling.
+#
+# Inspired by SuperTurtleDev/anland PR #160 (33c47ad3a4 / 502d43549b), which
+# adds reconnect polling backoff when the Android consumer is detached.
+#
+# Previously MetaBackendAnland polled reconnect_cb() at a fixed 200 ms interval
+# (5 wakeups/sec) while disconnected. This patch doubles the delay on each
+# failed attempt (200 -> 400 -> 800 -> 1600 -> 2000 ms) up to
+# ANLAND_RECONNECT_MAX_MS (default 2000, clamped 200..10000), clears the old
+# reconnect_source_id before scheduling the next timer, and resets the interval
+# back to 200 ms on successful activation, invalidate_consumer(),
+# on_device_fallback(), and on_input_display_refresh().
+--- a/src/backends/anland/meta-backend-anland.c
++++ b/src/backends/anland/meta-backend-anland.c
+@@ -43,6 +43,7 @@
+ #include <wayland-server-core.h>
+ 
+ #define ANLAND_RECONNECT_INTERVAL_MS 200
++#define ANLAND_RECONNECT_MAX_INTERVAL_MS 2000
+ /* Upper bound for a blocking daemon handshake once the main loop is running. */
+ #define ANLAND_RUNTIME_CONNECT_TIMEOUT_MS 2000
+ /* Protocol pixel-format convention shared by the daemon and every consumer
+@@ -85,6 +86,8 @@
+   /* Connector state as reported by the shared device layer. */
+   anland_device_output_t output;
+   guint reconnect_source_id;
++  guint reconnect_interval_ms;
++  guint reconnect_max_interval_ms;
+   MetaAnlandAudio *audio;
+   MetaAnlandCamera *camera;
+   MetaAnlandInput *input;
+@@ -1247,6 +1250,7 @@
+    * so no stale commit or release fence survives into the next session. */
+   dispatch_present_events (backend);
+ 
++  backend->reconnect_interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
+   schedule_reconnect (backend);
+ }
+ 
+@@ -2142,11 +2146,41 @@
+ static void
+ schedule_reconnect (MetaBackendAnland *backend)
+ {
++  guint interval_ms;
++
+   if (backend->reconnect_source_id)
+     return;
+ 
++  interval_ms = backend->reconnect_interval_ms;
++  if (interval_ms < ANLAND_RECONNECT_INTERVAL_MS)
++    interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
++
+   backend->reconnect_source_id =
+-    g_timeout_add (ANLAND_RECONNECT_INTERVAL_MS, reconnect_cb, backend);
++    g_timeout_add (interval_ms, reconnect_cb, backend);
++}
++
++static gboolean
++reschedule_reconnect_backoff (MetaBackendAnland *backend)
++{
++  guint max_ms = backend->reconnect_max_interval_ms;
++  guint next_ms;
++
++  if (max_ms < ANLAND_RECONNECT_INTERVAL_MS)
++    max_ms = ANLAND_RECONNECT_MAX_INTERVAL_MS;
++
++  next_ms = backend->reconnect_interval_ms;
++  if (next_ms < ANLAND_RECONNECT_INTERVAL_MS)
++    next_ms = ANLAND_RECONNECT_INTERVAL_MS;
++  else
++    next_ms = MIN (next_ms * 2, max_ms);
++
++  backend->reconnect_interval_ms = next_ms;
++  /* Clear the expiring source id before installing the next timer so no
++   * stale id or duplicate timeout can survive. */
++  backend->reconnect_source_id = 0;
++  backend->reconnect_source_id =
++    g_timeout_add (next_ms, reconnect_cb, backend);
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static void
+@@ -2155,6 +2189,7 @@
+   MetaBackendAnland *backend = user_data;
+ 
+   deactivate_consumer (backend);
++  backend->reconnect_interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
+   schedule_reconnect (backend);
+ }
+ 
+@@ -2169,6 +2204,7 @@
+ 
+   backend->output.refresh_mhz = refresh_mhz;
+   deactivate_consumer (backend);
++  backend->reconnect_interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
+   if (!update_virtual_monitor (backend, NULL))
+     {
+       clear_device (backend);
+@@ -2195,11 +2231,11 @@
+                                 backend->output.height > 0;
+ 
+       if (!connect_device (backend, deferred, NULL))
+-        return G_SOURCE_CONTINUE;
++        return reschedule_reconnect_backoff (backend);
+       if (!update_virtual_monitor (backend, NULL))
+         {
+           clear_device (backend);
+-          return G_SOURCE_CONTINUE;
++          return reschedule_reconnect_backoff (backend);
+         }
+       anland_device_set_fallback_cb (backend->device, on_device_fallback,
+                                      backend);
+@@ -2211,7 +2247,7 @@
+   if (!anland_device_is_daemon_alive (backend->device))
+     {
+       clear_device (backend);
+-      return G_SOURCE_CONTINUE;
++      return reschedule_reconnect_backoff (backend);
+     }
+ 
+   /* Reconnect waits for the old session's events to drain before reusing buffer
+@@ -2222,12 +2258,13 @@
+   /* The shared layer runs the handshake and publishes the first render target
+    * on success. */
+   if (anland_de_backend_reconnect (backend->present_backend) != 0)
+-    return G_SOURCE_CONTINUE; /* no consumer yet, or unusable selection */
++    return reschedule_reconnect_backoff (backend); /* no consumer yet, or unusable selection */
+ 
+   if (!activate_consumer (backend))
+-    return G_SOURCE_CONTINUE;
++    return reschedule_reconnect_backoff (backend);
+ 
+   backend->reconnect_source_id = 0;
++  backend->reconnect_interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -2369,6 +2406,20 @@
+   const char *trailing_env = g_getenv ("ANLAND_TRAILING_TICKS");
+   const char *keepalive_mode_env = g_getenv ("ANLAND_KEEPALIVE_MODE");
+   const char *partial_redraw_env = g_getenv ("ANLAND_PARTIAL_REDRAW");
++  const char *reconnect_max_env = g_getenv ("ANLAND_RECONNECT_MAX_MS");
++
++  backend_anland->reconnect_interval_ms = ANLAND_RECONNECT_INTERVAL_MS;
++  backend_anland->reconnect_max_interval_ms = ANLAND_RECONNECT_MAX_INTERVAL_MS;
++  if (reconnect_max_env && *reconnect_max_env)
++    {
++      char *end = NULL;
++      gint64 v = g_ascii_strtoll (reconnect_max_env, &end, 10);
++
++      if (end != reconnect_max_env)
++        backend_anland->reconnect_max_interval_ms =
++          (guint) CLAMP (v, (gint64) ANLAND_RECONNECT_INTERVAL_MS,
++                         (gint64) 10000);
++    }
+ 
+   backend_anland->hdr_allowed = !anland_hdr_environment_disabled (hdr_policy);
+   backend_anland->on_demand_present =

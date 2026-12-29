@@ -155,11 +155,20 @@ if grep -q 'clean_stale_sockets' "$HOST/u2604-host-gate.sh" &&
    python3 - "$HOST/u2604-host-gate.sh" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-i = s.index('stop_all() {')
-body = s[i:s.index('\n}\n', i)]
-j = s.index('start_all() {')
-sbody = s[j:s.index('\n}\n', j)]
-sys.exit(0 if 'clean_stale_sockets' in body and 'clean_stale_sockets' in sbody else 1)
+def fn_body(name):
+    i = s.index(f'{name}() {{')
+    return s[i:s.index('\n}\n', i)]
+stop_body = fn_body('stop_all')
+start_body = fn_body('start_all')
+stop_desktop = fn_body('stop_desktop_daemons')
+start_desktop = fn_body('start_desktop_daemons')
+stop_ok = ('clean_stale_sockets' in stop_body or
+           ('stop_desktop_daemons' in stop_body and
+            'clean_stale_sockets' in stop_desktop))
+start_ok = ('clean_stale_sockets' in start_body or
+            ('start_desktop_daemons' in start_body and
+             'clean_stale_sockets' in start_desktop))
+sys.exit(0 if stop_ok and start_ok else 1)
 PY
 then
     ok "gate: stale daemon sockets cleaned on stop and before start (deterministic stop->start)"

@@ -59,7 +59,7 @@ MESON_OPTS=(
 )
 
 # String markers that MUST be present in the freshly built library. Each one
-# corresponds to one of the seven u2604 patches shipped in this directory.
+# corresponds to one of the nine u2604 patches shipped in this directory.
 MARKERS=(
   ANLAND_ON_DEMAND_PRESENT      # u2604-anland-ondemand-present.patch
   ANLAND_IDLE_KEEPALIVE_MS      # u2604-anland-ondemand-present.patch
@@ -72,6 +72,8 @@ MARKERS=(
   ANLAND_TRAILING_TICKS         # u2604-anland-partial-redraw-pacing.patch
   ANLAND_KEEPALIVE_MODE         # u2604-anland-partial-redraw-pacing.patch
   ANLAND_PARTIAL_REDRAW         # u2604-anland-partial-redraw-pacing.patch
+  u2604-x11-moveresize-dip-fallback # u2604-x11-moveresize-hidpi-fallback.patch
+  ANLAND_RECONNECT_MAX_MS       # u2604-anland-reconnect-backoff.patch
 )
 
 exec >>"$LOG" 2>&1
@@ -124,17 +126,22 @@ ls -lh "$BUILT" "$BUILT_CLUTTER"
 say "B2. MUTTER_LIBEXECDIR must be /usr/libexec"
 LIBEXEC=$(strings "$BUILT" | grep -oE '/usr(/local)?/libexec(/mutter-x11-frames)?' | sort -u)
 echo "libexecdir_candidates=$LIBEXEC"
-if ! printf '%s\n' "$LIBEXEC" | grep -qE '^/usr/libexec(/mutter-x11-frames)?$'; then
+if ! printf '%s\n' "$LIBEXEC" | grep -E '^/usr/libexec(/mutter-x11-frames)?$' >/dev/null; then
   echo "FATAL: /usr/libexec not baked in — rebuild with --prefix=/usr"
   exit 1
 fi
 
 # ---------------------------------------------------------------- B3. markers
+# Capture strings(1) once to avoid SIGPIPE (rc=141) under `set -o pipefail`
+# when `grep -q` exits early on a match.
 say "B3. patch markers in the freshly built library"
+BUILT_STRINGS="/tmp/u2604-mutter-strings.$$"
+strings "$BUILT" > "$BUILT_STRINGS" || { rm -f "$BUILT_STRINGS"; echo "FATAL: strings failed on $BUILT"; exit 1; }
 MARK_FAIL=0
 for s in "${MARKERS[@]}"; do
-  if strings "$BUILT" | grep -qF -- "$s"; then echo "  OK   $s"; else echo "  MISS $s"; MARK_FAIL=1; fi
+  if grep -qF -- "$s" "$BUILT_STRINGS"; then echo "  OK   $s"; else echo "  MISS $s"; MARK_FAIL=1; fi
 done
+rm -f "$BUILT_STRINGS"
 [ "$MARK_FAIL" -eq 0 ] || { echo "FATAL: markers missing in built lib"; exit 1; }
 
 # ---------------------------------------------------------------- B4. backup + install
@@ -173,9 +180,15 @@ sha256sum "$TARGET" "$TARGET_CLUTTER"
 file "$TARGET" "$TARGET_CLUTTER"
 
 say "B4b. markers in the INSTALLED library"
-for s in "${MARKERS[@]}"; do
-  if strings "$TARGET" | grep -qF -- "$s"; then echo "  OK   $s"; else echo "  MISS $s"; fi
-done
+TARGET_STRINGS="/tmp/u2604-mutter-target-strings.$$"
+if strings "$TARGET" > "$TARGET_STRINGS"; then
+  for s in "${MARKERS[@]}"; do
+    if grep -qF -- "$s" "$TARGET_STRINGS"; then echo "  OK   $s"; else echo "  MISS $s"; fi
+  done
+else
+  echo "[warn] strings failed on $TARGET"
+fi
+rm -f "$TARGET_STRINGS"
 
 # ---------------------------------------------------------------- B5. restart
 # Never use `pkill -f` / `killall` here: they match unrelated processes.

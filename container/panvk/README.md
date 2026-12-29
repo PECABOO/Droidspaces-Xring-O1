@@ -1,4 +1,4 @@
-# `container/panvk/` — Mesa `kbase-20261208` / `main@1d45bee2` (PanVK + Zink & Native Panfrost)
+# `container/panvk/` — Mesa `kbase-20261208` / `main@cf5d55b6f4` (PanVK + Zink & Native Panfrost)
 
 > **License / 许可证**:
 > - `patches-kbase-20261218/*.patch`, `patches-kbase-20261208/*.patch` & `patches/*.patch`: `SPDX-License-Identifier: MIT` (upstream `Alhkxsj/mesa` + XRING O1 patches)
@@ -8,7 +8,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.1 新基线**（`Alhkxsj/mesa` `main@1d45bee2` + 3 个重基 MIT 补丁 + 3 个 clean-room PanVK 补丁；`kbase-20261208` 的 12 个补丁中已有 9 个合入上游） |
+| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.7 新基线**（`Alhkxsj/mesa` `main@cf5d55b6f4` + 3 个重基 MIT 补丁 + 3 个 clean-room PanVK 补丁；原 `0007`/`0008` 与 `kbase-20261208` 的 12 个补丁中 9 个已合入上游并退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6） |
 | [`patches-kbase-20261208/`](patches-kbase-20261208/) | v1.2.0 统一基线（`Alhkxsj/mesa` `main` @ `kbase-20261208` / `d7d33b99` + XRING O1 PanVK/Native Panfrost P0+P1 共 12 个 MIT 补丁） |
 | [`patches/`](patches/) | v1.1.0 早期参考补丁（5 个 MIT 补丁，保留供对照） |
 | [`u2604-gpu-stack`](u2604-gpu-stack) | 容器内 GPU 栈切换命令（`status` / `panvk` / `panfrost` / `bridge`） |
@@ -17,14 +17,12 @@
 
 ---
 
-## 零、`main@1d45bee2` 6 补丁系列（`patches-kbase-20261218/`，v1.2.1）
+## 零、`main@cf5d55b6f4` 6 补丁系列（`patches-kbase-20261218/`，v1.2.7+）
 
 上游 [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) 的 `main` 已推进到
-`1d45bee2864986fbcf9d2f89424fd7b57cbf7c52`（`kbase-20261208` 标签随后只指向文档提交）。
-对比 `d7d33b99..1d45bee2` 的 31 个提交后确认：**`patches-kbase-20261208/` 的 12 个补丁中
-有 9 个已合入 / 被上游等价实现覆盖**（`0001` 核心数白名单由 `9016d141`/`3574de86` 的
-`pan_get_model()` 取代；`0002`、`0003`、`0005`、`0006`、`0007`、`0008`、`0009`、`0010`
-分别由 `169825e4`、`a28f2af5` 合入或改进）。因此新基线保留 3 个重基后的干净 MIT 补丁，并叠加 3 个 clean-room PanVK 修正补丁（`0004`–`0006`）：
+`cf5d55b6f4`（合并 `dimensity-9300-fullstack`；同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6，`loader_kbase_prefer_panfrost()` 默认已改为原生 Panfrost，因此桌面会话通过 `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink` 默认保持 PanVK+Zink）。
+对比 `d7d33b99..cf5d55b6f4` 后确认：**`patches-kbase-20261208/` 的 12 个补丁中
+有 9 个已合入 / 被上游等价实现覆盖**，且原 `0007`（tiler heap drain）与 `0008`（`PANVK_KBASE_DIAG_CSF`）亦已正式合入上游主线并退休。因此新基线保留 6 个重基后的干净 MIT 补丁（`0001`–`0003` 重基补丁 + `0004`–`0006` clean-room PanVK 修正补丁）：
 
 | 补丁 | 对应旧补丁 | 说明 |
 |---|---|---|
@@ -41,7 +39,7 @@
 ```bash
 git clone https://github.com/Alhkxsj/mesa.git mesa-next
 cd mesa-next
-git checkout 1d45bee2864986fbcf9d2f89424fd7b57cbf7c52   # main@1d45bee2
+git checkout cf5d55b6f4   # main@cf5d55b6f4
 for p in /path/to/container/panvk/patches-kbase-20261218/*.patch; do
     patch -p1 < "$p"
 done
@@ -86,7 +84,7 @@ for p in /path/to/container/panvk/patches-kbase-20261208/*.patch; do
 done
 ```
 
-> v1.2.1 起推荐使用上面的 `main@1d45bee2` + `patches-kbase-20261218/` 6 补丁系列；
+> v1.2.7 起推荐使用上面的 `main@cf5d55b6f4` + `patches-kbase-20261218/` 6 补丁系列；
 > 本节保留用于复现 v1.2.0 基线或对照旧补丁。
 
 ### 2. 构建 PanVK + Zink/kopper 栈（`/opt/u2604-panvk`）
@@ -166,6 +164,8 @@ panfrost-run glxinfo -B
 | `PANVK_KBASE_WAIT_WFE` | `0` | 仅设为 `1` 时启用 AArch64 WFE 等待 |
 | `PANVK_KBASE_MSRTSS` | Android `1` / 非 Android `0` | 在 `apiVersion1.4` 上启用 `VK_EXT_multisampled_render_to_single_sampled`；`=1/0` 显式覆盖 |
 | `PANVK_KBASE_WLS_PAD` | Android `0` / 非 Android `1` | 对 `0 < wls_size <= 4096` 的小型 compute WLS 分配填充至 `pan_wls_adjust_size(wls_size) * 2` |
+| `PANVK_KBASE_DIAG_CSF` | `0` | 设为 `1` 时打印 kbase CSG 队列组错误句柄、类型与原始载荷（`main@cf5d55b6f4` 已合入上游） |
+| `PANFROST_KBASE_GL_DEFAULT` | `panfrost`（上游默认） / `zink`（桌面默认） | 无 `MESA_LOADER_DRIVER_OVERRIDE` 时的 GL 兜底驱动；桌面会话与 `panvk-run` 显式设为 `zink` |
 | `PANFROST_KBASE_SYNC_FD` | `true` | P0 `sync_file` 异步导入导出 |
 | `PANFROST_KBASE_KCPU_BATCH` | `true` | P1-A KCPU 双命令批量入队 |
 | `PANFROST_KBASE_FAST_BATCH_4K` | `true` | P1-B 非 OOM 快路径 4K 阈值 |

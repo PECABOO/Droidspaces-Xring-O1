@@ -16,6 +16,8 @@
 #   6. u2604-kbd-bridge-client.patch
 #   7. u2604-anland-freeze-hardening.patch
 #   8. u2604-anland-partial-redraw-pacing.patch
+#   9. u2604-x11-moveresize-hidpi-fallback.patch
+#  10. u2604-anland-reconnect-backoff.patch
 #
 # Run on any Linux aarch64/x86_64 box with dpkg-dev + quilt + patch.
 # The resulting tree is then handed to mutter-anland-rebuild.sh inside the
@@ -64,7 +66,7 @@ if [ ! -f "$DSC" ]; then
 fi
 
 rm -rf "mutter-${MUTTER_VERSION%-*}"
-dpkg-source -x "$DSC"
+dpkg-source -x --skip-patches "$DSC"
 TREE=$(find . -maxdepth 1 -type d -name 'mutter-*' | head -n1)
 [ -n "$TREE" ] || die "unpacked tree not found"
 log "   unpacked: $TREE"
@@ -104,11 +106,12 @@ ANLAND_OVERLAY="$ANLAND_GNOME/anland_backend/mutter"
 # plain -a would stage dangling links instead of the shared sources.
 ( cd "$TREE" && cp -aL "$ANLAND_OVERLAY/." . ) || die "anland overlay merge failed"
 
-# ---- 4. apply the seven u2604 patches, in this exact order ----------------
+# ---- 4. apply the nine u2604 patches, in this exact order -----------------
 # Order matters: the scroll-invert, touchpad-bridge and keyboard-bridge patches
-# touch the same file, the bridge clients add their protocol headers, and the
-# partial-redraw/pacing patch extends the on-demand present state.
-log "4. applying the seven u2604 patches"
+# touch the same file, the bridge clients add their protocol headers, the
+# partial-redraw/pacing patch extends the on-demand present state, and the
+# reconnect-backoff patch builds on freeze-hardening's reconnect paths.
+log "4. applying the nine u2604 patches"
 U2604_PATCHES=(
   u2604-anland-scroll-invert.patch
   u2604-touchpad-seat-wrappers.patch
@@ -117,6 +120,8 @@ U2604_PATCHES=(
   u2604-kbd-bridge-client.patch
   u2604-anland-freeze-hardening.patch
   u2604-anland-partial-redraw-pacing.patch
+  u2604-x11-moveresize-hidpi-fallback.patch
+  u2604-anland-reconnect-backoff.patch
 )
 for p in "${U2604_PATCHES[@]}"; do
   [ -f "$PATCH_DIR/$p" ] || die "missing patch: $PATCH_DIR/$p"
@@ -132,7 +137,8 @@ for s in ANLAND_ON_DEMAND_PRESENT ANLAND_IDLE_KEEPALIVE_MS anland-rotating-targe
          trailing_release_ticks u2604-kbd-mutter.sock \
          ANLAND_DISABLE_KBD_BRIDGE ANLAND_FRAME_WATCHDOG_MS \
          ANLAND_TRAILING_TICKS ANLAND_KEEPALIVE_MODE \
-         ANLAND_PARTIAL_REDRAW; do
+         ANLAND_PARTIAL_REDRAW u2604-x11-moveresize-dip-fallback \
+         ANLAND_RECONNECT_MAX_MS; do
   n=$(grep -rl -- "$s" "$TREE/src" 2>/dev/null | wc -l)
   printf '   %-32s -> %s file(s)\n' "$s" "$n"
   [ "$n" -gt 0 ] || die "marker not found in source: $s"

@@ -110,7 +110,7 @@ for k in \
     PANVK_KBASE_MEM_GROUP PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET \
     PANVK_KBASE_POWERD_VERBOSE PANVK_KBASE_DEVICE \
     PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE \
-    PANFROST_KBASE_DEVICE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE \
+    PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE \
     VK_DRIVER_FILES; do
     if [[ -v $k ]]; then
         printf '%s=%s\n' "$k" "${!k}"
@@ -145,6 +145,7 @@ assert_line "$TMP/panvk.out" "PANVK_KBASE_DEVICE=/dev/mali0" "panvk-run device=/
 assert_line "$TMP/panvk.out" "PAN_KMOD_RESTRICT_TO_BACKENDS=kbase" "panvk-run restrict=kbase"
 assert_line "$TMP/panvk.out" "GALLIUM_DRIVER=zink" "panvk-run GALLIUM_DRIVER=zink"
 assert_line "$TMP/panvk.out" "MESA_LOADER_DRIVER_OVERRIDE=zink" "panvk-run MESA_LOADER_DRIVER_OVERRIDE=zink"
+assert_line "$TMP/panvk.out" "PANFROST_KBASE_GL_DEFAULT=zink" "panvk-run PANFROST_KBASE_GL_DEFAULT=zink"
 
 echo "== 4. panfrost-run behavioral probe =="
 env "${DIRTY_ENV[@]}" "$PANFROST_RUN" "$PROBE" > "$TMP/panfrost.out"
@@ -159,6 +160,7 @@ assert_line "$TMP/panfrost.out" "PANFROST_KBASE_DEVICE=/dev/mali0" "panfrost-run
 assert_line "$TMP/panfrost.out" "PANVK_KBASE_DEVICE=/dev/mali0" "panfrost-run PanVK device=/dev/mali0"
 assert_line "$TMP/panfrost.out" "PAN_KMOD_RESTRICT_TO_BACKENDS=kbase" "panfrost-run restrict=kbase"
 assert_line "$TMP/panfrost.out" "MESA_LOADER_DRIVER_OVERRIDE=panfrost" "panfrost-run MESA_LOADER_DRIVER_OVERRIDE=panfrost"
+assert_line "$TMP/panfrost.out" "PANFROST_KBASE_GL_DEFAULT=panfrost" "panfrost-run PANFROST_KBASE_GL_DEFAULT=panfrost"
 assert_line "$TMP/panfrost.out" "GALLIUM_DRIVER=<unset>" "panfrost-run GALLIUM_DRIVER unset"
 assert_line "$TMP/panfrost.out" "VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json" "panfrost-run Vulkan ICD is PanVK"
 
@@ -181,7 +183,7 @@ for branch in panvk panfrost; do
         printf 'PANVK_KBASE_POWERD_SOCKET=stale-sock\n'
         printf 'PANVK_KBASE_POWERD_VERBOSE=1\n'
         cat "$TMP/session-$branch.sh"
-        printf 'env | grep -E "^(PANVK_KBASE_MTK_PROFILE|PANVK_KBASE_MTK_BOOST|PANVK_KBASE_DDR_BOOST|PANVK_KBASE_MEM_GROUP|PANVK_KBASE_POWERD|PANFROST_KBASE_DEVICE|PANVK_KBASE_DEVICE|PAN_KMOD_RESTRICT_TO_BACKENDS|GALLIUM_DRIVER|MESA_LOADER_DRIVER_OVERRIDE)=" | LC_ALL=C sort\n'
+        printf 'env | grep -E "^(PANVK_KBASE_MTK_PROFILE|PANVK_KBASE_MTK_BOOST|PANVK_KBASE_DDR_BOOST|PANVK_KBASE_MEM_GROUP|PANVK_KBASE_POWERD|PANFROST_KBASE_DEVICE|PANFROST_KBASE_GL_DEFAULT|PANVK_KBASE_DEVICE|PAN_KMOD_RESTRICT_TO_BACKENDS|GALLIUM_DRIVER|MESA_LOADER_DRIVER_OVERRIDE)=" | LC_ALL=C sort\n'
         printf 'for k in PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE; do if [[ -v $k ]]; then echo "$k=SET"; else echo "$k=<unset>"; fi; done\n'
     } > "$TMP/run-$branch.sh"
     if env -u PANVK_KBASE_POWERD -u PANVK_KBASE_POWERD_SOCKET -u PANVK_KBASE_POWERD_VERBOSE \
@@ -202,8 +204,10 @@ done
 assert_line "$TMP/session-panvk.out" "PANVK_KBASE_DEVICE=/dev/mali0" "session panvk device=/dev/mali0"
 assert_line "$TMP/session-panvk.out" "GALLIUM_DRIVER=zink" "session panvk GALLIUM_DRIVER=zink"
 assert_line "$TMP/session-panvk.out" "MESA_LOADER_DRIVER_OVERRIDE=zink" "session panvk loader override=zink"
+assert_line "$TMP/session-panvk.out" "PANFROST_KBASE_GL_DEFAULT=zink" "session panvk PANFROST_KBASE_GL_DEFAULT=zink"
 assert_line "$TMP/session-panfrost.out" "PANFROST_KBASE_DEVICE=/dev/mali0" "session panfrost device=/dev/mali0"
 assert_line "$TMP/session-panfrost.out" "MESA_LOADER_DRIVER_OVERRIDE=panfrost" "session panfrost loader override=panfrost"
+assert_line "$TMP/session-panfrost.out" "PANFROST_KBASE_GL_DEFAULT=panfrost" "session panfrost PANFROST_KBASE_GL_DEFAULT=panfrost"
 if grep -q '^GALLIUM_DRIVER=' "$TMP/session-panfrost.out"; then
     bad "session panfrost GALLIUM_DRIVER unset"
 else

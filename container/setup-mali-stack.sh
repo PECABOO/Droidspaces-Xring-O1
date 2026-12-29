@@ -268,6 +268,7 @@ run_as_user '
     export LIBGL_DRIVERS_PATH='"$CURRENT"'/mesa/kopper/usr/lib/dri
     export GALLIUM_DRIVER=zink
     export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export PANFROST_KBASE_GL_DEFAULT=zink
 
     echo "--- vulkaninfo --summary ---"
     vulkaninfo --summary 2>&1 | grep -E "GPU|deviceName|apiVersion|driverName|driverInfo|ERROR" | head -20

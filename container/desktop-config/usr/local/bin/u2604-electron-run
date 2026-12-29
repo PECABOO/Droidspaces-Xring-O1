@@ -59,6 +59,8 @@
 #   U2604_ELECTRON_SAFE=1         enable safe mode flags (truthy: 1/true/yes/on)
 #   U2604_ELECTRON_GPU_COMP=1     opt-in XWayland + Vulkan GPU compositing
 #   U2604_ELECTRON_NO_VAAPI=1     disable u2604 VA-API flags (GPU fallback)
+#   U2604_ELECTRON_NO_SCALE=1     disable automatic X11 HiDPI scale injection
+#   U2604_ELECTRON_SCALE_FACTOR   override detected X11 scale factor (e.g. 2)
 #   U2604_VDEC_SOCKET             host vdec socket (default: /opt/mb-sock/vdec.sock)
 #   U2604_VAAPI_DRIVER_SO         u2604 VA-API driver path (default:
 #                                 /usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so)
@@ -119,6 +121,8 @@ Environment:
   U2604_ELECTRON_SAFE=1       add --disable-partial-raster --disable-gpu-rasterization
   U2604_ELECTRON_GPU_COMP=1   opt-in XWayland + ANGLE/Skia Vulkan GPU compositing
   U2604_ELECTRON_NO_VAAPI=1   disable u2604 VA-API flags (GPU fallback)
+  U2604_ELECTRON_NO_SCALE=1   disable automatic X11 --force-device-scale-factor
+  U2604_ELECTRON_SCALE_FACTOR override detected X11 device scale factor
   U2604_VDEC_SOCKET=PATH      host vdec socket (default: /opt/mb-sock/vdec.sock)
   U2604_VAAPI_DRIVER_SO=PATH  u2604 VA-API driver path
                               (default: /usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so)
@@ -154,11 +158,41 @@ has_switch() {
     return 1
 }
 
+# Cold on-demand Xwayland starts race gsd-xsettings (which publishes Xft.dpi
+# after Mutter's X11 D-Bus helper finishes initializing), causing the first
+# X11 Electron window to open at 1x scale (tiny, 1/4 area) on HiDPI screens.
+# Reading GNOME's integer scaling-factor up front avoids the race cleanly.
+detect_x11_scale_factor() {
+    local val raw
+    if truthy "${U2604_ELECTRON_NO_SCALE:-}"; then
+        return 0
+    fi
+    if [ -n "${U2604_ELECTRON_SCALE_FACTOR:-}" ]; then
+        val=$U2604_ELECTRON_SCALE_FACTOR
+        if [[ $val =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+            case $val in
+                0|0.*|1|1.0|1.00) return 0 ;;
+                *) printf '%s' "$val"; return 0 ;;
+            esac
+        fi
+        return 0
+    fi
+    if command -v gsettings >/dev/null 2>&1; then
+        raw=$(gsettings get org.gnome.desktop.interface scaling-factor 2>/dev/null || true)
+        val=${raw##* }
+        if [[ $val =~ ^[0-9]+$ ]] && [ "$val" -ge 2 ] && [ "$val" -le 4 ]; then
+            printf '%s' "$val"
+            return 0
+        fi
+    fi
+    return 0
+}
+
 # ---------------------------------------------------------------- run mode
 build_flags() {
     FLAGS=()
     VAAPI_ACTIVE=0
-    local f key
+    local f key scale
     local -a active_flags=("${DEFAULT_FLAGS[@]}")
     if [ "$GPU_COMPOSITING" -eq 1 ]; then
         if ! truthy "${U2604_ELECTRON_NO_VAAPI:-}" \
@@ -176,6 +210,14 @@ build_flags() {
             FLAGS+=("$f")
         fi
     done
+    if [ "$GPU_COMPOSITING" -eq 1 ] \
+       && ! has_switch --ozone-platform "$@" \
+       && ! has_switch --force-device-scale-factor "$@"; then
+        scale=$(detect_x11_scale_factor)
+        if [ -n "$scale" ]; then
+            FLAGS+=("--force-device-scale-factor=$scale")
+        fi
+    fi
     if truthy "${U2604_ELECTRON_SAFE:-}"; then
         for f in "${SAFE_FLAGS[@]}"; do
             if ! has_switch "$f" "$@"; then

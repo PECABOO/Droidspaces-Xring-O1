@@ -684,7 +684,7 @@ static pid_t scan_anland_pid_full(void)
  * newest ANLAND_SCAN_WINDOW pids (a newly started Anland is always among
  * them), with a full readdir fallback every ANLAND_FULL_SCAN_MS / on wrap.
  */
-static pid_t scan_anland_pid(void)
+static pid_t scan_anland_pid(int force_full)
 {
 	pid_t last = read_last_pid();
 	pid_t best = 0;
@@ -692,7 +692,7 @@ static pid_t scan_anland_pid(void)
 	pid_t first;
 	int64_t now = mono_ms();
 
-	if (last <= 0 ||
+	if (force_full || last <= 0 ||
 	    g_last_seen_pid == 0 ||
 	    now - g_last_full_scan_ms >= ANLAND_FULL_SCAN_MS ||
 	    last < g_last_seen_pid) {
@@ -707,6 +707,18 @@ static pid_t scan_anland_pid(void)
 				if (best == 0 || pid < best)
 					best = pid;
 			}
+		}
+		/*
+		 * Container boot or rapid Android service spawns can advance
+		 * last_pid by more than ANLAND_SCAN_WINDOW in a single 2 s tick
+		 * right after Anland launches, pushing Anland out of the 64-PID
+		 * tail. Match u2604-kbd-grabd: fall back to a cached full scan
+		 * immediately instead of leaving the touchpad ungrabbed for up
+		 * to 60 s waiting for ANLAND_FULL_SCAN_MS.
+		 */
+		if (best == 0) {
+			best = scan_anland_pid_full();
+			g_last_full_scan_ms = now;
 		}
 	}
 	if (last > 0)
@@ -731,7 +743,7 @@ static void update_anland(int force_scan)
 			pid_t p;
 
 			g_last_scan_ms = now;
-			p = scan_anland_pid();
+			p = scan_anland_pid(force_scan);
 			if (p != g_anland_pid) {
 				g_anland_pid = p;
 				if (p > 0)

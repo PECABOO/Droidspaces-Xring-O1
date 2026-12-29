@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Upstream: GNOME/mutter — see LICENSES.md
+#
+# u2604-x11-moveresize-hidpi-fallback.patch
+#
+# 8th u2604 patch — Fix X11 CSD _NET_WM_MOVERESIZE touch/pointer move & resize
+# under scaled Xwayland (e.g. 2x HiDPI on Xiaomi Pad 7 Ultra).
+#
+# Under scaled Xwayland (xwayland_scale = S, e.g. 2), Chromium / Electron
+# (Ozone X11, e.g. Bilibili --gpu-compositing) sends mixed coordinates in
+# _NET_WM_MOVERESIZE data.l[0..1] when starting a touch CSD move/resize:
+#   sent = window_origin_px + (pointer_px - window_origin_px) / S
+#        = pointer_stage + (window_origin_px - window_origin_stage)
+# (adding local DIP offset onto the X11 physical window origin).
+# meta_window_protocol_to_stage_point() divides that by S again, placing it
+# far outside guess_nearest_device()'s 64 px sprite threshold so Mutter
+# silently drops every touch move and touch resize.
+#
+# Also fixes nearest_device_func() first-candidate initialization (comparing
+# against zero-initialized device_point=(0,0) could reject a sprite near the
+# top/left edge when coords.x==0 or coords.y==0).
+#
+# Behavior for compliant X11 apps (that send X11 root pixels) and 1x displays
+# is unchanged: the standard protocol-to-stage match runs first, and the
+# fallback only fires when xwayland_scale != 1 and either the scaled lookup
+# missed or a fallback candidate (mixed window_origin_px+local_dip, or pure
+# logical DIP) is strictly closer to an active pressed pointer or touchpoint
+# within 64 logical px.
+#
+--- a/src/x11/window-x11.c
++++ b/src/x11/window-x11.c
+@@ -3165,10 +3165,19 @@
+     }
+ 
+   if (ABS (point.x - data->coords.x) < nearest_threshold &&
+-      ABS (point.y - data->coords.y) < nearest_threshold &&
+-      ABS (point.x - data->coords.x) < ABS (data->device_point.x - data->coords.x) &&
+-      ABS (point.y - data->coords.y) < ABS (data->device_point.y - data->coords.y))
++      ABS (point.y - data->coords.y) < nearest_threshold)
+     {
++      if (data->sprite)
++        {
++          float dx = point.x - data->coords.x;
++          float dy = point.y - data->coords.y;
++          float best_dx = data->device_point.x - data->coords.x;
++          float best_dy = data->device_point.y - data->coords.y;
++
++          if ((dx * dx + dy * dy) >= (best_dx * best_dx + best_dy * best_dy))
++            return TRUE;
++        }
++
+       data->sprite = sprite;
+       data->device_point = point;
+     }
+@@ -3181,7 +3190,8 @@
+                       int                    root_x,
+                       int                    root_y,
+                       int                    button,
+-                      ClutterSprite        **sprite)
++                      ClutterSprite        **sprite,
++                      float                 *dist_sq_out)
+ {
+   MetaDisplay *display = meta_window_get_display (window);
+   MetaContext *context = meta_display_get_context (display);
+@@ -3196,6 +3206,13 @@
+   if (sprite && data.sprite)
+     *sprite = data.sprite;
+ 
++  if (dist_sq_out && data.sprite)
++    {
++      float dx = data.device_point.x - data.coords.x;
++      float dy = data.device_point.y - data.coords.y;
++      *dist_sq_out = dx * dx + dy * dy;
++    }
++
+   return data.sprite != NULL;
+ }
+ 
+@@ -3441,6 +3458,8 @@
+   else if (event->xclient.message_type ==
+            x11_display->atom__NET_WM_MOVERESIZE)
+     {
++      int raw_x;
++      int raw_y;
+       int x_root;
+       int y_root;
+       int action;
+@@ -3449,9 +3468,11 @@
+       guint32 timestamp;
+       MetaWindowDrag *window_drag;
+ 
++      raw_x = (int) event->xclient.data.l[0];
++      raw_y = (int) event->xclient.data.l[1];
+       meta_window_protocol_to_stage_point (window,
+-                                           event->xclient.data.l[0],
+-                                           event->xclient.data.l[1],
++                                           raw_x,
++                                           raw_y,
+                                            &x_root,
+                                            &y_root,
+                                            MTK_ROUNDING_STRATEGY_SHRINK);
+@@ -3538,8 +3559,61 @@
+                  op != META_GRAB_OP_KEYBOARD_MOVING))))
+         {
+           ClutterSprite *sprite = NULL;
++          float best_dist_sq = 0.0f;
++          gboolean matched;
++
++          matched = guess_nearest_device (window, x_root, y_root,
++                                          button, &sprite, &best_dist_sq);
++          if ((raw_x != x_root || raw_y != y_root) &&
++              (!matched || best_dist_sq > 16.0f))
++            {
++              int win_stage_x = priv->client_rect.x - priv->border_width;
++              int win_stage_y = priv->client_rect.y - priv->border_width;
++              int win_proto_x = win_stage_x;
++              int win_proto_y = win_stage_y;
++              int cand_x[2];
++              int cand_y[2];
++              int i;
++
++              meta_window_stage_to_protocol_point (window,
++                                                   win_stage_x,
++                                                   win_stage_y,
++                                                   &win_proto_x,
++                                                   &win_proto_y);
++
++              /* u2604-x11-moveresize-dip-fallback:
++               * Candidate 0: Chromium/Electron Ozone X11 touch CSD drag sends
++               *   window_origin_px + local_offset_dip = stage_pt + (win_proto - win_stage).
++               * Candidate 1: X11 clients that send pure logical stage DIP coords.
++               * Only activates under scaled Xwayland when standard protocol_to_stage
++               * missed or was farther than a candidate matching an active sprite. */
++              cand_x[0] = raw_x - (win_proto_x - win_stage_x);
++              cand_y[0] = raw_y - (win_proto_y - win_stage_y);
++              cand_x[1] = raw_x;
++              cand_y[1] = raw_y;
++
++              for (i = 0; i < 2; i++)
++                {
++                  ClutterSprite *cand_sprite = NULL;
++                  float cand_dist_sq = 0.0f;
++
++                  if (guess_nearest_device (window, cand_x[i], cand_y[i],
++                                            button, &cand_sprite, &cand_dist_sq) &&
++                      (!matched || cand_dist_sq < best_dist_sq))
++                    {
++                      meta_topic (META_DEBUG_WINDOW_OPS,
++                                  "u2604-x11-moveresize-dip-fallback[%d]: matched %d,%d (raw %d,%d scaled %d,%d)",
++                                  i, cand_x[i], cand_y[i], raw_x, raw_y, x_root, y_root);
++                      sprite = cand_sprite;
++                      best_dist_sq = cand_dist_sq;
++                      x_root = cand_x[i];
++                      y_root = cand_y[i];
++                      matched = TRUE;
++                    }
++                }
++            }
+ 
+-          if (!guess_nearest_device (window, x_root, y_root, button, &sprite))
++          if (!matched)
+             return FALSE;
+ 
+           g_assert (sprite);

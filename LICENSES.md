@@ -7,12 +7,12 @@
 
 | 组件 / 路径 | 上游来源 | 许可 | 范围 / 说明 |
 |---|---|---|---|
-| `container/panvk/patches-kbase-20261218/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) `main@1d45bee2` / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.1+ 基线的 6 个 PanVK/Native Panfrost 补丁（0001–0003 重基补丁 + 0004–0006 T64 clean-room 补丁）；随 Mesa 以 MIT 分发，已带 SPDX 头 |
+| `container/panvk/patches-kbase-20261218/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) `main@cf5d55b6f4` / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.7+ 基线的 6 个重基 PanVK/Native Panfrost 补丁（0001–0003 重基补丁 + 0004–0006 T64 clean-room 补丁；原 `0007`/`0008` 已合入上游并退休）；随 Mesa 以 MIT 分发，已带 SPDX 头 |
 | `container/panvk/patches-kbase-20261208/*.patch`、`container/panvk/patches/*.patch` | [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) / [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa) | **MIT** | v1.2.0 历史基线 12 补丁与 v1.1.0 早期 5 补丁（保留作历史对照）；已带 SPDX 头 |
 | `container/xwayland/patches-hardening/*.patch` | [eMoonT/xwayland-kbase](https://github.com/eMoonT/xwayland-kbase) `v1.2.0`（`5be94cc4`）/ [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | **MIT** | v1.2.1 的 2 个审计加固补丁（`CloseScreen` 清理、AFBC pitch 越界等）；已带 SPDX 头 |
 | `container/xwayland/`（`Xwayland`、`Xwayland-kbase`、`xwayland-glamor-verify.sh`） | 本仓库原创；上游 `eMoonT/xwayland-kbase`（MIT）与 `SuperTurtleDev/anland`（GPL-3.0）单独构建，不随仓分发 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 启动包装与验证脚本 |
 | `container/panvk/`（`u2604-gpu-stack`、`panvk-run`、`panfrost-run`、`README.md`） | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器内 GPU 栈切换与隔离运行包装（默认关闭 MTK-only PanVK powerd/sysfs 探测） |
-| `container/mutter-anland/*.patch` | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)（基于 Ubuntu 26.04 `50.1-0ubuntu2.5`） | **GPL-2.0-or-later** | 对 mutter 的 7 个 `u2604-*` 补丁，沿用 mutter 许可 |
+| `container/mutter-anland/*.patch` | [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)（基于 Ubuntu 26.04 `50.1-0ubuntu2.5`） | **GPL-2.0-or-later** | 对 mutter 的 9 个 `u2604-*` 补丁，沿用 mutter 许可 |
 | `container/niri-anland/*`（`config.kdl`、`ubuntu2604-desktop-session`、`build-*.sh`） | 本仓库原创（受 [YaLTeR/niri](https://github.com/YaLTeR/niri) 配置格式影响） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | legacy 对比路线脚本 |
 | `container/mutter-anland/`（`mutter-anland-rebuild.sh`、`prepare-source.sh`、`README.md`） | 本仓库原创 | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | mutter 构建/准备脚本与说明（同目录 `*.patch` 另行保留 `GPL-2.0-or-later`） |
 | `container/input-bridges/*` | 本仓库原创（部分文件带 `LicenseRef-MITNC-1.0` SPDX 头） | **MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`)** | 容器侧触控板/键盘桥接守护、CLI、协议/状态机头（含 3-finger 原始 MT 协议头 `u2604_tp_{proto,raw,mt,3fg}.h`）、systemd unit 与单测（无二进制） |
@@ -55,7 +55,7 @@
 | LKM 模块研究 | [misaka5202/droidspaces-lkm](https://github.com/misaka5202/droidspaces-lkm) | **无顶层 LICENSE**（`extra/mali_nsfix/mali_nsfix.c` 等文件 SPDX **GPL-2.0**；其余待逐文件核对） | 仅作为模块划分/vkms/mali_nsfix 思路参考；未覆盖 6.18，未复制未授权代码 |
 | Linux 内核 | [torvalds/linux](https://github.com/torvalds/linux) / GKI `android17-6.18` | **GPL-2.0-only** | 内核补丁与 Release 内 `ko/{ch341,cp210x,pl2303}.ko` 的最终上游 |
 | Anland 显示协议 | [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) | **GPL-3.0** | Anland broker/producer 与 `mutter-anland` 补丁基础 |
-| Mesa / PanVK kbase | [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa)、[Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | **MIT** | PanVK/Native Panfrost `mali_kbase` CSF 后端（`main@1d45bee2`）与上游 Mesa |
+| Mesa / PanVK kbase | [mesa3d/mesa](https://gitlab.freedesktop.org/mesa/mesa)、[Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) | **MIT** | PanVK/Native Panfrost `mali_kbase` CSF 后端（`main@cf5d55b6f4`）与上游 Mesa |
 | 项目 Mesa Fork | [PECABOO/mesa-panvk-xring-o1](https://github.com/PECABOO/mesa-panvk-xring-o1) | **MIT** | 本项目维护的 `Alhkxsj/mesa` Fork，承载 XRING O1 补丁 |
 | Xwayland 上游 | [xorg/xserver](https://gitlab.freedesktop.org/xorg/xserver) | **MIT** | Xwayland 源码基础；`eMoonT/xwayland-kbase` 亦为 MIT（不随仓分发二进制） |
 | 桌面 / 发行版 | Ubuntu 26.04、GNOME / [GNOME/mutter](https://gitlab.gnome.org/GNOME/mutter)、[PipeWire](https://pipewire.org) / [WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/) | 各自上游许可（mutter GPL-2.0-or-later，PipeWire/WirePlumber MIT 等） | 容器发行版、GNOME 50 合成器与 48 kHz 音频栈 |
