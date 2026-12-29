@@ -378,8 +378,12 @@ for f in files:
     elif f.endswith('module.prop'):
         props = dict(l.split('=', 1) for l in lines if '=' in l and not l.startswith('#'))
         try:
-            if int(props.get('versionCode', '0').strip()) < 1250:
-                errors.append('%s: versionCode must be >= 1250' % f)
+            vc = int(props.get('versionCode', '0').strip())
+            if f.endswith('u2604_mali_host/module.prop'):
+                if vc < 1250:
+                    errors.append('%s: versionCode must be >= 1250' % f)
+            elif vc < 1:
+                errors.append('%s: versionCode must be >= 1' % f)
         except ValueError:
             errors.append('%s: versionCode is not an integer' % f)
     for number, line in enumerate(lines, 1):

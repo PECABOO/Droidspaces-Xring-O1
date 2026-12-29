@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""brightness - control the Android panel's global brightness from inside ubuntu2604.
+
+Talks to the host-side u2604-brightnessd daemon over the bind-mounted Unix socket
+/opt/mb-sock/brightness.sock. No sudo required (the socket is world-writable).
+
+Usage:
+  brightness                 print current brightness, e.g. "35%"
+  brightness get             same as above
+  brightness <1..100>[%]     set absolute brightness
+  brightness +<N> / -<N>     adjust relatively
+  brightness auto|manual     enable/disable Android auto-brightness
+  brightness status          show percentage and auto/manual mode
+
+Options:
+  --raw                      print bare integers only (script friendly)
+  -h, --help                 show this help
+"""
+
+import os
+import re
+import socket
+import sys
+
+SOCK_PATH = os.environ.get("BRIGHTNESS_SOCK", "/opt/mb-sock/brightness.sock")
+TIMEOUT = 3.0
+PCT_MIN, PCT_MAX = 1, 100
+
+
+class BrightnessError(Exception):
+    pass
+
+
+def request(command):
+    """Send one command line to the daemon and return its reply lines."""
+    if not os.path.exists(SOCK_PATH):
+        raise BrightnessError(
+            f"socket {SOCK_PATH} not found - is u2604-brightnessd running on the host?"
+        )
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(TIMEOUT)
+    try:
+        sock.connect(SOCK_PATH)
+        sock.sendall(command.encode("ascii") + b"\n")
+
+        chunks = []
+        while True:
+            data = sock.recv(256)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+    except socket.timeout:
+        raise BrightnessError("timed out talking to the brightness daemon")
+    except OSError as exc:
+        raise BrightnessError(f"cannot talk to brightness daemon: {exc}")
+    finally:
+        sock.close()
+
+    text = b"".join(chunks).decode("ascii", "replace").strip()
+    if not text:
+        raise BrightnessError("empty reply from brightness daemon")
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if lines[0].startswith("ERR"):
+        raise BrightnessError(lines[0][3:].strip() or "daemon reported an error")
+    return lines
+
+
+def parse_ok_int(lines, index=0):
+    m = re.match(r"^OK\s+(-?\d+)$", lines[index])
+    if not m:
+        raise BrightnessError(f"unexpected daemon reply: {lines[index]!r}")
+    return int(m.group(1))
+
+
+def get_percent():
+    return parse_ok_int(request("GET"))
+
+
+def get_percent_and_mode():
+    lines = request("GETMODE")
+    pct = parse_ok_int(lines, 0)
+    mode = None
+    for ln in lines[1:]:
+        m = re.match(r"^MODE\s+([01])$", ln)
+        if m:
+            mode = int(m.group(1))
+    if mode is None:
+        raise BrightnessError("daemon did not report a brightness mode")
+    return pct, mode
+
+
+def set_percent(pct):
+    pct = max(PCT_MIN, min(PCT_MAX, int(pct)))
+    return parse_ok_int(request(f"SET {pct}"))
+
+
+def set_delta(delta):
+    return parse_ok_int(request(f"DELTA {int(delta)}"))
+
+
+def set_auto(mode):
+    lines = request(f"AUTO {1 if mode else 0}")
+    return parse_ok_int(lines)
+
+
+def usage(stream=sys.stdout):
+    stream.write(__doc__.split("Usage:", 1)[1].replace("  ", "  ", 1).lstrip("\n"))
+    stream.write("\n")
+
+
+def parse_target(arg):
+    """Parse an absolute brightness token: '35', '35%'. Returns int or None."""
+    m = re.match(r"^(\d{1,3})%?$", arg)
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def main(argv):
+    raw = False
+    args = []
+
+    for arg in argv:
+        if arg in ("--raw", "-r"):
+            raw = True
+        elif arg in ("-h", "--help"):
+            usage()
+            return 0
+        elif arg == "--":
+            continue
+        else:
+            args.append(arg)
+
+    try:
+        if not args or args[0] in ("get", "show"):
+            if len(args) > 1:
+                raise BrightnessError("'get' takes no arguments")
+            pct = get_percent()
+            print(pct if raw else f"{pct}%")
+            return 0
+
+        cmd = args[0]
+
+        if cmd == "status":
+            pct, mode = get_percent_and_mode()
+            if raw:
+                print(pct)
+                print(mode)
+            else:
+                print(f"{pct}%")
+                print("mode: auto" if mode else "mode: manual")
+            return 0
+
+        if cmd in ("auto", "manual"):
+            if len(args) > 1:
+                raise BrightnessError(f"'{cmd}' takes no arguments")
+            want = 1 if cmd == "auto" else 0
+            got = set_auto(want)
+            if raw:
+                print(got)
+            else:
+                print("auto-brightness enabled" if got else "auto-brightness disabled")
+            return 0
+
+        # relative adjustment
+        m = re.match(r"^([+-])(\d{1,3})%?$", cmd)
+        if m:
+            if len(args) > 1:
+                raise BrightnessError("relative adjustment takes a single argument")
+            delta = int(m.group(2))
+            if m.group(1) == "-":
+                delta = -delta
+            pct = set_delta(delta)
+            print(pct if raw else f"{pct}%")
+            return 0
+
+        # absolute set
+        target = parse_target(cmd)
+        if target is not None:
+            if len(args) > 1:
+                raise BrightnessError("set takes a single argument")
+            pct = set_percent(target)
+            print(pct if raw else f"{pct}%")
+            return 0
+
+        raise BrightnessError(f"unrecognized argument: {cmd!r} (try --help)")
+
+    except BrightnessError as exc:
+        sys.stderr.write(f"brightness: {exc}\n")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

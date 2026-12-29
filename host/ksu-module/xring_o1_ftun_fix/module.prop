@@ -1,0 +1,6 @@
+id=xring_o1_ftun_fix
+name=XRING O1 ftun.ko Crash Guard
+version=1.0
+versionCode=100
+author=PECABOO
+description=Universal zero-flash 6-gate fail-closed guard that cleanly unloads Xiaomi vendor ftun.ko (pernet_operations global ftun_statistics UAF / multi-double-free XR_AP_PANIC) on permanent KernelSU (post-fs-data.sh) and locked-BL temporary root (synchronous service.sh). Compatible with any XRING O1 device and any container distro. Refuses hot-unload once any dynamic net_namespace exists. No boot/init_boot edits.

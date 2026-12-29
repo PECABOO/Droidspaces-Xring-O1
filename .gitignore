@@ -35,6 +35,7 @@ icdprobe3
 sender
 import
 box64
+!container/wine/box64/
 
 # --- Python / Rust / C toolchain caches ------------------------------------
 __pycache__/
@@ -45,6 +46,8 @@ target/
 Cargo.lock
 .cargo/
 *.d
+!*.conf.d/
+!*.service.d/
 *.gcda
 *.gcno
 

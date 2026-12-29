@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""android-volume - control the Android STREAM_MUSIC volume from inside ubuntu2604.
+
+Talks to the host-side u2604-brightnessd daemon over the bind-mounted Unix socket
+/opt/mb-sock/brightness.sock. No sudo required (the socket is world-writable).
+
+The Android media stream on this device has 151 steps (0..150); everything here is
+expressed as a percentage and converted by the daemon, which reports the exact raw
+step and stream max back.
+
+Usage:
+  android-volume                 print current volume, e.g. "40%"
+  android-volume get             same as above
+  android-volume <0..100>[%]     set absolute volume
+  android-volume +<N> / -<N>     adjust relatively
+  android-volume raw             print the raw step and stream max ("60 150")
+  android-volume muted           exit 0 when muted, 1 when not
+  android-volume status          show percent, raw step, max and mute state
+
+Options:
+  --raw                          print bare integers only (script friendly)
+  -h, --help                     show this help
+"""
+
+import os
+import re
+import socket
+import sys
+
+SOCK_PATH = os.environ.get("BRIGHTNESS_SOCK", "/opt/mb-sock/brightness.sock")
+TIMEOUT = 3.0
+PCT_MIN, PCT_MAX = 0, 100
+
+
+class VolumeError(Exception):
+    pass
+
+
+def request(command):
+    """Send one command line to the daemon and return its reply lines."""
+    if not os.path.exists(SOCK_PATH):
+        raise VolumeError(
+            f"socket {SOCK_PATH} not found - is u2604-brightnessd running on the host?"
+        )
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(TIMEOUT)
+    try:
+        sock.connect(SOCK_PATH)
+        sock.sendall(command.encode("ascii") + b"\n")
+
+        chunks = []
+        while True:
+            data = sock.recv(256)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+    except socket.timeout:
+        raise VolumeError("timed out talking to the brightness daemon")
+    except OSError as exc:
+        raise VolumeError(f"cannot talk to brightness daemon: {exc}")
+    finally:
+        sock.close()
+
+    text = b"".join(chunks).decode("ascii", "replace").strip()
+    if not text:
+        raise VolumeError("empty reply from brightness daemon")
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if lines[0].startswith("ERR"):
+        raise VolumeError(lines[0][3:].strip() or "daemon reported an error")
+    return lines
+
+
+def parse_state(lines):
+    """Parse 'OK vol=<pct> raw=<V> max=<MAX> muted=<0|1>'."""
+    m = re.search(
+        r"OK\s+vol=(-?\d+)\s+raw=(-?\d+)\s+max=(-?\d+)\s+muted=([01])",
+        lines[0],
+    )
+    if not m:
+        raise VolumeError(f"unexpected daemon reply: {lines[0]!r}")
+    return {
+        "pct": int(m.group(1)),
+        "raw": int(m.group(2)),
+        "max": int(m.group(3)),
+        "muted": int(m.group(4)),
+    }
+
+
+def get_state():
+    return parse_state(request("VOLGET"))
+
+
+def set_percent(pct):
+    pct = max(PCT_MIN, min(PCT_MAX, int(pct)))
+    return parse_state(request(f"VOLSET {pct}"))
+
+
+def set_delta(delta):
+    return parse_state(request(f"VOLDELTA {int(delta)}"))
+
+
+def usage(stream=sys.stdout):
+    stream.write(__doc__.split("Usage:", 1)[1].lstrip("\n"))
+    stream.write("\n")
+
+
+def main(argv):
+    raw = False
+    args = []
+
+    for arg in argv:
+        if arg in ("--raw", "-r"):
+            raw = True
+        elif arg in ("-h", "--help"):
+            usage()
+            return 0
+        elif arg == "--":
+            continue
+        else:
+            args.append(arg)
+
+    try:
+        if not args or args[0] in ("get", "show"):
+            if len(args) > 1:
+                raise VolumeError("'get' takes no arguments")
+            st = get_state()
+            print(st["pct"] if raw else f"{st['pct']}%")
+            return 0
+
+        cmd = args[0]
+
+        if cmd == "status":
+            st = get_state()
+            if raw:
+                print(st["pct"])
+                print(st["raw"])
+                print(st["max"])
+                print(st["muted"])
+            else:
+                print(f"{st['pct']}%")
+                print(f"raw: {st['raw']}/{st['max']}")
+                print("muted: yes" if st["muted"] else "muted: no")
+            return 0
+
+        if cmd == "raw":
+            st = get_state()
+            print(f"{st['raw']} {st['max']}")
+            return 0
+
+        if cmd == "muted":
+            return 0 if get_state()["muted"] else 1
+
+        # relative adjustment
+        m = re.match(r"^([+-])(\d{1,3})%?$", cmd)
+        if m:
+            if len(args) > 1:
+                raise VolumeError("relative adjustment takes a single argument")
+            delta = int(m.group(2))
+            if m.group(1) == "-":
+                delta = -delta
+            st = set_delta(delta)
+            print(st["pct"] if raw else f"{st['pct']}%")
+            return 0
+
+        # absolute set
+        m = re.match(r"^(\d{1,3})%?$", cmd)
+        if m:
+            if len(args) > 1:
+                raise VolumeError("set takes a single argument")
+            st = set_percent(int(m.group(1)))
+            print(st["pct"] if raw else f"{st['pct']}%")
+            return 0
+
+        raise VolumeError(f"unrecognized argument: {cmd!r} (try --help)")
+
+    except VolumeError as exc:
+        sys.stderr.write(f"android-volume: {exc}\n")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

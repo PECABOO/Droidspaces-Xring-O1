@@ -1,0 +1,4 @@
+[Xiaomi Touch Magnetic Keyboard]
+MatchName=Xiaomi Touch
+AttrEventCode=-ABS_PRESSURE;-ABS_MT_PRESSURE;-ABS_MT_DISTANCE;
+AttrPalmPressureThreshold=0
