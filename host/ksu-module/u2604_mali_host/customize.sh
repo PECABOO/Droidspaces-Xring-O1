@@ -16,7 +16,7 @@ for f in anland-sock-watch.sh brightness-supervisor.sh \
          gpufreq-boost-supervisor.sh gpufreq-boost-watchdog.sh \
          kbd-grab-supervisor.sh touchpad-grab-supervisor.sh \
          u2604-host-gate.sh u2604-vpn-sync.sh u2604-ftun-guard.sh \
-         u2604-sched-tune.sh \
+         u2604-sched-tune.sh u2604-loop-tune.sh \
          u2604-v760-host-preflight.sh \
          u2604-powersave-watch.sh u2604-fps-lock.sh refresh-display.sh \
          load-usb-serial.sh \

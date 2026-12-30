@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # wine64-box — run 64-bit Windows binaries through Box64 v0.4.5 + portable
-# Wine 11.23 + DXVK 2.7.1 (x64) on Mali-G925-Immortalis.
+# Wine 11.23 + DXVK (x64) on Mali-G925-Immortalis (PanVK kbase + Zink).
 #
 # WHY THIS EXISTS SEPARATELY FROM wine-mali
 # -----------------------------------------
@@ -20,6 +20,23 @@
 # it directly it fails with "Exec format error" (or worse, silently hangs), and
 # every `wine` invocation then blocks forever waiting for a server that will
 # never start. WINESERVER=.../wineserver-box routes it through Box64 too.
+#
+# BOX64 PROFILES (U2604_BOX64_PROFILE)
+# ------------------------------------
+#   balanced (default): TSO-safe (STRONGMEM=1) with BIGBLOCK=2, CALLRET=1,
+#                       FORWARD=512, SAFEFLAGS=1, NATIVEFLAGS=1, FASTNAN=1,
+#                       FASTROUND=1, WAIT=1, ALIGNED_ATOMICS=0, SSE42=1.
+#   perf              : Maximum throughput on ARMv9.2 (STRONGMEM=0, BIGBLOCK=3,
+#                       CALLRET=1, FORWARD=1024, SAFEFLAGS=0, NATIVEFLAGS=1,
+#                       FASTNAN=1, FASTROUND=1, WAIT=1, ALIGNED_ATOMICS=1,
+#                       SSE42=1). May expose ordering bugs in strict apps.
+#   compat            : Conservative (STRONGMEM=1, BIGBLOCK=1, CALLRET=0,
+#                       FORWARD=128, SAFEFLAGS=2, NATIVEFLAGS=0, FASTNAN=0,
+#                       FASTROUND=0, WAIT=1, ALIGNED_ATOMICS=0, SSE42=1).
+#   raw               : Do not apply profile Dynarec defaults (only baseline
+#                       BOX64_DYNAREC=1 and BOX64_NOBANNER=1 if unset).
+#
+# Every exported variable uses `${VAR:-default}` so caller overrides always win.
 set -euo pipefail
 
 export WINEPREFIX="${WINEPREFIX:-$HOME/.wine-x64}"
@@ -28,28 +45,139 @@ export WINEARCH=win64
 # The critical bit: wineserver is x86_64 too, so it must go through Box64.
 export WINESERVER="${WINESERVER:-/opt/wine-x64/bin/wineserver-box}"
 
-# ------------------------------------------------------------- Mali GPU stack
-export VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/90-droidbridge.json}"
-export VKBRIDGE_SOCKET="${VKBRIDGE_SOCKET:-/opt/mb-sock/mali.sock}"
+# ------------------------------------------------------------- PanVK GPU stack
+# Side-by-side PanVK kbase stack in /opt/u2604-panvk (matching panvk-run and
+# wine-mali). Do not default to the obsolete /opt/mali-stack + 90-droidbridge
+# bridge stack. Full caller overrides via VK_DRIVER_FILES / VK_ICD_FILENAMES /
+# LD_LIBRARY_PATH are preserved.
+PANVK_ROOT="${PANVK_ROOT:-/opt/u2604-panvk}"
+export PANVK_ROOT
 
-export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-/opt/mali-stack/current/mesa/kopper/usr/lib/dri}"
+_PANVK_ICD="${U2604_PANVK_ICD:-}"
+if [ -z "$_PANVK_ICD" ]; then
+    if [ -e "$PANVK_ROOT/panfrost_icd.aarch64.json" ]; then
+        _PANVK_ICD="$PANVK_ROOT/panfrost_icd.aarch64.json"
+    elif [ -e "$PANVK_ROOT/share/vulkan/icd.d/panfrost_icd.aarch64.json" ]; then
+        _PANVK_ICD="$PANVK_ROOT/share/vulkan/icd.d/panfrost_icd.aarch64.json"
+    else
+        _PANVK_ICD="$PANVK_ROOT/panfrost_icd.aarch64.json"
+    fi
+fi
+
+_USER_VK_OVERRIDE=0
+if [ -n "${VK_DRIVER_FILES:-}" ] || [ -n "${VK_ICD_FILENAMES:-}" ]; then
+    _USER_VK_OVERRIDE=1
+fi
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-$_PANVK_ICD}"
+export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$VK_ICD_FILENAMES}"
+if [ "$_USER_VK_OVERRIDE" -eq 0 ]; then
+    unset VKBRIDGE_SOCKET || true
+fi
+
+export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+
+# Prepend PanVK lib dir unless caller already placed it on LD_LIBRARY_PATH.
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    case ":$LD_LIBRARY_PATH:" in
+        *":$PANVK_ROOT/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="$PANVK_ROOT/lib:$LD_LIBRARY_PATH" ;;
+    esac
+else
+    export LD_LIBRARY_PATH="$PANVK_ROOT/lib"
+fi
+export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-$PANVK_ROOT/lib/dri}"
 
 export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
 export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+
+# ------------------------------------------------------------------ DXVK cache
+export DXVK_STATE_CACHE="${DXVK_STATE_CACHE:-1}"
+export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/dxvk-state-cache}"
+if [ "$DXVK_STATE_CACHE" != "0" ] && [ -n "$DXVK_STATE_CACHE_PATH" ]; then
+    mkdir -p "$DXVK_STATE_CACHE_PATH" 2>/dev/null || true
+fi
 
 # Native DXVK d3d8/9/10/11/dxgi.
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"
-export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;mscoree,mshtml="
+if [ -z "${WINEDLLOVERRIDES:-}" ]; then
+    export WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml="
+fi
 
 # --------------------------------------------------------------- Box64 knobs
+# Verified against Box64 arm64 v0.4.5 e273803649 binary strings on XRING O1
+# (VA_BITS=39). Note: BOX64_SSE41 is NOT a v0.4.5 knob (BOX64_SSE42 is).
+# BOX64_MMAP32 is intentionally left unset for 64-bit guests on 39-bit VA so
+# large Wine/DXVK heaps are not forced below 4 GB.
 export BOX64_DYNAREC="${BOX64_DYNAREC:-1}"
 export BOX64_NOBANNER="${BOX64_NOBANNER:-1}"
-# Some 64-bit PE loaders use SSE4.1 unconditionally; the dynarec handles it, but
-# telling Box64 the CPU supports it avoids a costly feature-probe path.
-export BOX64_SSE41="${BOX64_SSE41:-1}"
+
+_BOX64_PROFILE="${U2604_BOX64_PROFILE:-balanced}"
+case "$_BOX64_PROFILE" in
+    balanced)
+        export BOX64_SSE42="${BOX64_SSE42:-1}"
+        export BOX64_DYNAREC_STRONGMEM="${BOX64_DYNAREC_STRONGMEM:-1}"
+        export BOX64_DYNAREC_BIGBLOCK="${BOX64_DYNAREC_BIGBLOCK:-2}"
+        export BOX64_DYNAREC_CALLRET="${BOX64_DYNAREC_CALLRET:-1}"
+        export BOX64_DYNAREC_FORWARD="${BOX64_DYNAREC_FORWARD:-512}"
+        export BOX64_DYNAREC_SAFEFLAGS="${BOX64_DYNAREC_SAFEFLAGS:-1}"
+        export BOX64_DYNAREC_NATIVEFLAGS="${BOX64_DYNAREC_NATIVEFLAGS:-1}"
+        export BOX64_DYNAREC_FASTNAN="${BOX64_DYNAREC_FASTNAN:-1}"
+        export BOX64_DYNAREC_FASTROUND="${BOX64_DYNAREC_FASTROUND:-1}"
+        export BOX64_DYNAREC_WAIT="${BOX64_DYNAREC_WAIT:-1}"
+        export BOX64_DYNAREC_ALIGNED_ATOMICS="${BOX64_DYNAREC_ALIGNED_ATOMICS:-0}"
+        ;;
+    perf)
+        export BOX64_SSE42="${BOX64_SSE42:-1}"
+        export BOX64_DYNAREC_STRONGMEM="${BOX64_DYNAREC_STRONGMEM:-0}"
+        export BOX64_DYNAREC_BIGBLOCK="${BOX64_DYNAREC_BIGBLOCK:-3}"
+        export BOX64_DYNAREC_CALLRET="${BOX64_DYNAREC_CALLRET:-1}"
+        export BOX64_DYNAREC_FORWARD="${BOX64_DYNAREC_FORWARD:-1024}"
+        export BOX64_DYNAREC_SAFEFLAGS="${BOX64_DYNAREC_SAFEFLAGS:-0}"
+        export BOX64_DYNAREC_NATIVEFLAGS="${BOX64_DYNAREC_NATIVEFLAGS:-1}"
+        export BOX64_DYNAREC_FASTNAN="${BOX64_DYNAREC_FASTNAN:-1}"
+        export BOX64_DYNAREC_FASTROUND="${BOX64_DYNAREC_FASTROUND:-1}"
+        export BOX64_DYNAREC_WAIT="${BOX64_DYNAREC_WAIT:-1}"
+        export BOX64_DYNAREC_ALIGNED_ATOMICS="${BOX64_DYNAREC_ALIGNED_ATOMICS:-1}"
+        ;;
+    compat)
+        export BOX64_SSE42="${BOX64_SSE42:-1}"
+        export BOX64_DYNAREC_STRONGMEM="${BOX64_DYNAREC_STRONGMEM:-1}"
+        export BOX64_DYNAREC_BIGBLOCK="${BOX64_DYNAREC_BIGBLOCK:-1}"
+        export BOX64_DYNAREC_CALLRET="${BOX64_DYNAREC_CALLRET:-0}"
+        export BOX64_DYNAREC_FORWARD="${BOX64_DYNAREC_FORWARD:-128}"
+        export BOX64_DYNAREC_SAFEFLAGS="${BOX64_DYNAREC_SAFEFLAGS:-2}"
+        export BOX64_DYNAREC_NATIVEFLAGS="${BOX64_DYNAREC_NATIVEFLAGS:-0}"
+        export BOX64_DYNAREC_FASTNAN="${BOX64_DYNAREC_FASTNAN:-0}"
+        export BOX64_DYNAREC_FASTROUND="${BOX64_DYNAREC_FASTROUND:-0}"
+        export BOX64_DYNAREC_WAIT="${BOX64_DYNAREC_WAIT:-1}"
+        export BOX64_DYNAREC_ALIGNED_ATOMICS="${BOX64_DYNAREC_ALIGNED_ATOMICS:-0}"
+        ;;
+    raw)
+        ;;
+    *)
+        echo "wine64-box: unknown U2604_BOX64_PROFILE='$_BOX64_PROFILE' (expected balanced|perf|compat|raw)" >&2
+        exit 2
+        ;;
+esac
+
+# Prefer the experimental v0.4.5 prefix; allow explicit override via
+# U2604_BOX64_BIN or BOX64_BIN.
+_BOX64_BIN="${U2604_BOX64_BIN:-${BOX64_BIN:-}}"
+if [ -z "$_BOX64_BIN" ]; then
+    if [ -x /opt/u2604-box64-exp/bin/box64 ]; then
+        _BOX64_BIN="/opt/u2604-box64-exp/bin/box64"
+    elif command -v box64 >/dev/null 2>&1; then
+        _BOX64_BIN="$(command -v box64)"
+    else
+        _BOX64_BIN="/usr/local/bin/box64"
+    fi
+fi
+export BOX64="${BOX64:-$_BOX64_BIN}"
+
+_WINE_X64_BIN="${WINE_X64_BIN:-/opt/wine-x64/bin/wine}"
 
 # Wine's own binaries must be found before any system Wine.
 export PATH="/opt/wine-x64/bin:$PATH"
 
-exec /usr/local/bin/box64 /opt/wine-x64/bin/wine "$@"
+exec "$_BOX64_BIN" "$_WINE_X64_BIN" "$@"

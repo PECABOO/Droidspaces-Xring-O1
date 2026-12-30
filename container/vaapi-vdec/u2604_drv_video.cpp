@@ -20,6 +20,7 @@
 #include "av1_bitstream.h"
 #include "h264_bitstream.h"
 #include "hevc_bitstream.h"
+#include "nv12_copy.h"
 #include "u2604_vdec_proto.h"
 
 #include <algorithm>
@@ -161,8 +162,23 @@ uint32_t align_up_u32(uint32_t value, uint32_t align) {
     return (value + align - 1u) & ~(align - 1u);
 }
 
+#ifndef DRM_FORMAT_P010
+#define DRM_FORMAT_P010 fourcc_code('P', '0', '1', '0')
+#endif
+#ifndef DRM_FORMAT_R16
+#define DRM_FORMAT_R16 fourcc_code('R', '1', '6', ' ')
+#endif
+#ifndef DRM_FORMAT_GR1616
+#define DRM_FORMAT_GR1616 fourcc_code('G', 'R', '3', '2')
+#endif
+
 bool av1_enabled() {
     const char* env = std::getenv("U2604_VAAPI_ENABLE_AV1");
+    return env != nullptr && std::strcmp(env, "1") == 0;
+}
+
+bool p010_enabled() {
+    const char* env = std::getenv("U2604_VAAPI_ENABLE_P010");
     return env != nullptr && std::strcmp(env, "1") == 0;
 }
 
@@ -174,6 +190,8 @@ bool profile_supported(VAProfile profile) {
         case VAProfileHEVCMain:
         case VAProfileVP9Profile0:
             return true;
+        case VAProfileHEVCMain10:
+            return p010_enabled();
         case VAProfileAV1Profile0:
             return av1_enabled();
         default:
@@ -186,6 +204,7 @@ const VAProfile kSupportedProfiles[] = {
     VAProfileH264Main,
     VAProfileH264High,
     VAProfileHEVCMain,
+    VAProfileHEVCMain10,
     VAProfileVP9Profile0,
     VAProfileAV1Profile0,
 };
@@ -208,6 +227,7 @@ bool codec_for_profile(VAProfile profile, CodecKind* out) {
             *out = CodecKind::H264;
             return true;
         case VAProfileHEVCMain:
+        case VAProfileHEVCMain10:
             *out = CodecKind::HEVC;
             return true;
         case VAProfileVP9Profile0:
@@ -310,6 +330,7 @@ struct Surface {
     uint32_t persistent_stride = 0;
     uint32_t persistent_slice_h = 0;
     bool persistent_is_dmabuf = false;
+    bool is_p010 = false;
 };
 
 struct PendingPic {
@@ -642,55 +663,27 @@ bool copy_frame_to_persistent(Surface& s, int src_fd, uint64_t src_size,
         (void)dma_buf_sync(src_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
         return false;
     }
-    const uint8_t* src = static_cast<const uint8_t*>(src_map);
-    uint8_t* dst = static_cast<uint8_t*>(s.persistent_map);
-    const uint32_t dst_stride = s.persistent_stride;
-    const uint32_t dst_slice_h = s.persistent_slice_h;
-    const uint64_t dst_y_bytes =
-        static_cast<uint64_t>(dst_stride) * dst_slice_h;
-    const uint64_t dst_uv_bytes =
-        static_cast<uint64_t>(dst_stride) * ((dst_slice_h + 1u) / 2u);
-    const bool fast_full =
-        src_stride == dst_stride && src_slice_h == dst_slice_h &&
-        src_y_off == 0 && src_uv == src_y_bytes &&
-        map_len >= src_y_bytes + src_uv_bytes &&
-        s.persistent_size >= dst_y_bytes + dst_uv_bytes;
-    (void)dma_buf_sync(s.persistent_fd, kDmaBufSyncStart | kDmaBufSyncWrite);
-    bool ok = true;
-    if (fast_full) {
-        std::memcpy(dst, src, static_cast<size_t>(dst_y_bytes + dst_uv_bytes));
-    } else {
-        const uint32_t rows_y =
-            std::min(std::min(src_h, src_slice_h), dst_slice_h);
-        const uint32_t row_bytes = std::min(src_stride, dst_stride);
-        for (uint32_t row = 0; row < rows_y; ++row) {
-            const uint64_t so = static_cast<uint64_t>(src_y_off) +
-                                static_cast<uint64_t>(row) * src_stride;
-            const uint64_t doff = static_cast<uint64_t>(row) * dst_stride;
-            if (so + row_bytes > map_len ||
-                doff + row_bytes > s.persistent_size) {
-                ok = false;
-                break;
-            }
-            std::memcpy(dst + doff, src + so, row_bytes);
-        }
-        if (ok) {
-            const uint32_t rows_uv = rows_y / 2u;
-            for (uint32_t row = 0; row < rows_uv; ++row) {
-                const uint64_t so = static_cast<uint64_t>(src_uv) +
-                                    static_cast<uint64_t>(row) * src_stride;
-                const uint64_t doff = dst_y_bytes +
-                                      static_cast<uint64_t>(row) * dst_stride;
-                if (so + row_bytes > map_len ||
-                    doff + row_bytes > s.persistent_size) {
-                    ok = false;
-                    break;
-                }
-                std::memcpy(dst + doff, src + so, row_bytes);
-            }
-        }
+    Nv12CopyParams cp;
+    cp.src = static_cast<const uint8_t*>(src_map);
+    cp.src_size = static_cast<size_t>(map_len);
+    cp.src_h = src_h;
+    cp.src_stride = src_stride;
+    cp.src_slice_h = src_slice_h;
+    cp.src_y_off = src_y_off;
+    cp.src_uv_off = src_uv;
+    cp.dst = static_cast<uint8_t*>(s.persistent_map);
+    cp.dst_size = s.persistent_size;
+    cp.dst_stride = s.persistent_stride;
+    cp.dst_slice_h = s.persistent_slice_h;
+
+    if (s.persistent_is_dmabuf) {
+        (void)dma_buf_sync(s.persistent_fd,
+                           kDmaBufSyncStart | kDmaBufSyncWrite);
     }
-    (void)dma_buf_sync(s.persistent_fd, kDmaBufSyncEnd | kDmaBufSyncWrite);
+    const bool ok = (copy_nv12_planes(cp) != Nv12CopyPath::Failed);
+    if (s.persistent_is_dmabuf) {
+        (void)dma_buf_sync(s.persistent_fd, kDmaBufSyncEnd | kDmaBufSyncWrite);
+    }
     munmap(src_map, static_cast<size_t>(map_len));
     (void)dma_buf_sync(src_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
     return ok;
@@ -703,7 +696,9 @@ bool ensure_persistent_surface(Surface& s) {
     if (s.width == 0 || s.height == 0) {
         return false;
     }
-    const uint32_t stride = align_up_u32(s.width, 64u);
+    const bool p010 = s.is_p010 || (s.format == VA_RT_FORMAT_YUV420_10);
+    const uint32_t bpp = p010 ? 2u : 1u;
+    const uint32_t stride = align_up_u32(s.width * bpp, 64u);
     const uint32_t slice_h = align_up_u32(s.height, 16u);
     const uint64_t y_bytes = static_cast<uint64_t>(stride) * slice_h;
     const uint64_t uv_bytes = y_bytes / 2u;
@@ -726,17 +721,36 @@ bool ensure_persistent_surface(Surface& s) {
         close(fd);
         return false;
     }
-    (void)dma_buf_sync(fd, kDmaBufSyncStart | kDmaBufSyncWrite);
-    std::memset(map, 0x10, static_cast<size_t>(y_bytes));
-    std::memset(static_cast<uint8_t*>(map) + y_bytes, 0x80,
-                static_cast<size_t>(uv_bytes));
-    (void)dma_buf_sync(fd, kDmaBufSyncEnd | kDmaBufSyncWrite);
+    if (is_dmabuf) {
+        (void)dma_buf_sync(fd, kDmaBufSyncStart | kDmaBufSyncWrite);
+    }
+    if (p010) {
+        // 10-bit limited-range black (64 << 6 = 0x1000) and neutral chroma (512 << 6 = 0x8000).
+        uint16_t* y16 = static_cast<uint16_t*>(map);
+        const size_t y_samples = static_cast<size_t>(y_bytes / 2u);
+        for (size_t i = 0; i < y_samples; ++i) {
+            y16[i] = 0x1000u;
+        }
+        uint16_t* uv16 = y16 + y_samples;
+        const size_t uv_samples = static_cast<size_t>(uv_bytes / 2u);
+        for (size_t i = 0; i < uv_samples; ++i) {
+            uv16[i] = 0x8000u;
+        }
+    } else {
+        std::memset(map, 0x10, static_cast<size_t>(y_bytes));
+        std::memset(static_cast<uint8_t*>(map) + y_bytes, 0x80,
+                    static_cast<size_t>(uv_bytes));
+    }
+    if (is_dmabuf) {
+        (void)dma_buf_sync(fd, kDmaBufSyncEnd | kDmaBufSyncWrite);
+    }
     s.persistent_fd = fd;
     s.persistent_map = map;
     s.persistent_size = static_cast<size_t>(size);
     s.persistent_stride = stride;
     s.persistent_slice_h = slice_h;
     s.persistent_is_dmabuf = is_dmabuf;
+    s.is_p010 = p010;
     return true;
 }
 
@@ -835,9 +849,13 @@ void handle_frame_message(DriverState* st, const std::shared_ptr<Context>& ctx,
                     if (fh == 0) {
                         fh = s.height != 0 ? s.height : ctx->open_height;
                     }
+                    const bool frame_is_p010 =
+                        (fp.frame_flags & VDEC_FRAME_10BIT) != 0u;
                     uint32_t stride = fp.stride;
                     if (stride == 0) {
-                        stride = ctx->open_stride != 0 ? ctx->open_stride : fw;
+                        stride = ctx->open_stride != 0
+                                     ? ctx->open_stride
+                                     : (fw * (frame_is_p010 ? 2u : 1u));
                     }
                     uint32_t slice_h = fp.slice_height;
                     if (slice_h == 0) {
@@ -856,9 +874,13 @@ void handle_frame_message(DriverState* st, const std::shared_ptr<Context>& ctx,
                     }
 
                     if (s.persistent_fd >= 0) {
-                        const bool copied = copy_frame_to_persistent(
-                            s, rfd, size, fw, fh, stride, slice_h,
-                            fp.y_offset, uv_off);
+                        // Reject P010 <-> NV12 mismatch against the already-exported
+                        // persistent buffer layout instead of over-reading or truncating.
+                        const bool copied =
+                            (frame_is_p010 == s.is_p010) &&
+                            copy_frame_to_persistent(
+                                s, rfd, size, fw, fh, stride, slice_h,
+                                fp.y_offset, uv_off);
                         // Incoming u2604-vdecd lease is consumed immediately;
                         // the persistent surface keeps its own stable DMA-BUF.
                         close_rfd = true;
@@ -928,6 +950,7 @@ void handle_frame_message(DriverState* st, const std::shared_ptr<Context>& ctx,
                         s.y_offset = fp.y_offset;
                         s.uv_offset = uv_off;
                         s.dmabuf_size = size;
+                        s.is_p010 = frame_is_p010;
 
                         while (ctx->active_leases >= kLeaseEvictThreshold) {
                             if (!evict_one_lease_locked(st, ctx, releases)) {
@@ -1118,6 +1141,9 @@ bool ensure_open(DriverState* st, const std::shared_ptr<Context>& ctx,
         op.width = width;
         op.height = height;
         op.low_latency = VDEC_OPEN_FLAG_LOW_LATENCY;
+        if (ctx->profile == VAProfileHEVCMain10) {
+            op.low_latency |= VDEC_OPEN_FLAG_10BIT;
+        }
         op.csd_len = static_cast<uint32_t>(csd.size());
         std::vector<uint8_t> payload(sizeof(op) + csd.size());
         std::memcpy(payload.data(), &op, sizeof(op));
@@ -1786,7 +1812,10 @@ VAStatus vtable_vaGetConfigAttributes(VADriverContextP ctx, VAProfile profile,
     for (int i = 0; i < num_attribs; ++i) {
         switch (attrib_list[i].type) {
             case VAConfigAttribRTFormat:
-                attrib_list[i].value = VA_RT_FORMAT_YUV420;
+                attrib_list[i].value =
+                    (profile == VAProfileHEVCMain10)
+                        ? (VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420)
+                        : VA_RT_FORMAT_YUV420;
                 break;
             case VAConfigAttribDecSliceMode:
                 attrib_list[i].value = VA_DEC_SLICE_MODE_NORMAL;
@@ -1843,11 +1872,18 @@ VAStatus vtable_vaCreateConfig(VADriverContextP ctx, VAProfile profile,
     for (int i = 0; i < num_attribs; ++i) {
         const VAConfigAttrib& in = attrib_list[i];
         if (in.type == VAConfigAttribRTFormat) {
-            if (in.value != 0 && (in.value & VA_RT_FORMAT_YUV420) == 0) {
+            const uint32_t supported_rt =
+                (profile == VAProfileHEVCMain10)
+                    ? (VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420)
+                    : VA_RT_FORMAT_YUV420;
+            if (in.value != 0 && (in.value & supported_rt) == 0) {
                 return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
             }
             VAConfigAttrib out = in;
-            out.value = VA_RT_FORMAT_YUV420;
+            out.value = (profile == VAProfileHEVCMain10 &&
+                         (in.value & VA_RT_FORMAT_YUV420_10) != 0)
+                            ? VA_RT_FORMAT_YUV420_10
+                            : VA_RT_FORMAT_YUV420;
             cfg.attribs.push_back(out);
             have_rt = true;
         } else if (in.type == VAConfigAttribDecSliceMode) {
@@ -1970,18 +2006,28 @@ VAStatus create_surfaces_common(DriverState* st, unsigned int format,
     if (width > kMaxPictureDim || height > kMaxPictureDim) {
         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
     }
-    if (format != 0 && (format & VA_RT_FORMAT_YUV420) == 0) {
+    const uint32_t allowed_rt =
+        p010_enabled() ? (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10)
+                       : VA_RT_FORMAT_YUV420;
+    if (format != 0 && (format & allowed_rt) == 0) {
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }
+    bool req_p010 = (format == VA_RT_FORMAT_YUV420_10);
     if (attrib_list != nullptr) {
         for (unsigned int i = 0; i < num_attribs; ++i) {
             const VASurfaceAttrib& a = attrib_list[i];
             switch (a.type) {
-                case VASurfaceAttribPixelFormat:
-                    if (a.value.value.i != static_cast<int32_t>(VA_FOURCC_NV12)) {
+                case VASurfaceAttribPixelFormat: {
+                    const uint32_t pf = static_cast<uint32_t>(a.value.value.i);
+                    const bool ok_pf =
+                        pf == VA_FOURCC_NV12 ||
+                        (p010_enabled() && pf == VA_FOURCC_P010);
+                    if (!ok_pf) {
                         return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
                     }
+                    req_p010 = (pf == VA_FOURCC_P010);
                     break;
+                }
                 case VASurfaceAttribMemoryType: {
                     const uint32_t mem =
                         static_cast<uint32_t>(a.value.value.i);
@@ -2011,6 +2057,7 @@ VAStatus create_surfaces_common(DriverState* st, unsigned int format,
         s.width = width;
         s.height = height;
         s.format = format;
+        s.is_p010 = req_p010;
         st->surfaces[id] = std::move(s);
         ids.push_back(id);
     }
@@ -2795,6 +2842,13 @@ void fill_nv12_format(VAImageFormat* fmt) {
     fmt->bits_per_pixel = 12;
 }
 
+void fill_p010_format(VAImageFormat* fmt) {
+    std::memset(fmt, 0, sizeof(*fmt));
+    fmt->fourcc = VA_FOURCC_P010;
+    fmt->byte_order = VA_LSB_FIRST;
+    fmt->bits_per_pixel = 24;
+}
+
 VAStatus vtable_vaQueryImageFormats(VADriverContextP ctx,
                                     VAImageFormat* format_list,
                                     int* num_formats) {
@@ -2804,10 +2858,14 @@ VAStatus vtable_vaQueryImageFormats(VADriverContextP ctx,
     if (num_formats == nullptr) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    const bool want_p010 = p010_enabled();
     if (format_list != nullptr) {
         fill_nv12_format(&format_list[0]);
+        if (want_p010) {
+            fill_p010_format(&format_list[1]);
+        }
     }
-    *num_formats = 1;
+    *num_formats = want_p010 ? 2 : 1;
     return VA_STATUS_SUCCESS;
 }
 
@@ -2823,12 +2881,13 @@ VAStatus vtable_vaCreateImage(VADriverContextP ctx, VAImageFormat* format,
         width > 65535 || height > 65535) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    if (format->fourcc != VA_FOURCC_NV12) {
+    const bool img_p010 = (format->fourcc == VA_FOURCC_P010) && p010_enabled();
+    if (format->fourcc != VA_FOURCC_NV12 && !img_p010) {
         return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
     }
     const uint32_t w = static_cast<uint32_t>(width);
     const uint32_t h = static_cast<uint32_t>(height);
-    const uint32_t stride = align_up_u32(w, 16u);
+    const uint32_t stride = align_up_u32(w * (img_p010 ? 2u : 1u), 16u);
     const uint64_t y_size = static_cast<uint64_t>(stride) * h;
     const uint64_t uv_size =
         static_cast<uint64_t>(stride) * ((h + 1u) / 2u);
@@ -2856,7 +2915,7 @@ VAStatus vtable_vaCreateImage(VADriverContextP ctx, VAImageFormat* format,
     img.id = alloc_id_locked(st);
     img.buffer_id = buf_id;
     img.derived = false;
-    img.fourcc = VA_FOURCC_NV12;
+    img.fourcc = img_p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
     img.width = w;
     img.height = h;
     img.num_planes = 2;
@@ -2870,7 +2929,11 @@ VAStatus vtable_vaCreateImage(VADriverContextP ctx, VAImageFormat* format,
 
     std::memset(image, 0, sizeof(*image));
     image->image_id = image_id;
-    fill_nv12_format(&image->format);
+    if (img_p010) {
+        fill_p010_format(&image->format);
+    } else {
+        fill_nv12_format(&image->format);
+    }
     image->buf = buf_id;
     image->width = static_cast<uint16_t>(w);
     image->height = static_cast<uint16_t>(h);
@@ -2914,7 +2977,8 @@ VAStatus vtable_vaDeriveImage(VADriverContextP ctx, VASurfaceID surface,
         lk.unlock();
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
-    uint32_t stride = s.stride != 0 ? s.stride : fw;
+    const bool surf_p010 = s.is_p010;
+    uint32_t stride = s.stride != 0 ? s.stride : (fw * (surf_p010 ? 2u : 1u));
     uint32_t slice_h = s.slice_height != 0 ? s.slice_height : fh;
     const uint32_t y_off = s.y_offset;
     uint32_t uv_off = s.uv_offset;
@@ -2953,7 +3017,7 @@ VAStatus vtable_vaDeriveImage(VADriverContextP ctx, VASurfaceID surface,
     img.id = alloc_id_locked(st);
     img.buffer_id = buf_id;
     img.derived = true;
-    img.fourcc = VA_FOURCC_NV12;
+    img.fourcc = surf_p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
     img.width = fw;
     img.height = fh;
     img.num_planes = 2;
@@ -2967,7 +3031,11 @@ VAStatus vtable_vaDeriveImage(VADriverContextP ctx, VASurfaceID surface,
 
     std::memset(image, 0, sizeof(*image));
     image->image_id = image_id;
-    fill_nv12_format(&image->format);
+    if (surf_p010) {
+        fill_p010_format(&image->format);
+    } else {
+        fill_nv12_format(&image->format);
+    }
     image->buf = buf_id;
     image->width = static_cast<uint16_t>(fw);
     image->height = static_cast<uint16_t>(fh);
@@ -3046,6 +3114,12 @@ VAStatus vtable_vaGetImage(VADriverContextP ctx, VASurfaceID surface, int x,
         lk.unlock();
         return VA_STATUS_ERROR_INVALID_IMAGE;
     }
+    const bool surf_p010 = s.is_p010;
+    const bool img_p010 = (img.fourcc == VA_FOURCC_P010);
+    if (img_p010 != surf_p010) {
+        lk.unlock();
+        return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
+    }
     const int src_fd = s.persistent_fd >= 0
                            ? s.persistent_fd
                            : (s.dmabuf_fd >= 0
@@ -3060,9 +3134,10 @@ VAStatus vtable_vaGetImage(VADriverContextP ctx, VASurfaceID surface, int x,
         lk.unlock();
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
+    const uint32_t bpp = surf_p010 ? 2u : 1u;
     const uint32_t src_w = s.frame_width != 0 ? s.frame_width : s.width;
     const uint32_t src_h = s.frame_height != 0 ? s.frame_height : s.height;
-    const uint32_t src_stride = s.stride != 0 ? s.stride : src_w;
+    const uint32_t src_stride = s.stride != 0 ? s.stride : (src_w * bpp);
     const uint32_t src_slice_h = s.slice_height != 0 ? s.slice_height : src_h;
     const uint32_t src_y_off = s.y_offset;
     uint32_t src_uv_off = s.uv_offset;
@@ -3114,6 +3189,8 @@ VAStatus vtable_vaGetImage(VADriverContextP ctx, VASurfaceID surface, int x,
     }
     const uint8_t* src = static_cast<const uint8_t*>(src_map);
 
+    const uint32_t ux_b = ux * bpp;
+    const uint32_t copy_w_b = copy_w * bpp;
     // Luma plane.
     for (uint32_t row = 0; row < copy_h; ++row) {
         const uint64_t src_row = static_cast<uint64_t>(uy) + row;
@@ -3121,26 +3198,26 @@ VAStatus vtable_vaGetImage(VADriverContextP ctx, VASurfaceID surface, int x,
             break;
         }
         const uint64_t src_off =
-            static_cast<uint64_t>(src_y_off) + src_row * src_stride + ux;
+            static_cast<uint64_t>(src_y_off) + src_row * src_stride + ux_b;
         const uint64_t dst_off =
             static_cast<uint64_t>(dst_off0) + static_cast<uint64_t>(row) * dst_stride0;
-        if (src_off + copy_w > src_size || dst_off + copy_w > dst_size) {
+        if (src_off + copy_w_b > src_size || dst_off + copy_w_b > dst_size) {
             continue;
         }
-        std::memcpy(dst_ptr + dst_off, src + src_off, copy_w);
+        std::memcpy(dst_ptr + dst_off, src + src_off, copy_w_b);
     }
 
-    // Chroma plane (NV12 interleaved U/V, 2 bytes per 2 luma pixels).
+    // Chroma plane (NV12/P010 interleaved U/V: 2*bpp bytes per 2 luma pixels).
     const uint32_t c_x = ux / 2u;
     const uint32_t c_y = uy / 2u;
     const uint32_t c_w = (copy_w + 1u) / 2u;
     const uint32_t c_h = (copy_h + 1u) / 2u;
-    const uint32_t c_row_bytes = std::min<uint32_t>(c_w * 2u, src_stride);
+    const uint32_t c_row_bytes = std::min<uint32_t>(c_w * 2u * bpp, src_stride);
     for (uint32_t row = 0; row < c_h; ++row) {
         const uint64_t src_row = static_cast<uint64_t>(c_y) + row;
         const uint64_t src_off = static_cast<uint64_t>(src_uv_off) +
                                  src_row * src_stride +
-                                 static_cast<uint64_t>(c_x) * 2u;
+                                 static_cast<uint64_t>(c_x) * 2u * bpp;
         const uint64_t dst_off =
             static_cast<uint64_t>(dst_off1) + static_cast<uint64_t>(row) * dst_stride1;
         if (src_off + c_row_bytes > src_size ||
@@ -3186,6 +3263,7 @@ VAStatus fill_export_descriptor(Surface& s, bool use_separate,
     uint32_t y_off = 0;
     uint32_t uv_off = 0;
     uint64_t size = 0;
+    const bool surf_p010 = s.is_p010;
     if (persistent) {
         src_fd = s.persistent_fd;
         fw = s.width != 0 ? s.width : s.frame_width;
@@ -3206,7 +3284,8 @@ VAStatus fill_export_descriptor(Surface& s, bool use_separate,
         fh = s.height != 0 ? s.height : s.frame_height;
         stride = s.stride != 0
                      ? s.stride
-                     : (s.frame_width != 0 ? s.frame_width : fw);
+                     : ((s.frame_width != 0 ? s.frame_width : fw) *
+                        (surf_p010 ? 2u : 1u));
         slice_h = s.slice_height != 0
                       ? s.slice_height
                       : (s.frame_height != 0 ? s.frame_height : fh);
@@ -3235,7 +3314,7 @@ VAStatus fill_export_descriptor(Surface& s, bool use_separate,
 
     VADRMPRIMESurfaceDescriptor d;
     std::memset(&d, 0, sizeof(d));
-    d.fourcc = VA_FOURCC_NV12;
+    d.fourcc = surf_p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
     d.width = fw;
     d.height = fh;
     d.num_objects = 1;
@@ -3244,20 +3323,21 @@ VAStatus fill_export_descriptor(Surface& s, bool use_separate,
     d.objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
     if (use_separate) {
         d.num_layers = 2;
-        d.layers[0].drm_format = DRM_FORMAT_R8;
+        d.layers[0].drm_format = surf_p010 ? DRM_FORMAT_R16 : DRM_FORMAT_R8;
         d.layers[0].num_planes = 1;
         d.layers[0].object_index[0] = 0;
         d.layers[0].offset[0] = y_off;
         d.layers[0].pitch[0] = stride;
 
-        d.layers[1].drm_format = DRM_FORMAT_GR88;
+        d.layers[1].drm_format =
+            surf_p010 ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
         d.layers[1].num_planes = 1;
         d.layers[1].object_index[0] = 0;
         d.layers[1].offset[0] = uv_off;
         d.layers[1].pitch[0] = stride;
     } else {
         d.num_layers = 1;
-        d.layers[0].drm_format = DRM_FORMAT_NV12;
+        d.layers[0].drm_format = surf_p010 ? DRM_FORMAT_P010 : DRM_FORMAT_NV12;
         d.layers[0].num_planes = 2;
         d.layers[0].object_index[0] = 0;
         d.layers[0].object_index[1] = 0;
@@ -3349,18 +3429,23 @@ VAStatus vtable_vaQuerySurfaceAttributes(VADriverContextP ctx,
     if (num_attribs == nullptr) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    bool cfg_p010 = false;
     {
         std::lock_guard<std::mutex> lk(st->mu);
-        if (st->configs.find(config) == st->configs.end()) {
+        auto cit = st->configs.find(config);
+        if (cit == st->configs.end()) {
             return VA_STATUS_ERROR_INVALID_CONFIG;
         }
+        cfg_p010 = (cit->second.profile == VAProfileHEVCMain10) &&
+                   p010_enabled();
     }
     VASurfaceAttrib attrs[6];
     std::memset(attrs, 0, sizeof(attrs));
     attrs[0].type = VASurfaceAttribPixelFormat;
     attrs[0].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
     attrs[0].value.type = VAGenericValueTypeInteger;
-    attrs[0].value.value.i = static_cast<int32_t>(VA_FOURCC_NV12);
+    attrs[0].value.value.i = static_cast<int32_t>(
+        cfg_p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12);
 
     attrs[1].type = VASurfaceAttribMinWidth;
     attrs[1].flags = VA_SURFACE_ATTRIB_GETTABLE;

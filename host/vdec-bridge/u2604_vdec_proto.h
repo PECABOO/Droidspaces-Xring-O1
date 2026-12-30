@@ -60,6 +60,7 @@ extern "C" {
     ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << 8) |             \
      ((uint32_t)(uint8_t)(c) << 16) | ((uint32_t)(uint8_t)(d) << 24))
 #define VDEC_FOURCC_NV12 VDEC_FOURCC('N', 'V', '1', '2')
+#define VDEC_FOURCC_P010 VDEC_FOURCC('P', '0', '1', '0')
 
 /* ------------------------------------------------------------------------- */
 /* Enumerations                                                              */
@@ -84,6 +85,11 @@ enum u2604_vdec_codec_id {
     VDEC_CODEC_VP9 = 4
 };
 
+enum u2604_vdec_open_flags {
+    VDEC_OPEN_FLAG_LOW_LATENCY = 1u << 0,
+    VDEC_OPEN_FLAG_10BIT = 1u << 1
+};
+
 enum u2604_vdec_packet_flags {
     VDEC_PKT_KEYFRAME = 1u << 0,
     VDEC_PKT_CONFIG = 1u << 1,
@@ -92,7 +98,8 @@ enum u2604_vdec_packet_flags {
 
 enum u2604_vdec_frame_flags {
     VDEC_FRAME_EOS = 1u << 0,
-    VDEC_FRAME_ZERO_COPY_DMABUF = 1u << 1
+    VDEC_FRAME_ZERO_COPY_DMABUF = 1u << 1,
+    VDEC_FRAME_10BIT = 1u << 2
 };
 
 enum u2604_vdec_err_code {

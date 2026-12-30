@@ -56,6 +56,29 @@ mkdir -p "$SOCK_DIR" "$RUN_DIR" 2>/dev/null
 chmod 0700 "$RUN_DIR" 2>/dev/null
 chmod 1777 "$SOCK_DIR" 2>/dev/null
 
+# T89: zero-fork sleep for the rare ATTACH polling loop using mksh's builtin
+# `read -t` on a persistent FIFO, falling back to /bin/sleep otherwise.
+WD_FIFO="$RUN_DIR/gpufreq-boost-wd.tick"
+WD_READ_T=0
+[ -p "$WD_FIFO" ] || {
+    rm -f "$WD_FIFO" 2>/dev/null
+    mkfifo "$WD_FIFO" 2>/dev/null
+}
+if [ -p "$WD_FIFO" ] && exec 9<>"$WD_FIFO" 2>/dev/null; then
+    # shellcheck disable=SC3045  # mksh extension, feature-detected below
+    read -t 0 _wd_probe <&9 2>/dev/null
+    [ "$?" -ne 2 ] && WD_READ_T=1
+fi
+
+wd_sleep() {
+    if [ "$WD_READ_T" = "1" ]; then
+        # shellcheck disable=SC3045,SC2162  # mksh builtin timeout; zero forks
+        read -t "$1" _wd_tick <&9 2>/dev/null || true
+    else
+        sleep "$1"
+    fi
+}
+
 log() {
     if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then
         : > "$LOG"
@@ -127,7 +150,7 @@ while [ "$STOP" = "0" ]; do
         [ -n "$_live" ] || break
         log "attaching to live supervisor pid=$_live"
         while [ "$STOP" = "0" ] && cmdline_has "$_live" "gpufreq-boost-supervisor.sh"; do
-            sleep 10
+            wd_sleep 10
         done
     done
     [ "$STOP" = "1" ] && break

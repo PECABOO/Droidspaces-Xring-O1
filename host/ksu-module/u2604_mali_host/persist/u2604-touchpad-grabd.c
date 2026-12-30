@@ -844,6 +844,8 @@ static int peer_uid_allowed(int fd, uid_t *uid_out)
 
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
 		return 0;
+	if (cred.pid <= 0)
+		return 0;
 	if (uid_out)
 		*uid_out = cred.uid;
 	if (allow_nonroot_test())
@@ -1101,6 +1103,11 @@ static int make_unix_socket(const char *path, int type, int backlog)
 {
 	struct sockaddr_un addr;
 	int fd;
+
+	if (!path || strlen(path) >= sizeof(addr.sun_path)) {
+		logmsg("socket path too long: %s", path ? path : "(null)");
+		return -1;
+	}
 
 	unlink(path);
 

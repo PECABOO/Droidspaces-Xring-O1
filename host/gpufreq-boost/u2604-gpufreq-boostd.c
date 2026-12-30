@@ -1,6 +1,25 @@
 /*
- * u2604-gpufreq-boostd.c (v3.4) — Frequency-weighted Lazy on-demand GPU + DDR + L3
- * boost daemon for XRING O1 (Xiaomi Pad 7 Ultra / Mali-G925-Immortalis MC16).
+ * u2604-gpufreq-boostd.c (v3.5) — Frame-Time Driven + Frequency-weighted Lazy
+ * on-demand GPU + DDR + L3 boost daemon for XRING O1 (Xiaomi Pad 7 Ultra /
+ * Mali-G925-Immortalis MC16).
+ *
+ * v3.5 upgrade (T85 — Frame-Time Driven DVFS):
+ *  - Optional non-blocking AF_UNIX SOCK_DGRAM receiver (default
+ *    /data/adb/u2604-mali-host/frametime.sock, 0600 root-only, overridable via
+ *    --ft-sock <path> or env U2604_FT_SOCK) consuming 40-byte u2604_ft_packet_v1
+ *    datagrams from u2604-frametime.
+ *  - poll()-integrated main loop wakes in <1 ms on frametime stall packets
+ *    instead of waiting for blind sleep timeouts.
+ *  - Stale telemetry expires cleanly after 1500 ms (ft_active=0), falling back
+ *    to pure util polling with zero behavior change.
+ *  - Fast-Up: when container_up && screen_on && !thermal_cooldown && !warm_guard
+ *    && !shell_soft && ft_active, consecutive_over >= 2 or p95_us > 1.15*budget
+ *    bypasses MED_STREAK_ENTER to enter BOOST_MED immediately (or BOOST_MID /
+ *    BOOST_HIGH on severe stalls), strictly obeying every thermal cap.
+ *  - Smooth-Down: when ft_active && over_budget_frames == 0 && p95_us <
+ *    0.78*budget, shortens calm step-down holdoff to 400 ms while keeping DDR
+ *    awake floor and hysteresis intact.
+ *  - Status exposes ft_active, ft_p95_us, ft_over, ft_boosts.
  *
  * v3.4 upgrade (T67 — verified XRING O1 DVFS gains):
  *  - Screen-on DDR 4200 MHz awake floor (resolved from live OPPs) held in
@@ -79,15 +98,19 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include "u2604_ft_proto.h"
 
 #define PATH_UTIL         "/sys/class/devfreq/gpufreq/dynamic/util"
 #define PATH_CUR_FREQ     "/sys/class/devfreq/gpufreq/cur_freq"
@@ -170,6 +193,7 @@
 #define HOLD_ACTIVE_EXIT_MS       1800ULL
 #define HOLD_MED_EXIT_MS          1200ULL
 #define HOLD_HIGH_EXIT_MS         1000ULL
+#define HOLD_FT_SMOOTH_DOWN_MS     400ULL
 #define BOOST_REENTRY_COOLDOWN_MS 1000ULL
 
 /* Conservative GPU/shell boost gates (millidegrees C) */
@@ -246,6 +270,10 @@ struct status_info {
     long long shell_med_max_mc;
     long long shell_cutoff_mc;
     const char *guard_reason;
+    bool ft_active;
+    uint32_t ft_p95_us;
+    uint16_t ft_over;
+    uint64_t ft_boosts;
     uint64_t boost_entries;
     uint64_t high_entries;
     uint64_t thermal_throttles;
@@ -287,6 +315,89 @@ static void sleep_ms(int ms) {
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+}
+
+struct ft_state {
+    bool has_pkt;
+    uint64_t last_rx_ms;
+    uint16_t flags;
+    uint32_t target_period_us;
+    uint32_t p50_us;
+    uint32_t p95_us;
+    uint32_t max_us;
+    uint16_t window_frames;
+    uint16_t over_budget_frames;
+    uint16_t consecutive_over;
+};
+
+static int open_ft_sock(const char *path) {
+    if (!path || !path[0] || strcmp(path, "none") == 0) return -1;
+    struct sockaddr_un addr;
+    if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    (void)unlink(path);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)chmod(path, 0600);
+    return fd;
+}
+
+static bool drain_ft_sock(int fd, uint64_t t_ms, struct ft_state *fs, bool discard) {
+    if (fd < 0) return false;
+    bool got_valid = false;
+    for (;;) {
+        unsigned char raw[128];
+        ssize_t n = recv(fd, raw, sizeof(raw), MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (discard) continue;
+        if (n != (ssize_t)sizeof(struct u2604_ft_packet_v1)) continue;
+
+        struct u2604_ft_packet_v1 pkt;
+        memcpy(&pkt, raw, sizeof(pkt));
+        if (pkt.magic != U2604_FT_MAGIC) continue;
+        if (pkt.version != U2604_FT_VERSION) continue;
+        if (pkt.reserved != 0) continue;
+        if (pkt.target_period_us < U2604_FT_MIN_BUDGET_US ||
+            pkt.target_period_us > U2604_FT_MAX_BUDGET_US) continue;
+        if (pkt.window_frames == 0 && (pkt.flags & U2604_FT_FLAG_IDLE) == 0) continue;
+
+        fs->has_pkt = true;
+        fs->last_rx_ms = t_ms;
+        fs->flags = pkt.flags;
+        fs->target_period_us = pkt.target_period_us;
+        fs->p50_us = pkt.p50_us;
+        fs->p95_us = pkt.p95_us;
+        fs->max_us = pkt.max_us;
+        fs->window_frames = pkt.window_frames;
+        fs->over_budget_frames = pkt.over_budget_frames;
+        fs->consecutive_over = pkt.consecutive_over;
+        got_valid = true;
+    }
+    return got_valid;
+}
+
+static void wait_ft_or_timeout_ms(int fd, int timeout_ms) {
+    if (fd < 0) {
+        sleep_ms(timeout_ms);
+        return;
+    }
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    (void)poll(&pfd, 1, timeout_ms);
 }
 
 static bool make_path(char *out, size_t out_sz, const char *suffix) {
@@ -768,7 +879,7 @@ static void write_status(const char *status_path, const struct status_info *si) 
         return;
     }
     fprintf(fp,
-            "version=3.4\n"
+            "version=3.5\n"
             "state=%s\n"
             "screen_off=%d\n"
             "container_up=%d\n"
@@ -801,6 +912,10 @@ static void write_status(const char *status_path, const struct status_info *si) 
             "shell_high_max_mc=%lld\n"
             "shell_med_max_mc=%lld\n"
             "shell_cutoff_mc=%lld\n"
+            "ft_active=%d\n"
+            "ft_p95_us=%u\n"
+            "ft_over=%u\n"
+            "ft_boosts=%llu\n"
             "boost_entries=%llu\n"
             "high_entries=%llu\n"
             "thermal_throttles=%llu\n"
@@ -823,6 +938,10 @@ static void write_status(const char *status_path, const struct status_info *si) 
             si->high_latched ? 1 : 0, si->med_latched ? 1 : 0,
             si->idle_poll_ms,
             si->shell_high_max_mc, si->shell_med_max_mc, si->shell_cutoff_mc,
+            si->ft_active ? 1 : 0,
+            si->ft_p95_us,
+            (unsigned)si->ft_over,
+            (unsigned long long)si->ft_boosts,
             (unsigned long long)si->boost_entries,
             (unsigned long long)si->high_entries,
             (unsigned long long)si->thermal_throttles,
@@ -890,9 +1009,17 @@ int main(int argc, char **argv) {
     const char *status_path   = DEFAULT_STATUS_PATH;
     const char *pidfile       = DEFAULT_PIDFILE;
     const char *container_pidfile = PATH_CONTAINER_PIDFILE;
+    const char *ft_sock_path  = U2604_FT_DEFAULT_SOCK;
     bool status_set = false;
     bool pidfile_set = false;
     bool container_set = false;
+    bool ft_sock_set = false;
+
+    const char *ft_env = getenv("U2604_FT_SOCK");
+    if (ft_env) {
+        ft_sock_path = ft_env;
+        ft_sock_set = true;
+    }
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--status") == 0 && i + 1 < argc) {
@@ -905,6 +1032,9 @@ int main(int argc, char **argv) {
                    i + 1 < argc) {
             container_pidfile = argv[++i];
             container_set = true;
+        } else if (strcmp(argv[i], "--ft-sock") == 0 && i + 1 < argc) {
+            ft_sock_path = argv[++i];
+            ft_sock_set = true;
         } else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) {
             const char *r = argv[++i];
             size_t rl = strlen(r);
@@ -920,6 +1050,7 @@ int main(int argc, char **argv) {
     char status_buf[PATH_BUF];
     char pidfile_buf[PATH_BUF];
     char container_buf[PATH_BUF];
+    char ft_sock_buf[PATH_BUF];
     char disable_flag1_buf[PATH_BUF];
     char disable_flag2_buf[PATH_BUF];
     char no1200_flag1_buf[PATH_BUF];
@@ -931,6 +1062,8 @@ int main(int argc, char **argv) {
     if (!container_set &&
         make_path(container_buf, sizeof(container_buf), container_pidfile))
         container_pidfile = container_buf;
+    if (!ft_sock_set && make_path(ft_sock_buf, sizeof(ft_sock_buf), ft_sock_path))
+        ft_sock_path = ft_sock_buf;
     make_path(disable_flag1_buf, sizeof(disable_flag1_buf), DEFAULT_DISABLE_FLAG1);
     make_path(disable_flag2_buf, sizeof(disable_flag2_buf), DEFAULT_DISABLE_FLAG2);
     make_path(no1200_flag1_buf, sizeof(no1200_flag1_buf), DEFAULT_NO1200_FLAG1);
@@ -970,6 +1103,10 @@ int main(int argc, char **argv) {
     capture_stock_baselines();
     restore_stock();
 
+    int ft_fd = open_ft_sock(ft_sock_path);
+    struct ft_state fs = {0};
+    uint64_t ft_boosts = 0;
+
     enum boost_state st = ST_IDLE;
     struct thermal_latches tl = {false, false};
     bool hard_guard_latched = false;
@@ -984,6 +1121,7 @@ int main(int argc, char **argv) {
     uint64_t thermal_throttles = 0;
     bool prev_screen_off = false;
     bool prev_container_up = true;
+    bool prev_ft_fresh = false;
     bool shell_soft = false;
     bool warm_latched = false;
     bool pulse_active = false;
@@ -1026,6 +1164,8 @@ int main(int argc, char **argv) {
             enum boost_state prev = st;
             uint64_t status_interval = 5000ULL;
 
+            drain_ft_sock(ft_fd, t, &fs, true);
+            fs.has_pkt = false;
             st = disabled ? ST_DISABLED : ST_IDLE;
             apply_hw(DVFS_STOCK, 0, 0, false,
                      g_stock_ddr_min, g_stock_l3_min);
@@ -1070,6 +1210,10 @@ int main(int argc, char **argv) {
                     .shell_med_max_mc = g_shell_med_max_mc,
                     .shell_cutoff_mc = g_shell_cutoff_mc,
                     .guard_reason = hard_reason,
+                    .ft_active = false,
+                    .ft_p95_us = 0,
+                    .ft_over = 0,
+                    .ft_boosts = ft_boosts,
                     .boost_entries = boost_entries,
                     .high_entries = high_entries,
                     .thermal_throttles = thermal_throttles,
@@ -1078,11 +1222,16 @@ int main(int argc, char **argv) {
                 last_status_ms = t;
                 prev_screen_off = screen_off;
                 prev_container_up = container_up;
+                prev_ft_fresh = false;
             }
             sleep_ms(5000);
             continue;
         }
         prev_container_up = container_up;
+
+        bool ft_new = drain_ft_sock(ft_fd, t, &fs, false);
+        bool ft_fresh = fs.has_pkt && (t >= fs.last_rx_ms) &&
+                        (t - fs.last_rx_ms <= U2604_FT_STALE_MS);
 
         read_sysfs(PATH_UTIL, &util_raw);
         read_sysfs(PATH_CUR_FREQ, &cur_freq);
@@ -1100,6 +1249,20 @@ int main(int argc, char **argv) {
         long long util = util_raw;
         if (util < 0) util = 0;
         if (util > 100) util = 100;
+
+        bool ft_idle = ft_fresh && ((fs.flags & U2604_FT_FLAG_IDLE) != 0);
+        bool ft_stall_flag = ft_fresh && ((fs.flags & U2604_FT_FLAG_STALL) != 0);
+        uint64_t ft_budget = ft_fresh ? (uint64_t)fs.target_period_us : 0ULL;
+        bool ft_over = ft_fresh && !ft_idle &&
+                       ((fs.consecutive_over >= 2) ||
+                        ((uint64_t)fs.p95_us * 100ULL > ft_budget * 115ULL));
+        bool ft_severe = ft_fresh && !ft_idle &&
+                         (ft_stall_flag ||
+                          ((uint64_t)fs.max_us * 10ULL > ft_budget * 18ULL) ||
+                          (fs.over_budget_frames >= 3 && util >= 40));
+        bool ft_calm = ft_fresh && !ft_idle && fs.window_frames > 0 &&
+                       fs.over_budget_frames == 0 && fs.consecutive_over == 0 &&
+                       ((uint64_t)fs.p95_us * 100ULL < ft_budget * 78ULL);
 
         long long freq_mhz = cur_freq / 1000000LL;
         long long demand_mhz = (freq_mhz * util) / 100LL;
@@ -1202,7 +1365,54 @@ int main(int argc, char **argv) {
                 bool unlock_1200    = !cap_960 && g_has_gpu_limit;
                 long long freq_high = unlock_1200 ? FREQ_BOOST_HIGH_1200 : g_stock_gpu_max;
 
-                switch (st) {
+                /* v3.5 Frame-Time Driven Fast-Up (respects all thermal caps above;
+                 * acts strictly on newly arrived packets to prevent re-promotion
+                 * bounce from an already-consumed packet inside the stale window). */
+                bool ft_promoted = false;
+                if (ft_new && ft_severe && med_ok) {
+                    if (high_ok && (util >= 40 || demand_mhz >= DEMAND_MED_ENTER_MHZ || ft_stall_flag)) {
+                        if (st < ST_BOOST_HIGH) {
+                            if (st < ST_BOOST_MED) boost_entries++;
+                            high_entries++;
+                            ft_boosts++;
+                            st = ST_BOOST_HIGH;
+                            pulse_active = false;
+                            low_since_ms = 0;
+                            act_streak = med_streak = high_streak = 0;
+                            apply_hw(DVFS_FAST, 1, freq_high, unlock_1200, DDR_BOOST_HIGH, L3_BOOST_HIGH);
+                            ft_promoted = true;
+                        }
+                    } else if (util >= UTIL_MID_ENTER && st < ST_BOOST_MID) {
+                        if (st < ST_BOOST_MED) boost_entries++;
+                        ft_boosts++;
+                        st = ST_BOOST_MID;
+                        pulse_active = false;
+                        low_since_ms = 0;
+                        act_streak = med_streak = high_streak = 0;
+                        apply_hw(DVFS_FAST, 1, freq_mid, false, g_ddr_mid_floor, g_l3_mid_floor);
+                        ft_promoted = true;
+                    } else if (st < ST_BOOST_MED) {
+                        boost_entries++;
+                        ft_boosts++;
+                        st = ST_BOOST_MED;
+                        pulse_active = false;
+                        low_since_ms = 0;
+                        act_streak = med_streak = high_streak = 0;
+                        apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
+                        ft_promoted = true;
+                    }
+                } else if (ft_new && ft_over && med_ok && st < ST_BOOST_MED) {
+                    boost_entries++;
+                    ft_boosts++;
+                    st = ST_BOOST_MED;
+                    pulse_active = false;
+                    low_since_ms = 0;
+                    act_streak = med_streak = high_streak = 0;
+                    apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
+                    ft_promoted = true;
+                }
+
+                if (!ft_promoted) switch (st) {
                 case ST_IDLE:
                     apply_hw(DVFS_FAST, 0, 0, false,
                              g_ddr_awake_floor, g_stock_l3_min);
@@ -1313,8 +1523,9 @@ int main(int argc, char **argv) {
                     } else {
                         high_streak = 0;
                         if (demand_mhz < DEMAND_MED_EXIT_MHZ) {
+                            uint64_t hold_ms = ft_calm ? HOLD_FT_SMOOTH_DOWN_MS : HOLD_MED_EXIT_MS;
                             if (low_since_ms == 0) low_since_ms = t;
-                            else if (t - low_since_ms >= HOLD_MED_EXIT_MS) {
+                            else if (t - low_since_ms >= hold_ms) {
                                 st = ST_ACTIVE_DVFS;
                                 pulse_active = false;
                                 apply_hw(DVFS_FAST, 0, 0, false,
@@ -1324,7 +1535,7 @@ int main(int argc, char **argv) {
                                 low_since_ms = 0;
                                 last_boost_exit_ms = t;
                             }
-                        } else if (util >= UTIL_MID_ENTER) {
+                        } else if (util >= UTIL_MID_ENTER && !ft_calm) {
                             st = ST_BOOST_MID;
                             low_since_ms = 0;
                             apply_hw(DVFS_FAST, 1, freq_mid, false,
@@ -1360,8 +1571,9 @@ int main(int argc, char **argv) {
                     } else {
                         high_streak = 0;
                         if (demand_mhz < DEMAND_MED_EXIT_MHZ) {
+                            uint64_t hold_ms = ft_calm ? HOLD_FT_SMOOTH_DOWN_MS : HOLD_MED_EXIT_MS;
                             if (low_since_ms == 0) low_since_ms = t;
-                            else if (t - low_since_ms >= HOLD_MED_EXIT_MS) {
+                            else if (t - low_since_ms >= hold_ms) {
                                 st = ST_ACTIVE_DVFS;
                                 pulse_active = false;
                                 apply_hw(DVFS_FAST, 0, 0, false,
@@ -1376,6 +1588,14 @@ int main(int argc, char **argv) {
                             low_since_ms = 0;
                             apply_hw(DVFS_FAST, 1, freq_med, false,
                                      DDR_BOOST_MED, L3_BOOST_MED);
+                        } else if (ft_calm && util < UTIL_MID_ENTER) {
+                            if (low_since_ms == 0) low_since_ms = t;
+                            else if (t - low_since_ms >= HOLD_FT_SMOOTH_DOWN_MS) {
+                                st = ST_BOOST_MED;
+                                low_since_ms = 0;
+                                apply_hw(DVFS_FAST, 1, freq_med, false,
+                                         DDR_BOOST_MED, L3_BOOST_MED);
+                            }
                         } else {
                             low_since_ms = 0;
                         }
@@ -1398,8 +1618,9 @@ int main(int argc, char **argv) {
                     } else {
                         apply_hw(DVFS_FAST, 1, freq_high, unlock_1200, DDR_BOOST_HIGH, L3_BOOST_HIGH);
                         if (demand_mhz < DEMAND_HIGH_DOWN_ACT_MHZ) {
+                            uint64_t hold_ms = ft_calm ? HOLD_FT_SMOOTH_DOWN_MS : HOLD_HIGH_EXIT_MS;
                             if (low_since_ms == 0) low_since_ms = t;
-                            else if (t - low_since_ms >= HOLD_HIGH_EXIT_MS) {
+                            else if (t - low_since_ms >= hold_ms) {
                                 st = ST_ACTIVE_DVFS;
                                 apply_hw(DVFS_FAST, 0, 0, false,
                                          g_ddr_awake_floor,
@@ -1408,9 +1629,10 @@ int main(int argc, char **argv) {
                                 low_since_ms = 0;
                                 last_boost_exit_ms = t;
                             }
-                        } else if (demand_mhz < DEMAND_HIGH_DOWN_MED_MHZ) {
+                        } else if (demand_mhz < DEMAND_HIGH_DOWN_MED_MHZ || (ft_calm && util < UTIL_MID_ENTER)) {
+                            uint64_t hold_ms = ft_calm ? HOLD_FT_SMOOTH_DOWN_MS : HOLD_HIGH_EXIT_MS;
                             if (low_since_ms == 0) low_since_ms = t;
-                            else if (t - low_since_ms >= HOLD_HIGH_EXIT_MS) {
+                            else if (t - low_since_ms >= hold_ms) {
                                 st = ST_BOOST_MED;
                                 apply_hw(DVFS_FAST, 1, freq_med, false, DDR_BOOST_MED, L3_BOOST_MED);
                                 high_streak = 0;
@@ -1433,6 +1655,7 @@ int main(int argc, char **argv) {
                                     st == ST_THERMAL_COOLDOWN)
                                  ? 5000ULL : 1000ULL;
         if (st != prev || screen_off != prev_screen_off ||
+            ft_fresh != prev_ft_fresh ||
             last_status_ms == 0 || t - last_status_ms >= status_interval) {
             struct status_info si = {
                 .st = st,
@@ -1462,6 +1685,10 @@ int main(int argc, char **argv) {
                 .shell_med_max_mc = g_shell_med_max_mc,
                 .shell_cutoff_mc = g_shell_cutoff_mc,
                 .guard_reason = guard_reason,
+                .ft_active = ft_fresh,
+                .ft_p95_us = ft_fresh ? fs.p95_us : 0U,
+                .ft_over = ft_fresh ? fs.over_budget_frames : 0U,
+                .ft_boosts = ft_boosts,
                 .boost_entries = boost_entries,
                 .high_entries = high_entries,
                 .thermal_throttles = thermal_throttles,
@@ -1469,15 +1696,20 @@ int main(int argc, char **argv) {
             write_status(status_path, &si);
             last_status_ms = t;
             prev_screen_off = screen_off;
+            prev_ft_fresh = ft_fresh;
         }
 
         int delay = (st == ST_DISABLED) ? 500
                   : (st == ST_THERMAL_COOLDOWN) ? 100
                   : (st == ST_IDLE) ? (int)g_idle_poll_ms
                   : ACTIVE_POLL_MS;
-        sleep_ms(delay);
+        wait_ft_or_timeout_ms(ft_fd, delay);
     }
 
+    if (ft_fd >= 0) {
+        close(ft_fd);
+        (void)unlink(ft_sock_path);
+    }
     restore_stock();
     struct status_info si = {
         .st = ST_IDLE,
@@ -1492,6 +1724,10 @@ int main(int argc, char **argv) {
         .shell_med_max_mc = g_shell_med_max_mc,
         .shell_cutoff_mc = g_shell_cutoff_mc,
         .guard_reason = "none",
+        .ft_active = false,
+        .ft_p95_us = 0,
+        .ft_over = 0,
+        .ft_boosts = ft_boosts,
         .boost_entries = boost_entries,
         .high_entries = high_entries,
         .thermal_throttles = thermal_throttles,

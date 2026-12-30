@@ -21,7 +21,8 @@
 #     That timer races the next frame tick and adds phase drift plus a
 #     redundant full-screen keepalive. legacy/timer restores the unconditional
 #     v1.2.4 timer for A/B testing.
-#  3. ANLAND_PARTIAL_REDRAW=1 (default 0, safe A/B): rotating SDR consumer
+#  3. ANLAND_PARTIAL_REDRAW=1 (default 1, set 0/false/no/off to disable):
+#     rotating SDR consumer
 #     slots each carry their own buffer history. backend->buffer_damage[i]
 #     already tracks the per-slot debt for the HDR final-copy path; reuse the
 #     same array for SDR: every frame unions the scene damage into all valid
@@ -34,9 +35,15 @@
 #
 --- a/clutter/clutter/clutter-stage-view-private.h
 +++ b/clutter/clutter/clutter-stage-view-private.h
-@@ -67,6 +67,23 @@
+@@ -67,6 +67,29 @@
  CLUTTER_EXPORT
  void clutter_stage_view_queue_anland_hdr_copy (ClutterStageView *view);
++
++/* Anland rotating SDR targets: queue a non-NULL empty redraw clip so the
++ * partial-redraw hook takes its scene_empty debt-repair path instead of
++ * triggering a full-stage redraw that invalidates other slots. */
++CLUTTER_EXPORT
++void clutter_stage_view_queue_anland_empty_clip (ClutterStageView *view);
  
 +/* Anland rotating SDR targets: extend the frame's redraw clip with the current
 + * target slot's accumulated damage. Called for every frame, including full
@@ -77,10 +84,24 @@
  
    float refresh_rate;
    int64_t vblank_duration_us;
-@@ -1244,6 +1246,50 @@
+@@ -1244,6 +1246,64 @@
      }
  }
  
++void
++clutter_stage_view_queue_anland_empty_clip (ClutterStageView *view)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  if (!priv->has_redraw_clip)
++    {
++      g_clear_pointer (&priv->redraw_clip, mtk_region_unref);
++      priv->redraw_clip = mtk_region_create ();
++      priv->has_redraw_clip = TRUE;
++    }
++}
++
 +void
 +clutter_stage_view_set_anland_partial_redraw_func (ClutterStageView            *view,
 +                                                   MetaStageViewAdjustClipFunc  func,
@@ -157,7 +178,22 @@
    /* u2604 freeze hardening */
    guint frame_watchdog_ms;
    guint frame_watchdog_source_id;
-@@ -979,11 +986,176 @@
+@@ -962,6 +969,14 @@
+   if (backend->hdr_enabled)
+     clutter_stage_view_queue_anland_hdr_copy (
+       CLUTTER_STAGE_VIEW (backend->stage_view));
++  else if (backend->partial_redraw)
++    {
++      /* Queue an empty clip so get_partial_redraw_region() takes the
++       * scene_empty debt-repair path instead of invalidating all other
++       * rotating SDR slots on every 8 ms trailing release tick. */
++      clutter_stage_view_queue_anland_empty_clip (
++        CLUTTER_STAGE_VIEW (backend->stage_view));
++    }
+   else
+     clutter_stage_view_add_redraw_clip (
+       CLUTTER_STAGE_VIEW (backend->stage_view), NULL);
+@@ -979,11 +994,176 @@
        !backend->target_ready || backend->frame_pending)
      return;
  
@@ -436,13 +472,13 @@
 +       g_strcmp0 (keepalive_mode_env, "0") == 0))
 +    backend_anland->keepalive_coalesce = FALSE;
 +
-+  backend_anland->partial_redraw = FALSE;
++  backend_anland->partial_redraw = TRUE;
 +  if (partial_redraw_env && *partial_redraw_env &&
-+      (g_strcmp0 (partial_redraw_env, "1") == 0 ||
-+       g_ascii_strcasecmp (partial_redraw_env, "true") == 0 ||
-+       g_ascii_strcasecmp (partial_redraw_env, "yes") == 0 ||
-+       g_ascii_strcasecmp (partial_redraw_env, "on") == 0))
-+    backend_anland->partial_redraw = TRUE;
++      (g_strcmp0 (partial_redraw_env, "0") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "false") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "no") == 0 ||
++       g_ascii_strcasecmp (partial_redraw_env, "off") == 0))
++    backend_anland->partial_redraw = FALSE;
    backend_anland->frame_watchdog_ms = 4000;
    {
      const char *wd_env = g_getenv ("ANLAND_FRAME_WATCHDOG_MS");
@@ -464,10 +500,11 @@
   clutter_stage_view_has_shadowfb@Base 43.0
   clutter_stage_view_notify_presented@Base 43.0
   clutter_stage_view_notify_ready@Base 43.0
-@@ -2052,6 +2054,7 @@
+@@ -2052,6 +2054,8 @@
   clutter_stage_view_schedule_update@Base 43.0
   clutter_stage_view_schedule_update_now@Base 44.0
   clutter_stage_view_set_anland_hdr_copy_func@Base 50.1
++ clutter_stage_view_queue_anland_empty_clip@Base 50.1
 + clutter_stage_view_set_anland_partial_redraw_func@Base 50.1
   clutter_stage_view_set_color_state@Base 47.0
   clutter_stage_view_set_output_color_state@Base 47.0

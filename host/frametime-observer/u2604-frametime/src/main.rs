@@ -12,6 +12,7 @@
  */
 mod proc_lookup;
 mod stats;
+mod telemetry;
 
 use std::{
     io::Write as _,
@@ -23,7 +24,11 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use frame_analyzer::Analyzer;
 
-use crate::stats::{Stats, StatsConfig};
+use crate::stats::{IntervalClass, Stats, StatsConfig};
+use crate::telemetry::{
+    DEFAULT_BUDGET_US, DEFAULT_WINDOW_FRAMES, MAX_BUDGET_US, MIN_BUDGET_US, TelemetrySender,
+    TelemetryWindow,
+};
 
 const DEFAULT_PACKAGE: &str = "com.anland.consumer";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -39,6 +44,10 @@ pub struct Cli {
     pub interval_ms: u64,
     pub max_samples: usize,
     pub stall_ms: u64,
+    pub telemetry_sock: Option<String>,
+    pub telemetry_window: usize,
+    pub telemetry_budget_us: u32,
+    pub daemon: bool,
     pub json: bool,
     pub help: bool,
     pub version: bool,
@@ -54,6 +63,10 @@ impl Default for Cli {
             interval_ms: 2000,
             max_samples: 12_000,
             stall_ms: 200,
+            telemetry_sock: None,
+            telemetry_window: DEFAULT_WINDOW_FRAMES,
+            telemetry_budget_us: DEFAULT_BUDGET_US,
+            daemon: false,
             json: false,
             help: false,
             version: false,
@@ -90,6 +103,8 @@ where
     let args: Vec<String> = args.into_iter().collect();
     let mut cli = Cli::default();
     let mut package_given = false;
+    let mut budget_given = false;
+    let mut fps_given = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -163,6 +178,49 @@ where
                 }
                 cli.stall_ms = parsed;
             }
+            "--telemetry-sock" => {
+                let value = value_for(&args, &mut i, inline, "--telemetry-sock")?;
+                if value.is_empty() {
+                    return Err("`--telemetry-sock` must not be empty".to_owned());
+                }
+                cli.telemetry_sock = Some(value);
+            }
+            "--telemetry-window" => {
+                let value = value_for(&args, &mut i, inline, "--telemetry-window")?;
+                let parsed = parse_u64(&value, "--telemetry-window")?;
+                let parsed = usize::try_from(parsed)
+                    .map_err(|_| format!("invalid value `{value}` for `--telemetry-window`: too large"))?;
+                if parsed == 0 {
+                    return Err("`--telemetry-window` must be at least 1".to_owned());
+                }
+                cli.telemetry_window = parsed;
+            }
+            "--telemetry-budget-us" => {
+                let value = value_for(&args, &mut i, inline, "--telemetry-budget-us")?;
+                let parsed = parse_u64(&value, "--telemetry-budget-us")?;
+                if !(u64::from(MIN_BUDGET_US)..=u64::from(MAX_BUDGET_US)).contains(&parsed) {
+                    return Err(format!(
+                        "`--telemetry-budget-us` must be between {MIN_BUDGET_US} and {MAX_BUDGET_US}"
+                    ));
+                }
+                cli.telemetry_budget_us = parsed as u32;
+                budget_given = true;
+            }
+            "--target-fps" => {
+                let value = value_for(&args, &mut i, inline, "--target-fps")?;
+                let parsed = parse_u64(&value, "--target-fps")?;
+                if !(5..=1000).contains(&parsed) {
+                    return Err("`--target-fps` must be between 5 and 1000".to_owned());
+                }
+                cli.telemetry_budget_us = (1_000_000 / parsed) as u32;
+                fps_given = true;
+            }
+            "--daemon" => {
+                if inline.is_some() {
+                    return Err("`--daemon` does not take a value".to_owned());
+                }
+                cli.daemon = true;
+            }
             "--json" => {
                 if inline.is_some() {
                     return Err("`--json` does not take a value".to_owned());
@@ -181,6 +239,13 @@ where
 
     if cli.pid.is_some() && package_given {
         return Err("`--pid` and `--package` are mutually exclusive".to_owned());
+    }
+    if budget_given && fps_given {
+        return Err("`--telemetry-budget-us` and `--target-fps` are mutually exclusive".to_owned());
+    }
+    if cli.daemon {
+        cli.seconds = 0;
+        cli.interval_ms = 0;
     }
 
     Ok(cli)
@@ -215,6 +280,12 @@ OPTIONS:
                            (default: 12000)
     --stall-ms <N>         Intervals > N ms are counted as idle/stall gaps instead of
                            active frames (default: 200)
+    --telemetry-sock <P>   Send non-blocking SOCK_DGRAM telemetry packets to socket P
+    --telemetry-window <N> Sliding frame window size for telemetry packets (default: 6)
+    --telemetry-budget-us <US>
+                           Target frame budget in microseconds (default: 8333)
+    --target-fps <FPS>     Shorthand for --telemetry-budget-us (1000000 / FPS)
+    --daemon               Run indefinitely until SIGINT/SIGTERM with no stdout output
     --json                 Emit only a single-line JSON final summary on stdout
     -h, --help             Print this help and exit
     -V, --version          Print version and exit
@@ -243,10 +314,140 @@ fn install_signal_handlers() {
     }
 }
 
+fn wait_with_stop(total: Duration) -> bool {
+    let deadline = Instant::now() + total;
+    loop {
+        if STOP.load(Ordering::Acquire) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let step = (deadline - now).min(Duration::from_millis(POLL_TIMEOUT_MS));
+        std::thread::sleep(step);
+    }
+}
+
+fn pid_exists(pid: i32) -> bool {
+    Path::new(proc_lookup::DEFAULT_PROC_ROOT)
+        .join(pid.to_string())
+        .is_dir()
+}
+
 fn run(cli: Cli) -> Result<()> {
+    STOP.store(false, Ordering::Release);
+    install_signal_handlers();
+
+    let mut telemetry = match cli.telemetry_sock.as_deref() {
+        Some(sock_path) => {
+            let sender = TelemetrySender::new(sock_path).ok();
+            let window = TelemetryWindow::new(cli.telemetry_window, cli.telemetry_budget_us);
+            sender.map(|s| (s, window))
+        }
+        None => None,
+    };
+
+    if cli.daemon && cli.pid.is_none() {
+        let start = Instant::now();
+        while !STOP.load(Ordering::Acquire) {
+            let Some(pid) = proc_lookup::resolve_pid(&cli.package) else {
+                if wait_with_stop(Duration::from_secs(1)) {
+                    break;
+                }
+                continue;
+            };
+
+            let mut analyzer = match Analyzer::new() {
+                Ok(a) => a,
+                Err(_) => {
+                    if wait_with_stop(Duration::from_secs(1)) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if analyzer.attach_app(pid).is_err() {
+                drop(analyzer);
+                if wait_with_stop(Duration::from_secs(1)) {
+                    break;
+                }
+                continue;
+            }
+
+            let mut stats = Stats::new(StatsConfig {
+                stall_ms: cli.stall_ms,
+                warmup_ms: cli.warmup_ms,
+                max_samples: cli.max_samples,
+            });
+            let mut last_frame_at: Option<Instant> = None;
+            let mut last_pid_check = Instant::now();
+
+            loop {
+                if STOP.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Some((_pid, event)) =
+                    analyzer.recv_raw_timeout(Duration::from_millis(POLL_TIMEOUT_MS))
+                {
+                    if let Some(interval) = event.interval {
+                        let interval_ns = u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX);
+                        let obs = stats.observe(event.ktime_ns, interval_ns);
+                        if let Some((sender, window)) = telemetry.as_mut() {
+                            if let crate::stats::Observation::Counted(class) = obs {
+                                match class {
+                                    IntervalClass::Active => {
+                                        last_frame_at = Some(Instant::now());
+                                        if let Some(pkt) =
+                                            window.push_active(event.ktime_ns, interval_ns)
+                                        {
+                                            sender.send_packet(&pkt);
+                                        }
+                                    }
+                                    IntervalClass::GapGtStall => {
+                                        if window.has_unreported_activity() {
+                                            let idle = window.make_idle_packet(event.ktime_ns);
+                                            sender.send_packet(&idle);
+                                        }
+                                        last_frame_at = None;
+                                    }
+                                    IntervalClass::ShortLt1Ms => {}
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if let (Some((sender, window)), Some(last_at)) =
+                        (telemetry.as_mut(), last_frame_at)
+                    {
+                        if window.has_unreported_activity()
+                            && last_at.elapsed() >= Duration::from_millis(500)
+                        {
+                            let idle = window.make_idle_packet(start.elapsed().as_nanos() as u64);
+                            sender.send_packet(&idle);
+                            last_frame_at = None;
+                        }
+                    }
+                    if last_pid_check.elapsed() >= Duration::from_secs(1) {
+                        last_pid_check = Instant::now();
+                        if !pid_exists(pid) {
+                            if let Some((sender, window)) = telemetry.as_mut() {
+                                let idle =
+                                    window.make_idle_packet(start.elapsed().as_nanos() as u64);
+                                sender.send_packet(&idle);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            drop(analyzer);
+        }
+        return Ok(());
+    }
+
     let (pid, package) = if let Some(pid) = cli.pid {
-        let proc_dir = Path::new(proc_lookup::DEFAULT_PROC_ROOT).join(pid.to_string());
-        if !proc_dir.is_dir() {
+        if !pid_exists(pid) {
             bail!("process {pid} not found in /proc");
         }
         let package = proc_lookup::package_for_pid(pid).unwrap_or_else(|| "unknown".to_owned());
@@ -260,9 +461,6 @@ fn run(cli: Cli) -> Result<()> {
         })?;
         (pid, cli.package.clone())
     };
-
-    STOP.store(false, Ordering::Release);
-    install_signal_handlers();
 
     let mut analyzer = Analyzer::new().context("failed to initialize frame analyzer")?;
     analyzer.attach_app(pid).with_context(|| {
@@ -279,6 +477,7 @@ fn run(cli: Cli) -> Result<()> {
 
     let start = Instant::now();
     let mut last_live = start;
+    let mut last_frame_at: Option<Instant> = None;
     let run_duration = (cli.seconds > 0).then(|| Duration::from_secs(cli.seconds));
     let mut stdout = std::io::stdout().lock();
 
@@ -296,12 +495,39 @@ fn run(cli: Cli) -> Result<()> {
         if let Some((_pid, event)) = analyzer.recv_raw_timeout(Duration::from_millis(POLL_TIMEOUT_MS)) {
             if let Some(interval) = event.interval {
                 let interval_ns = u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX);
-                stats.observe(event.ktime_ns, interval_ns);
+                let obs = stats.observe(event.ktime_ns, interval_ns);
+                if let Some((sender, window)) = telemetry.as_mut() {
+                    if let crate::stats::Observation::Counted(class) = obs {
+                        match class {
+                            IntervalClass::Active => {
+                                last_frame_at = Some(Instant::now());
+                                if let Some(pkt) = window.push_active(event.ktime_ns, interval_ns) {
+                                    sender.send_packet(&pkt);
+                                }
+                            }
+                            IntervalClass::GapGtStall => {
+                                if window.has_unreported_activity() {
+                                    let idle = window.make_idle_packet(event.ktime_ns);
+                                    sender.send_packet(&idle);
+                                }
+                                last_frame_at = None;
+                            }
+                            IntervalClass::ShortLt1Ms => {}
+                        }
+                    }
+                }
+            }
+        } else if let (Some((sender, window)), Some(last_at)) = (telemetry.as_mut(), last_frame_at) {
+            if window.has_unreported_activity() && last_at.elapsed() >= Duration::from_millis(500) {
+                let idle = window.make_idle_packet(start.elapsed().as_nanos() as u64);
+                sender.send_packet(&idle);
+                last_frame_at = None;
             }
         }
 
         let elapsed = start.elapsed();
-        if !cli.json
+        if !cli.daemon
+            && !cli.json
             && cli.interval_ms > 0
             && last_live.elapsed() >= Duration::from_millis(cli.interval_ms)
         {
@@ -318,13 +544,15 @@ fn run(cli: Cli) -> Result<()> {
     // paths and early returns above.
     drop(analyzer);
 
-    let summary = stats.summary(pid, &package, duration_ms);
-    if cli.json {
-        writeln!(stdout, "{}", summary.to_json_line())?;
-    } else {
-        writeln!(stdout, "{}", summary.to_human_line())?;
+    if !cli.daemon {
+        let summary = stats.summary(pid, &package, duration_ms);
+        if cli.json {
+            writeln!(stdout, "{}", summary.to_json_line())?;
+        } else {
+            writeln!(stdout, "{}", summary.to_human_line())?;
+        }
+        stdout.flush()?;
     }
-    stdout.flush()?;
     Ok(())
 }
 
@@ -371,9 +599,41 @@ mod tests {
         assert_eq!(cli.interval_ms, 2000);
         assert_eq!(cli.max_samples, 12000);
         assert_eq!(cli.stall_ms, 200);
+        assert_eq!(cli.telemetry_sock, None);
+        assert_eq!(cli.telemetry_window, 6);
+        assert_eq!(cli.telemetry_budget_us, 8333);
+        assert!(!cli.daemon);
         assert!(!cli.json);
         assert!(!cli.help);
         assert!(!cli.version);
+    }
+
+    #[test]
+    fn parses_telemetry_and_daemon_flags() {
+        let cli = parse(&[
+            "--telemetry-sock",
+            "/data/adb/u2604-mali-host/frametime.sock",
+            "--telemetry-window=8",
+            "--target-fps",
+            "60",
+            "--daemon",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.telemetry_sock.as_deref(),
+            Some("/data/adb/u2604-mali-host/frametime.sock")
+        );
+        assert_eq!(cli.telemetry_window, 8);
+        assert_eq!(cli.telemetry_budget_us, 16_666);
+        assert!(cli.daemon);
+        assert_eq!(cli.seconds, 0);
+        assert_eq!(cli.interval_ms, 0);
+
+        let cli2 = parse(&["--telemetry-budget-us=8333"]).unwrap();
+        assert_eq!(cli2.telemetry_budget_us, 8333);
+
+        let err = parse(&["--telemetry-budget-us", "8333", "--target-fps", "120"]).unwrap_err();
+        assert!(err.contains("mutually exclusive"), "{err}");
     }
 
     #[test]

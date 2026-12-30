@@ -12,7 +12,38 @@
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland"
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-features=WaylandWindowDecorations"
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-wayland-ime"
-export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-dev-shm-usage"
+# T94: Dynamic /dev/shm guard — avoid ext4 loop disk I/O when /dev/shm is healthy.
+# Override explicitly with U2604_CHROMIUM_DISABLE_DEV_SHM=1|0 or tune threshold
+# via U2604_CHROMIUM_SHM_MIN_MB (default: 512 MiB).
+_u2604_shm_min_mb="${U2604_CHROMIUM_SHM_MIN_MB:-512}"
+case "$_u2604_shm_min_mb" in
+    ''|*[!0-9]*) _u2604_shm_min_mb=512 ;;
+esac
+_u2604_disable_shm=0
+case "${U2604_CHROMIUM_DISABLE_DEV_SHM:-}" in
+    1) _u2604_disable_shm=1 ;;
+    0) _u2604_disable_shm=0 ;;
+    *)
+        _u2604_shm_dir="${U2604_CHROMIUM_SHM_DIR:-/dev/shm}"
+        if [ ! -d "$_u2604_shm_dir" ] || [ ! -w "$_u2604_shm_dir" ]; then
+            _u2604_disable_shm=1
+        else
+            _u2604_shm_avail_mb="$(df -Pm "$_u2604_shm_dir" 2>/dev/null | awk 'NR==2 { print $4 }')"
+            case "$_u2604_shm_avail_mb" in
+                ''|*[!0-9]*) _u2604_disable_shm=1 ;;
+                *)
+                    if [ "$_u2604_shm_avail_mb" -lt "$_u2604_shm_min_mb" ]; then
+                        _u2604_disable_shm=1
+                    fi
+                    ;;
+            esac
+        fi
+        ;;
+esac
+if [ "$_u2604_disable_shm" = "1" ]; then
+    export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-dev-shm-usage"
+fi
+unset _u2604_shm_min_mb _u2604_disable_shm _u2604_shm_dir _u2604_shm_avail_mb
 
 # Pure ANGLE-Vulkan: no Skia Vulkan feature flags on purpose (see header).
 export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-gl=angle --use-angle=vulkan --ignore-gpu-blocklist"

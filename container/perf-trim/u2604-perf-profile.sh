@@ -202,6 +202,116 @@ def get_comm_cmd(pid):
     return comm, cmd[:110]
 
 # Snapshot t=0
+proc_root = os.environ.get("U2604_PERF_PROFILE_PROC", "/proc")
+sys_root = os.environ.get("U2604_PERF_PROFILE_SYS", "/sys")
+shm_path = os.environ.get("U2604_PERF_PROFILE_SHM", "/dev/shm")
+profile_home = os.environ.get("U2604_PERF_PROFILE_HOME", "/home/ubuntu")
+
+def parse_psi(path):
+    data = read_text(path)
+    out = {}
+    for line in data.splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in ("some", "full"):
+            continue
+        row = {}
+        for tok in parts[1:]:
+            if "=" not in tok:
+                continue
+            k, v = tok.split("=", 1)
+            try:
+                row[k] = int(v) if k == "total" else float(v)
+            except ValueError:
+                pass
+        if row:
+            out[parts[0]] = row
+    return out
+
+def read_dev_shm(path):
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bfree * st.f_frsize
+    avail = st.f_bavail * st.f_frsize
+    used = max(0, total - free)
+    return {
+        "path": path,
+        "total_mib": round(total / (1024 * 1024), 2),
+        "used_mib": round(used / (1024 * 1024), 2),
+        "free_mib": round(free / (1024 * 1024), 2),
+        "avail_mib": round(avail / (1024 * 1024), 2),
+    }
+
+def read_zram(sroot, proot):
+    mm_stat = read_text(os.path.join(sroot, "block", "zram0", "mm_stat")).strip()
+    comp_algo = read_text(os.path.join(sroot, "block", "zram0", "comp_algorithm")).strip()
+    swap_total_kb = 0
+    swap_free_kb = 0
+    for line in read_text(os.path.join(proot, "meminfo")).splitlines():
+        if line.startswith("SwapTotal:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                swap_total_kb = int(parts[1])
+        elif line.startswith("SwapFree:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                swap_free_kb = int(parts[1])
+    info = {
+        "swap_total_mib": round(swap_total_kb / 1024.0, 2),
+        "swap_used_mib": round(max(0, swap_total_kb - swap_free_kb) / 1024.0, 2),
+        "comp_algorithm": comp_algo or None,
+    }
+    if mm_stat:
+        cols = mm_stat.split()
+        if len(cols) >= 3 and cols[0].isdigit() and cols[1].isdigit() and cols[2].isdigit():
+            orig_b = int(cols[0])
+            compr_b = int(cols[1])
+            mem_used_b = int(cols[2])
+            info["orig_data_mib"] = round(orig_b / (1024 * 1024), 2)
+            info["compr_data_mib"] = round(compr_b / (1024 * 1024), 2)
+            info["mem_used_total_mib"] = round(mem_used_b / (1024 * 1024), 2)
+            info["ratio"] = round(orig_b / compr_b, 2) if compr_b > 0 else None
+    return info
+
+def read_mesa_shader_cache(home_dir):
+    cache_root = os.path.join(home_dir, ".cache")
+    total_bytes = 0
+    total_files = 0
+    dirs_found = []
+    for name in ("mesa_shader_cache", "mesa_shader_cache_db"):
+        dpath = os.path.join(cache_root, name)
+        if os.path.islink(dpath) or not os.path.isdir(dpath):
+            continue
+        dirs_found.append(dpath)
+        for root, dirs, files in os.walk(dpath, followlinks=False):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+            for fn in files:
+                fpath = os.path.join(root, fn)
+                if os.path.islink(fpath):
+                    continue
+                try:
+                    st = os.lstat(fpath)
+                    total_bytes += st.st_size
+                    total_files += 1
+                except OSError:
+                    pass
+    return {
+        "dirs": dirs_found,
+        "total_mib": round(total_bytes / (1024 * 1024), 2),
+        "file_count": total_files,
+    }
+
+psi_info = {
+    "cpu": parse_psi(os.path.join(proc_root, "pressure", "cpu")),
+    "memory": parse_psi(os.path.join(proc_root, "pressure", "memory")),
+    "io": parse_psi(os.path.join(proc_root, "pressure", "io")),
+}
+shm_info = read_dev_shm(shm_path)
+zram_info = read_zram(sys_root, proc_root)
+shader_cache_info = read_mesa_shader_cache(profile_home)
+
 t0 = time.monotonic()
 host0_total, host0_idle = parse_host_cpu()
 snap0 = {}
@@ -384,6 +494,33 @@ with open(txt_out, "a", encoding="utf-8") as f:
     else:
         f.write("dynamic/util          : n/a\n")
 
+    f.write("\n=== 5b. PSI, /dev/shm, zRAM & Mesa Shader Cache (T91) ===\n")
+    for kind in ("cpu", "memory", "io"):
+        entry = psi_info.get(kind) or {}
+        some = entry.get("some")
+        full = entry.get("full")
+        if some or full:
+            s_str = f"some avg10={some.get('avg10', 0):.2f} avg60={some.get('avg60', 0):.2f}" if some else "some n/a"
+            f_str = f"full avg10={full.get('avg10', 0):.2f} avg60={full.get('avg60', 0):.2f}" if full else "full n/a"
+            f.write(f"PSI {kind:<6s}          : {s_str} | {f_str}\n")
+        else:
+            f.write(f"PSI {kind:<6s}          : n/a\n")
+    if shm_info:
+        f.write(
+            f"/dev/shm              : total={shm_info['total_mib']:.1f} MiB, "
+            f"used={shm_info['used_mib']:.1f} MiB, free={shm_info['free_mib']:.1f} MiB\n"
+        )
+    else:
+        f.write("/dev/shm              : n/a\n")
+    f.write(
+        f"Swap / zRAM           : swap_used={zram_info['swap_used_mib']:.1f}/{zram_info['swap_total_mib']:.1f} MiB, "
+        f"ratio={zram_info.get('ratio', 'n/a')}, algo={zram_info.get('comp_algorithm') or 'n/a'}\n"
+    )
+    f.write(
+        f"Mesa shader cache     : {shader_cache_info['total_mib']:.2f} MiB "
+        f"({shader_cache_info['file_count']} files)\n"
+    )
+
 summary = {
     "label": label,
     "sample_wall_s": round(wall, 3),
@@ -399,6 +536,10 @@ summary = {
     "gpu_cur_freq_mhz_median": round(statistics.median(gpu_freqs) / 1e6, 2) if gpu_freqs else None,
     "gpu_util_median": round(statistics.median(gpu_utils), 1) if gpu_utils else None,
     "balance_mode": bal_mode,
+    "psi": psi_info,
+    "dev_shm": shm_info,
+    "zram": zram_info,
+    "mesa_shader_cache": shader_cache_info,
     "top_pss": [
         {"comm": p["comm"], "pss_mib": round(p["pss_kb"] / 1024.0, 2), "pid": p["pid"]}
         for p in by_pss[:15]

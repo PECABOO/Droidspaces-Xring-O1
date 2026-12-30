@@ -17,6 +17,7 @@
 #include "av1_bitstream.h"
 #include "h264_bitstream.h"
 #include "hevc_bitstream.h"
+#include "nv12_copy.h"
 #include "u2604_vdec_proto.h"
 
 #include <algorithm>
@@ -915,7 +916,7 @@ void unit_test_av1() {
     seq_ok = seq_ok && br.read_bits(1, &v) && v == 0;  // initial_display_delay
     seq_ok = seq_ok && br.read_bits(5, &v) && v == 0;  // operating_points_cnt_minus_1
     seq_ok = seq_ok && br.read_bits(12, &v) && v == 0;  // operating_point_idc
-    seq_ok = seq_ok && br.read_bits(5, &v) && v == 4;  // seq_level_idx
+    seq_ok = seq_ok && br.read_bits(5, &v) && v == 0;  // seq_level_idx (2.0 for 128x96)
     seq_ok = seq_ok && br.read_bits(4, &v) && v == 6;  // width bits minus1
     seq_ok = seq_ok && br.read_bits(4, &v) && v == 6;  // height bits minus1
     seq_ok = seq_ok && br.read_bits(7, &v) && v == 127;  // max width -1
@@ -967,6 +968,288 @@ void unit_test_av1() {
     check(pscan.has_sequence_header && starts_seq && no_dup &&
               inter == frame_obu,
           "unit: AV1 sequence-header OBU prepend once + pass-through");
+
+    // AV1 Annex A.3 level selection check (720p must be 3.1, not 3.0).
+    const bool levels_ok =
+        av1_seq_level_for_dims(320, 240) == 0u &&
+        av1_seq_level_for_dims(640, 360) == 1u &&
+        av1_seq_level_for_dims(640, 480) == 4u &&
+        av1_seq_level_for_dims(1280, 720) == 5u &&
+        av1_seq_level_for_dims(1920, 1080) == 8u &&
+        av1_seq_level_for_dims(3840, 2160) == 13u &&
+        av1_seq_level_for_dims(4096, 2160) == 13u &&
+        av1_seq_level_for_dims(7680, 4320) == 17u &&
+        av1_seq_level_for_dims(16384, 9216) == 31u;
+    check(levels_ok, "unit: AV1 Annex A.3 level table (720p=3.1, 8K=6.1)");
+
+    // enable_restoration derived from loop_restoration_fields & color_desc=0
+    // when matrix_coefficients == MC_UNSPECIFIED (2).
+    VADecPictureParameterBufferAV1 pp2 = pp;
+    pp2.frame_width_minus1 = 1279;
+    pp2.frame_height_minus1 = 719;
+    pp2.matrix_coefficients = 2;  // MC_UNSPECIFIED
+    pp2.loop_restoration_fields.bits.yframe_restoration_type = 1;  // Wiener
+    const std::vector<uint8_t> obu2 = av1_make_sequence_header_obu(pp2);
+    size_t p2 = 1;
+    uint64_t sz2 = 0;
+    int sh2 = 0;
+    while (p2 < obu2.size()) {
+        const uint8_t b = obu2[p2++];
+        sz2 |= static_cast<uint64_t>(b & 0x7fu) << sh2;
+        if ((b & 0x80u) == 0) {
+            break;
+        }
+        sh2 += 7;
+    }
+    BitReader br2(obu2.data() + p2, static_cast<size_t>(sz2));
+    uint32_t v2 = 0;
+    bool ok2 = br2.read_bits(3, &v2) && v2 == 0;   // profile
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // still
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // reduced
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // timing
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // init_delay
+    ok2 = ok2 && br2.read_bits(5, &v2) && v2 == 0;  // op_cnt-1
+    ok2 = ok2 && br2.read_bits(12, &v2) && v2 == 0; // op_idc
+    ok2 = ok2 && br2.read_bits(5, &v2) && v2 == 5;  // level 3.1 for 1280x720
+    ok2 = ok2 && br2.read_bits(4, &v2) && v2 == 10; // width_bits-1 (11 bits)
+    ok2 = ok2 && br2.read_bits(4, &v2) && v2 == 9;  // height_bits-1 (10 bits)
+    ok2 = ok2 && br2.read_bits(11, &v2) && v2 == 1279;
+    ok2 = ok2 && br2.read_bits(10, &v2) && v2 == 719;
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // frame_id
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // 128x128
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // filter_intra
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // intra_edge
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // interintra
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // masked
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // warped
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // dual_filter
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // order_hint
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // jnt_comp
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // ref_frame_mvs
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // choose_sct
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // choose_imv
+    ok2 = ok2 && br2.read_bits(3, &v2) && v2 == 6;  // oh_bits-1
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // superres
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // cdef
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // enable_restoration = 1!
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // high_bitdepth
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // mono_chrome
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // color_desc = 0 for MC_UNSPECIFIED
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // color_range
+    ok2 = ok2 && br2.read_bits(2, &v2) && v2 == 0;  // csp
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // sep_uv_delta_q
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 0;  // film_grain
+    ok2 = ok2 && br2.read_bits(1, &v2) && v2 == 1;  // trailing_one_bit
+    check(ok2, "unit: AV1 720p level=3.1 + enable_restoration + color_desc=0");
+}
+
+void unit_test_nv12_copy() {
+    using namespace u2604;
+    auto fill_pattern = [](std::vector<uint8_t>& buf, uint32_t stride,
+                           uint32_t slice_h, uint32_t y_off, uint32_t uv_off,
+                           uint32_t h) {
+        std::fill(buf.begin(), buf.end(), 0xEEu);
+        for (uint32_t r = 0; r < h; ++r) {
+            for (uint32_t x = 0; x < stride; ++x) {
+                buf[y_off + static_cast<size_t>(r) * stride + x] =
+                    static_cast<uint8_t>((r * 31u + x * 7u + 13u) & 0xffu);
+            }
+        }
+        const uint32_t uv_h = (h + 1u) / 2u;
+        const size_t base = uv_off != 0 ? uv_off : static_cast<size_t>(stride) * slice_h;
+        for (uint32_t r = 0; r < uv_h; ++r) {
+            for (uint32_t x = 0; x < stride; ++x) {
+                buf[base + static_cast<size_t>(r) * stride + x] =
+                    static_cast<uint8_t>((r * 17u + x * 11u + 97u) & 0xffu);
+            }
+        }
+    };
+    auto verify_exact = [](const std::vector<uint8_t>& src, uint32_t ss,
+                           uint32_t ssh, uint32_t syoff, uint32_t suvoff,
+                           const std::vector<uint8_t>& dst, uint32_t ds,
+                           uint32_t dsh, uint32_t h) {
+        const uint32_t row_bytes = std::min(ss, ds);
+        const size_t s_uv = suvoff != 0 ? suvoff : static_cast<size_t>(ss) * ssh;
+        const size_t d_uv = static_cast<size_t>(ds) * dsh;
+        for (uint32_t r = 0; r < h; ++r) {
+            if (std::memcmp(src.data() + syoff + static_cast<size_t>(r) * ss,
+                            dst.data() + static_cast<size_t>(r) * ds,
+                            row_bytes) != 0) {
+                return false;
+            }
+        }
+        const uint32_t uv_h = (h + 1u) / 2u;
+        for (uint32_t r = 0; r < uv_h; ++r) {
+            if (std::memcmp(src.data() + s_uv + static_cast<size_t>(r) * ss,
+                            dst.data() + d_uv + static_cast<size_t>(r) * ds,
+                            row_bytes) != 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // 1. Coalesced full-frame fast path (matching stride & slice_h).
+    {
+        const uint32_t stride = 1920, sh = 1088, h = 1080;
+        const size_t sz = static_cast<size_t>(stride) * sh * 3 / 2;
+        std::vector<uint8_t> src(sz), dst(sz, 0);
+        fill_pattern(src, stride, sh, 0, stride * sh, sh);
+        Nv12CopyParams p{src.data(), sz, h, stride, sh, 0, stride * sh,
+                         dst.data(), sz, stride, sh};
+        const Nv12CopyPath path = copy_nv12_planes(p);
+        check(path == Nv12CopyPath::CoalescedFull &&
+                  verify_exact(src, stride, sh, 0, stride * sh, dst, stride, sh, sh),
+              "unit: nv12_copy coalesced full-frame 1920x1088 pixel-exact");
+    }
+
+    // 2. Coalesced per-plane path (matching stride, different slice_h + crop).
+    {
+        const uint32_t stride = 1280, ssh = 736, dsh = 720, h = 720;
+        const uint32_t y_off = stride * 4;
+        const uint32_t uv_off = y_off + stride * ssh;
+        const size_t ssz = uv_off + static_cast<size_t>(stride) * (ssh / 2);
+        const size_t dsz = static_cast<size_t>(stride) * dsh * 3 / 2;
+        std::vector<uint8_t> src(ssz), dst(dsz, 0);
+        fill_pattern(src, stride, ssh, y_off, uv_off, h);
+        Nv12CopyParams p{src.data(), ssz, h, stride, ssh, y_off, uv_off,
+                         dst.data(), dsz, stride, dsh};
+        const Nv12CopyPath path = copy_nv12_planes(p);
+        check(path == Nv12CopyPath::CoalescedPlanes &&
+                  verify_exact(src, stride, ssh, y_off, uv_off, dst, stride, dsh, h),
+              "unit: nv12_copy coalesced planes mismatched slice_h + y_offset");
+    }
+
+    // 3. Unaligned / mismatched stride row-by-row copy.
+    {
+        const uint32_t ss = 1300, ds = 1280, ssh = 720, dsh = 720, h = 719;
+        const size_t ssz = static_cast<size_t>(ss) * ssh * 3 / 2;
+        const size_t dsz = static_cast<size_t>(ds) * dsh * 3 / 2;
+        std::vector<uint8_t> src(ssz), dst(dsz, 0);
+        fill_pattern(src, ss, ssh, 0, ss * ssh, h);
+        Nv12CopyParams p{src.data(), ssz, h, ss, ssh, 0, 0,
+                         dst.data(), dsz, ds, dsh};
+        const Nv12CopyPath path = copy_nv12_planes(p);
+        check(path == Nv12CopyPath::RowByRow &&
+                  verify_exact(src, ss, ssh, 0, 0, dst, ds, dsh, h),
+              "unit: nv12_copy mismatched stride + odd-height UV pixel-exact");
+    }
+
+    // 4. Bounds check rejects truncated destination.
+    {
+        const uint32_t stride = 640, sh = 480;
+        const size_t ssz = static_cast<size_t>(stride) * sh * 3 / 2;
+        std::vector<uint8_t> src(ssz, 0x42), dst(ssz - 16, 0);
+        Nv12CopyParams p{src.data(), ssz, sh, stride, sh, 0, 0,
+                         dst.data(), dst.size(), stride, sh};
+        check(copy_nv12_planes(p) == Nv12CopyPath::Failed,
+              "unit: nv12_copy rejects truncated destination buffer");
+    }
+
+    // 5. Microbenchmark: 100x 1080p full-frame copies (informational).
+    {
+        const uint32_t stride = 1920, sh = 1088;
+        const size_t sz = static_cast<size_t>(stride) * sh * 3 / 2;
+        std::vector<uint8_t> src(sz, 0x5A), dst(sz, 0);
+        Nv12CopyParams p{src.data(), sz, 1080, stride, sh, 0, stride * sh,
+                         dst.data(), sz, stride, sh};
+        constexpr int kIters = 100;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < kIters; ++i) {
+            (void)copy_nv12_planes(p);
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        const double ms =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const double gbps =
+            (static_cast<double>(sz) * kIters / (1024.0 * 1024.0 * 1024.0)) /
+            (ms / 1000.0);
+        std::printf("INFO: nv12_copy 1080p %dx total=%.2fms (%.2f GiB/s)\n",
+                    kIters, ms, gbps);
+    }
+}
+
+void unit_test_p010_proto() {
+    const bool ok =
+        VDEC_FOURCC_P010 == VDEC_FOURCC('P', '0', '1', '0') &&
+        VDEC_FRAME_10BIT == (1u << 2) &&
+        VDEC_OPEN_FLAG_LOW_LATENCY == (1u << 0) &&
+        VDEC_OPEN_FLAG_10BIT == (1u << 1) &&
+        sizeof(struct u2604_vdec_frame_payload) == 56 &&
+        VDEC_PROTO_VERSION == 1u;
+    check(ok, "unit: P010 proto constants additive + zero ABI change");
+
+    // HEVC Main 10 SPS synthesis: general_profile_idc=2, compat[2]=1,
+    // bit_depth_luma_minus8=2, bit_depth_chroma_minus8=2.
+    {
+        using namespace u2604;
+        VAPictureParameterBufferHEVC pp;
+        std::memset(&pp, 0, sizeof(pp));
+        pp.pic_width_in_luma_samples = 1920;
+        pp.pic_height_in_luma_samples = 1080;
+        pp.pic_fields.bits.chroma_format_idc = 1;
+        pp.bit_depth_luma_minus8 = 2;
+        pp.bit_depth_chroma_minus8 = 2;
+        pp.log2_max_pic_order_cnt_lsb_minus4 = 4;
+        pp.sps_max_dec_pic_buffering_minus1 = 4;
+        const std::vector<uint8_t> sps_rbsp = hevc_make_sps_rbsp(pp, nullptr);
+        BitReader br(sps_rbsp.data(), sps_rbsp.size());
+        uint32_t v = 0;
+        bool sps_ok = br.read_bits(4, &v) && v == 0;   // vps_id
+        sps_ok = sps_ok && br.read_bits(3, &v) && v == 0;  // max_sub_layers_m1
+        sps_ok = sps_ok && br.read_bits(1, &v) && v == 1;  // temporal_id_nesting
+        sps_ok = sps_ok && br.read_bits(2, &v) && v == 0;  // profile_space
+        sps_ok = sps_ok && br.read_bits(1, &v) && v == 0;  // tier_flag
+        sps_ok = sps_ok && br.read_bits(5, &v) && v == 2;  // general_profile_idc = Main 10
+        uint32_t compat_mask = 0;
+        for (int j = 0; j < 32; ++j) {
+            uint32_t c = 0;
+            sps_ok = sps_ok && br.read_bits(1, &c);
+            if (c) {
+                compat_mask |= (1u << (31 - j));
+            }
+        }
+        // compat flag index 2 (MSB-first bit 29) must be set, index 1 clear.
+        sps_ok = sps_ok && ((compat_mask & (1u << 29)) != 0u) &&
+                 ((compat_mask & (1u << 30)) == 0u);
+        for (int i = 0; i < 48; ++i) {
+            sps_ok = sps_ok && br.read_bits(1, &v);
+        }
+        sps_ok = sps_ok && br.read_bits(8, &v) && v == 120u;  // level 4.0 for 1080p
+        uint32_t sps_id = 99, chroma = 99, w = 0, h = 0, cw = 99;
+        uint32_t bd_l = 99, bd_c = 99;
+        sps_ok = sps_ok && br.read_ue(&sps_id) && sps_id == 0;
+        sps_ok = sps_ok && br.read_ue(&chroma) && chroma == 1;
+        sps_ok = sps_ok && br.read_ue(&w) && w == 1920;
+        sps_ok = sps_ok && br.read_ue(&h) && h == 1080;
+        sps_ok = sps_ok && br.read_bits(1, &cw) && cw == 0;
+        sps_ok = sps_ok && br.read_ue(&bd_l) && bd_l == 2;
+        sps_ok = sps_ok && br.read_ue(&bd_c) && bd_c == 2;
+        check(sps_ok, "unit: HEVC Main 10 SPS profile_idc=2 + bit_depth=10");
+    }
+
+    // P010 16-bit LE copy pixel-exactness (byte stride = width * 2).
+    {
+        using namespace u2604;
+        const uint32_t w = 320, h = 180;
+        const uint32_t stride = w * 2u;  // 2 bytes/pixel
+        const size_t y_bytes = static_cast<size_t>(stride) * h;
+        const size_t uv_bytes = static_cast<size_t>(stride) * (h / 2u);
+        const size_t total = y_bytes + uv_bytes;
+        std::vector<uint8_t> src(total), dst(total, 0);
+        for (size_t i = 0; i < total; i += 2) {
+            const uint16_t s = static_cast<uint16_t>(((i * 13u) & 0x3ffu) << 6);
+            src[i] = static_cast<uint8_t>(s & 0xffu);
+            src[i + 1] = static_cast<uint8_t>(s >> 8);
+        }
+        Nv12CopyParams p{src.data(), total, h, stride, h, 0,
+                         static_cast<uint32_t>(y_bytes), dst.data(), total,
+                         stride, h};
+        const Nv12CopyPath path = copy_p010_planes(p);
+        check(path == Nv12CopyPath::CoalescedFull &&
+                  std::memcmp(src.data(), dst.data(), total) == 0,
+              "unit: copy_p010_planes 320x180 16-bit LE pixel-exact");
+    }
 }
 
 
@@ -2284,6 +2567,178 @@ bool test_init_queries(VaApi& va, VADisplay dpy) {
     return true;
 }
 
+void test_hevc_main10_p010_e2e(VaApi& va, VADisplay dpy) {
+    const VAConfigID cfg = create_decode_config(va, dpy, VAProfileHEVCMain10);
+    VAContextID ctx = VA_INVALID_ID;
+    const VAStatus cst =
+        va.CreateContext(dpy, cfg, 128, 96, VA_PROGRESSIVE, nullptr, 0, &ctx);
+    check(cst == VA_STATUS_SUCCESS && ctx != VA_INVALID_ID,
+          "P010: HEVC Main10 vaCreateContext");
+    std::vector<VASurfaceID> surfs = create_surfaces(va, dpy, 128, 96, 4);
+    if (cfg == VA_INVALID_ID || ctx == VA_INVALID_ID) {
+        return;
+    }
+
+    // Verify vaQuerySurfaceAttributes reports P010 for HEVC Main 10 config.
+    unsigned int n_sa = 0;
+    bool sa_p010 = false;
+    if (va.QuerySurfaceAttributes(dpy, cfg, nullptr, &n_sa) == VA_STATUS_SUCCESS &&
+        n_sa > 0) {
+        std::vector<VASurfaceAttrib> sattrs(n_sa);
+        if (va.QuerySurfaceAttributes(dpy, cfg, sattrs.data(), &n_sa) ==
+            VA_STATUS_SUCCESS) {
+            for (const auto& a : sattrs) {
+                if (a.type == VASurfaceAttribPixelFormat &&
+                    a.value.value.i == static_cast<int32_t>(VA_FOURCC_P010)) {
+                    sa_p010 = true;
+                }
+            }
+        }
+    }
+    check(sa_p010, "P010: vaQuerySurfaceAttributes reports VA_FOURCC_P010");
+
+    // Re-create a P010 surface with VA_RT_FORMAT_YUV420_10.
+    VASurfaceID p010_surf = VA_INVALID_SURFACE;
+    VAStatus st = va.CreateSurfaces(dpy, VA_RT_FORMAT_YUV420_10, 128, 96,
+                                    &p010_surf, 1, nullptr, 0);
+    check(st == VA_STATUS_SUCCESS && p010_surf != VA_INVALID_SURFACE,
+          "P010: vaCreateSurfaces VA_RT_FORMAT_YUV420_10");
+    if (st != VA_STATUS_SUCCESS) {
+        (void)va.DestroyContext(dpy, ctx);
+        (void)va.DestroySurfaces(dpy, surfs.data(), static_cast<int>(surfs.size()));
+        (void)va.DestroyConfig(dpy, cfg);
+        return;
+    }
+
+    VAPictureParameterBufferHEVC pp = make_hevc_pp();
+    pp.bit_depth_luma_minus8 = 2;
+    pp.bit_depth_chroma_minus8 = 2;
+    pp.CurrPic.picture_id = p010_surf;
+    const std::vector<uint8_t> slice = make_hevc_idr_slice();
+    VASliceParameterBufferHEVC sp;
+    std::memset(&sp, 0, sizeof(sp));
+    sp.slice_data_size = static_cast<uint32_t>(slice.size());
+    sp.slice_data_offset = 0;
+    sp.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+    sp.slice_segment_address = 0;
+    sp.LongSliceFlags.fields.slice_type = 2;
+    sp.LongSliceFlags.fields.LastSliceOfPic = 1;
+
+    st = va.BeginPicture(dpy, ctx, p010_surf);
+    auto bufs = create_decode_buffers(va, dpy, ctx, &pp, sizeof(pp), &sp,
+                                      sizeof(sp), slice);
+    if (st == VA_STATUS_SUCCESS && bufs.size() == 3) {
+        st = va.RenderPicture(dpy, ctx, bufs.data(),
+                              static_cast<int>(bufs.size()));
+    }
+    if (st == VA_STATUS_SUCCESS) {
+        st = va.EndPicture(dpy, ctx);
+    }
+    check(st == VA_STATUS_SUCCESS, "P010: HEVC Main10 Begin/Render/EndPicture");
+    st = va.SyncSurface(dpy, p010_surf);
+    check(st == VA_STATUS_SUCCESS, "P010: vaSyncSurface");
+
+    // Verify DRM_PRIME_2 composed (DRM_FORMAT_P010) and separate (R16/GR1616).
+#ifndef DRM_FORMAT_P010
+#define DRM_FORMAT_P010 fourcc_code('P', '0', '1', '0')
+#endif
+#ifndef DRM_FORMAT_R16
+#define DRM_FORMAT_R16 fourcc_code('R', '1', '6', ' ')
+#endif
+#ifndef DRM_FORMAT_GR1616
+#define DRM_FORMAT_GR1616 fourcc_code('G', 'R', '3', '2')
+#endif
+    VADRMPRIMESurfaceDescriptor comp;
+    std::memset(&comp, 0, sizeof(comp));
+    st = va.ExportSurfaceHandle(dpy, p010_surf,
+                                VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                                VA_EXPORT_SURFACE_READ_ONLY |
+                                    VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                &comp);
+    const bool comp_ok =
+        st == VA_STATUS_SUCCESS && comp.fourcc == VA_FOURCC_P010 &&
+        comp.num_layers == 1 &&
+        comp.layers[0].drm_format == DRM_FORMAT_P010 &&
+        comp.layers[0].pitch[0] == 256u;
+    if (st == VA_STATUS_SUCCESS && comp.num_objects > 0 && comp.objects[0].fd >= 0) {
+        close(comp.objects[0].fd);
+    }
+    check(comp_ok, "P010: vaExportSurfaceHandle COMPOSED DRM_FORMAT_P010 stride=256");
+
+    VADRMPRIMESurfaceDescriptor sep;
+    std::memset(&sep, 0, sizeof(sep));
+    st = va.ExportSurfaceHandle(dpy, p010_surf,
+                                VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                                VA_EXPORT_SURFACE_READ_ONLY |
+                                    VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                                &sep);
+    const bool sep_ok =
+        st == VA_STATUS_SUCCESS && sep.fourcc == VA_FOURCC_P010 &&
+        sep.num_layers == 2 &&
+        sep.layers[0].drm_format == DRM_FORMAT_R16 &&
+        sep.layers[1].drm_format == DRM_FORMAT_GR1616 &&
+        sep.layers[0].pitch[0] == 256u &&
+        sep.layers[1].pitch[0] == 256u;
+    if (st == VA_STATUS_SUCCESS && sep.num_objects > 0 && sep.objects[0].fd >= 0) {
+        close(sep.objects[0].fd);
+    }
+    check(sep_ok, "P010: vaExportSurfaceHandle SEPARATE R16+GR1616 stride=256");
+
+    // Verify vaDeriveImage returns VA_FOURCC_P010 with pitch == 256.
+    VAImage dimg;
+    std::memset(&dimg, 0, sizeof(dimg));
+    st = va.DeriveImage(dpy, p010_surf, &dimg);
+    const bool dimg_ok = st == VA_STATUS_SUCCESS &&
+                         dimg.format.fourcc == VA_FOURCC_P010 &&
+                         dimg.pitches[0] == 256u &&
+                         dimg.pitches[1] == 256u;
+    check(dimg_ok, "P010: vaDeriveImage VA_FOURCC_P010 pitch=256");
+    if (st == VA_STATUS_SUCCESS) {
+        (void)va.DestroyImage(dpy, dimg.image_id);
+    }
+
+    // Verify vaGetImage succeeds with P010 image AND rejects NV12 mismatch.
+    VAImageFormat p010_fmt;
+    std::memset(&p010_fmt, 0, sizeof(p010_fmt));
+    p010_fmt.fourcc = VA_FOURCC_P010;
+    p010_fmt.byte_order = VA_LSB_FIRST;
+    p010_fmt.bits_per_pixel = 24;
+    VAImage p010_img;
+    std::memset(&p010_img, 0, sizeof(p010_img));
+    st = va.CreateImage(dpy, &p010_fmt, 128, 96, &p010_img);
+    bool get_p010_ok = st == VA_STATUS_SUCCESS;
+    if (get_p010_ok) {
+        get_p010_ok = va.GetImage(dpy, p010_surf, 0, 0, 128, 96,
+                                  p010_img.image_id) == VA_STATUS_SUCCESS;
+        (void)va.DestroyImage(dpy, p010_img.image_id);
+    }
+    check(get_p010_ok, "P010: vaGetImage succeeds with matching VA_FOURCC_P010");
+
+    VAImageFormat nv12_fmt;
+    std::memset(&nv12_fmt, 0, sizeof(nv12_fmt));
+    nv12_fmt.fourcc = VA_FOURCC_NV12;
+    nv12_fmt.byte_order = VA_LSB_FIRST;
+    nv12_fmt.bits_per_pixel = 12;
+    VAImage nv12_img;
+    std::memset(&nv12_img, 0, sizeof(nv12_img));
+    st = va.CreateImage(dpy, &nv12_fmt, 128, 96, &nv12_img);
+    bool mismatch_rejected = false;
+    if (st == VA_STATUS_SUCCESS) {
+        mismatch_rejected =
+            va.GetImage(dpy, p010_surf, 0, 0, 128, 96, nv12_img.image_id) ==
+            VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
+        (void)va.DestroyImage(dpy, nv12_img.image_id);
+    }
+    check(mismatch_rejected,
+          "P010: vaGetImage rejects mismatched NV12 image format");
+
+    destroy_buffers(va, dpy, bufs);
+    (void)va.DestroyContext(dpy, ctx);
+    (void)va.DestroySurfaces(dpy, &p010_surf, 1);
+    (void)va.DestroySurfaces(dpy, surfs.data(), static_cast<int>(surfs.size()));
+    (void)va.DestroyConfig(dpy, cfg);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2298,6 +2753,8 @@ int main(int argc, char** argv) {
     unit_test_h264();
     unit_test_hevc();
     unit_test_av1();
+    unit_test_nv12_copy();
+    unit_test_p010_proto();
 
     const int drm_fd = open_drm_fd();
     if (drm_fd < 0) {
@@ -2330,6 +2787,9 @@ int main(int argc, char** argv) {
     setenv("U2604_VAAPI_ENABLE_AV1", "1", 1);
     test_av1_e2e(va, dpy);
     unsetenv("U2604_VAAPI_ENABLE_AV1");
+    setenv("U2604_VAAPI_ENABLE_P010", "1", 1);
+    test_hevc_main10_p010_e2e(va, dpy);
+    unsetenv("U2604_VAAPI_ENABLE_P010");
     test_stress(va, dpy);
     test_persistent_preexport(va, dpy);
     test_sync_eos_recovery(va, dpy);

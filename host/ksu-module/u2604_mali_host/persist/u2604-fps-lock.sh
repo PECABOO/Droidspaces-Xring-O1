@@ -36,6 +36,8 @@ PATH="/system/bin:/vendor/bin:/system/xbin:$PATH"
 export PATH
 
 PROG=${0##*/}
+FPS_CACHE=${U2604_FPS_CACHE:-/data/adb/u2604-mali-host/fps-lock.cache}
+BOOT_ID_PATH=${U2604_FPS_BOOT_ID_PATH:-/proc/sys/kernel/random/boot_id}
 
 die() {
     printf '%s: %s\n' "$PROG" "$*" >&2
@@ -208,17 +210,85 @@ policy_is_full() {
     '
 }
 
-cmd_lock() {
-    _req=${1:-120}
-    valid_hz "$_req" || die "invalid refresh rate: $_req"
+# Read current kernel boot_id (empty if unavailable).
+current_boot_id() {
+    [ -r "$BOOT_ID_PATH" ] || return 0
+    cat "$BOOT_ID_PATH" 2>/dev/null | tr -d ' \t\r\n'
+}
+
+save_display_cache() {
+    _sc_phys=$1
+    _sc_modes=$2
+    [ -n "$_sc_modes" ] || return 0
+    _sc_dir=${FPS_CACHE%/*}
+    [ -n "$_sc_dir" ] && [ -d "$_sc_dir" ] || return 0
+    _sc_bid=$(current_boot_id)
+    _sc_tmp="$FPS_CACHE.tmp.$$"
+    if {
+        printf 'boot_id=%s\n' "$_sc_bid"
+        printf 'phys_id=%s\n' "$_sc_phys"
+        printf '%s\n' "$_sc_modes" | awk 'NF == 4 { printf "mode=%s %s %s %s\n", $1, $2, $3, $4 }'
+    } > "$_sc_tmp" 2>/dev/null; then
+        chmod 0600 "$_sc_tmp" 2>/dev/null || true
+        mv -f "$_sc_tmp" "$FPS_CACHE" 2>/dev/null || rm -f "$_sc_tmp" 2>/dev/null
+    else
+        rm -f "$_sc_tmp" 2>/dev/null
+    fi
+}
+
+# Populate _phys and _modes from cache (when boot_id matches and not forced)
+# or from `dumpsys display`, saving the cache atomically.
+load_display_info() {
+    _ld_force=${1:-0}
+    _phys=""
+    _modes=""
+    if [ "$_ld_force" = "0" ] && [ -r "$FPS_CACHE" ] && [ ! -L "$FPS_CACHE" ]; then
+        _ld_want_bid=$(current_boot_id)
+        _ld_got_bid=""
+        _ld_phys=""
+        _ld_modes=""
+        while IFS='=' read -r _ld_k _ld_v; do
+            case "$_ld_k" in
+                boot_id) _ld_got_bid=$_ld_v ;;
+                phys_id) _ld_phys=$_ld_v ;;
+                mode)
+                    if [ -n "$_ld_modes" ]; then
+                        _ld_modes="$_ld_modes
+$_ld_v"
+                    else
+                        _ld_modes=$_ld_v
+                    fi
+                    ;;
+            esac
+        done < "$FPS_CACHE"
+        if [ -n "$_ld_modes" ] && { [ -z "$_ld_want_bid" ] || [ "$_ld_got_bid" = "$_ld_want_bid" ]; }; then
+            _phys=$_ld_phys
+            _modes=$_ld_modes
+            return 0
+        fi
+    fi
 
     _line=$(internal_line)
-    [ -n "$_line" ] || die "internal DisplayDeviceInfo not found"
+    [ -n "$_line" ] || return 1
     _phys=$(internal_phys_id "$_line")
     _modes=$(parse_modes "$_line")
-    [ -n "$_modes" ] || die "internal display modes not found"
+    [ -n "$_modes" ] || return 1
+    save_display_cache "$_phys" "$_modes"
+    return 0
+}
+
+cmd_lock() {
+    _req=${1:-120}
+    _force_refresh=${2:-0}
+    valid_hz "$_req" || die "invalid refresh rate: $_req"
+
+    load_display_info "$_force_refresh" || die "internal display info/modes not found"
 
     _sel=$(select_mode "$_modes" "$_req")
+    if [ -z "$_sel" ] && [ "$_force_refresh" = "0" ]; then
+        load_display_info 1 || die "internal display info/modes not found"
+        _sel=$(select_mode "$_modes" "$_req")
+    fi
     [ -n "$_sel" ] || die "no native mode within 1 Hz of ${_req} Hz"
     # shellcheck disable=SC2086  # intentional splitting of parsed fields
     set -- $_sel
@@ -238,6 +308,24 @@ cmd_lock() {
     else
         _out=$(service call SurfaceFlinger 1035 i32 "$_mid" 2>&1)
     fi
+    case "$_out" in
+        *Error*|*Exception*)
+            # Cached physical/mode id may be stale; refresh once and retry.
+            if load_display_info 1; then
+                _sel=$(select_mode "$_modes" "$_req")
+                if [ -n "$_sel" ]; then
+                    # shellcheck disable=SC2086  # intentional splitting of parsed fields
+                    set -- $_sel
+                    _mid=$1; _w=$2; _h=$3; _fps=$4
+                fi
+            fi
+            if [ -n "$_phys" ]; then
+                _out=$(service call SurfaceFlinger 1035 i32 "$_mid" i64 "$_phys" 2>&1)
+            else
+                _out=$(service call SurfaceFlinger 1035 i32 "$_mid" 2>&1)
+            fi
+            ;;
+    esac
     case "$_out" in
         *Error*|*Exception*)
             # Fallback for builds whose 1035 handler resolves only the pacesetter.
@@ -262,11 +350,7 @@ cmd_lock() {
 }
 
 cmd_unlock() {
-    _line=$(internal_line)
-    [ -n "$_line" ] || die "internal DisplayDeviceInfo not found"
-    _phys=$(internal_phys_id "$_line")
-    _modes=$(parse_modes "$_line")
-    [ -n "$_modes" ] || die "internal display modes not found"
+    load_display_info 0 || die "internal display info/modes not found"
 
     _st=$(read_sf_state)
     _ov=$(field "$_st" 3)
@@ -353,11 +437,26 @@ cmd_status() {
 
 require_root
 case "${1:-status}" in
-    lock) shift; cmd_lock "${1:-120}" ;;
+    lock)
+        shift
+        _arg_hz=120
+        _arg_ref=0
+        for _a in "$@"; do
+            case "$_a" in
+                --refresh-cache) _arg_ref=1 ;;
+                *) _arg_hz=$_a ;;
+            esac
+        done
+        cmd_lock "$_arg_hz" "$_arg_ref"
+        ;;
     unlock) cmd_unlock ;;
+    --refresh-cache)
+        load_display_info 1 || die "internal display info/modes not found"
+        printf 'refreshed: cache=%s physical_id=%s\n' "$FPS_CACHE" "${_phys:-unknown}"
+        ;;
     status) cmd_status ;;
     *)
-        printf 'Usage: %s {lock [hz]|unlock|status}\n' "$PROG" >&2
+        printf 'Usage: %s {lock [hz] [--refresh-cache]|unlock|status|--refresh-cache}\n' "$PROG" >&2
         exit 2
         ;;
 esac

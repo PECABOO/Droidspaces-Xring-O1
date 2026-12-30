@@ -134,15 +134,31 @@ inline int av1_bit_width(uint32_t value) {
     return bits;
 }
 
+// AV1 Annex A.3 level table check (MaxPicSize, MaxHSize, MaxVSize).
 inline uint32_t av1_seq_level_for_dims(uint32_t width, uint32_t height) {
     const uint64_t area = static_cast<uint64_t>(width) * height;
-    if (area > 1920ull * 1080ull) {
-        return 13u;  // seq_level_idx 13 = level 5.1
+    if (area <= 147456ull && width <= 2048u && height <= 1152u) {
+        return 0u;   // level 2.0
     }
-    if (area > 1280ull * 720ull) {
-        return 8u;   // seq_level_idx 8 = level 4.0
+    if (area <= 278784ull && width <= 2816u && height <= 1584u) {
+        return 1u;   // level 2.1
     }
-    return 4u;       // seq_level_idx 4 = level 3.0
+    if (area <= 665856ull && width <= 4352u && height <= 2448u) {
+        return 4u;   // level 3.0
+    }
+    if (area <= 1065024ull && width <= 5504u && height <= 3096u) {
+        return 5u;   // level 3.1 (fits 1280x720 = 921600)
+    }
+    if (area <= 2359296ull && width <= 6144u && height <= 3456u) {
+        return 8u;   // level 4.0 (fits 1920x1080 = 2073600)
+    }
+    if (area <= 8912896ull && width <= 8192u && height <= 4352u) {
+        return 13u;  // level 5.1 (fits 3840x2160 / 4096x2160 @ 60fps)
+    }
+    if (area <= 35651584ull && width <= 16384u && height <= 8704u) {
+        return 17u;  // level 6.1 (fits 7680x4320 @ 60fps)
+    }
+    return 31u;      // max parameters (unspecified level)
 }
 
 inline void av1_write_color_config(BitWriter& w,
@@ -165,12 +181,15 @@ inline void av1_write_color_config(BitWriter& w,
         w.write_bit(mono_chrome ? 1u : 0u);
     }
 
-    // color_description_present_flag = 1; primaries/transfer unspecified,
-    // matrix_coefficients carried from VADecPictureParameterBufferAV1.
-    w.write_bit(1);
-    w.write_bits(2, 8);  // color_primaries = CP_UNSPECIFIED
-    w.write_bits(2, 8);  // transfer_characteristics = TC_UNSPECIFIED
-    w.write_bits(pp.matrix_coefficients & 0xffu, 8);
+    // Emit color_description_present_flag = 1 only when matrix_coefficients
+    // is explicitly specified (not MC_UNSPECIFIED = 2), matching real encoders.
+    const bool has_color_desc = (pp.matrix_coefficients != 2u);
+    w.write_bit(has_color_desc ? 1u : 0u);
+    if (has_color_desc) {
+        w.write_bits(2, 8);  // color_primaries = CP_UNSPECIFIED
+        w.write_bits(2, 8);  // transfer_characteristics = TC_UNSPECIFIED
+        w.write_bits(pp.matrix_coefficients & 0xffu, 8);
+    }
 
     if (mono_chrome) {
         w.write_bit(pp.seq_info_fields.fields.color_range ? 1u : 0u);
@@ -276,7 +295,13 @@ inline std::vector<uint8_t> av1_make_sequence_header_obu(
 
     w.write_bit(pp.pic_info_fields.bits.use_superres ? 1u : 0u);
     w.write_bit(pp.seq_info_fields.fields.enable_cdef ? 1u : 0u);
-    w.write_bit(0);  // enable_restoration (minimal header)
+    const bool enable_restoration =
+        (pp.loop_restoration_fields.bits.yframe_restoration_type != 0u) ||
+        (pp.loop_restoration_fields.bits.cbframe_restoration_type != 0u) ||
+        (pp.loop_restoration_fields.bits.crframe_restoration_type != 0u) ||
+        (pp.loop_restoration_fields.bits.lr_unit_shift != 0u) ||
+        (pp.loop_restoration_fields.bits.lr_uv_shift != 0u);
+    w.write_bit(enable_restoration ? 1u : 0u);
 
     av1_write_color_config(w, pp);
 

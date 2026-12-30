@@ -20,6 +20,7 @@ ACTION=""
 DRY_RUN=0
 KEEP_ANIMATIONS=1
 KEEP_EAGER_XWAYLAND=0
+KEEP_COREDUMP=0
 RESTART_DESKTOP=0
 PURGE_BACKUP=0
 GPU_CAP_FREQ=""
@@ -29,8 +30,9 @@ ANLAND_KEEPALIVE_MS="2000"
 
 SESSION_USER="ubuntu"
 SESSION_UID="1000"
-STATE_ROOT="/var/lib/u2604-perf-trim"
+STATE_ROOT="${U2604_PERF_TRIM_STATE_ROOT:-/var/lib/u2604-perf-trim}"
 ACTIVE_LINK="${STATE_ROOT}/active-backup"
+COREDUMP_CONF="${U2604_PERF_TRIM_COREDUMP_CONF:-/etc/systemd/coredump.conf.d/99-u2604-no-coredump.conf}"
 
 # System units to stop + mask (no daily-desktop regressions)
 SYSTEM_MASK_UNITS=(
@@ -147,6 +149,7 @@ Options:
                            stay enabled by default to match stock desktop pace)
   --keep-animations        Explicitly keep GNOME Shell animations (default)
   --keep-eager-xwayland    Keep u2604-ibus-x11 on default.target (eager Xwayland)
+  --keep-coredump          Do not suppress systemd-coredump storage
   --gpu-cap-freq HZ        Override T22 idle GPU cap (default: auto ~200 MHz step)
   --volsync-poll SEC       Override u2604-volume-sync poll interval (default: 5.0)
   --powersave-tick SEC     Override T22 agent safety tick (default: 15)
@@ -167,6 +170,7 @@ while [ $# -gt 0 ]; do
         --disable-animations)  KEEP_ANIMATIONS=0; shift ;;
         --keep-animations)     KEEP_ANIMATIONS=1; shift ;;
         --keep-eager-xwayland) KEEP_EAGER_XWAYLAND=1; shift ;;
+        --keep-coredump)       KEEP_COREDUMP=1; shift ;;
         --gpu-cap-freq)        GPU_CAP_FREQ=${2:?missing freq}; shift 2 ;;
         --volsync-poll)        VOLSYNC_POLL=${2:?missing sec}; shift 2 ;;
         --powersave-tick)      POWERSAVE_TICK=${2:?missing sec}; shift 2 ;;
@@ -442,6 +446,20 @@ MaxLevelStore=info
         journalctl --vacuum-size=16M >/dev/null 2>&1 || true
     fi
 
+    # 3b. systemd-coredump suppression (T91): prevents multi-GB stalls and
+    #     sparse rootfs loop writes when Electron/Wine/Box64 processes crash.
+    say "--- 3b. systemd-coredump suppression ---"
+    if [ "$KEEP_COREDUMP" = "0" ]; then
+        local cdconf
+        cdconf="[Coredump]
+Storage=none
+ProcessSizeMax=0
+"
+        write_managed_file "$COREDUMP_CONF" "0644" "root:root" "$cdconf"
+    else
+        say "Keeping systemd-coredump enabled (--keep-coredump)"
+    fi
+
     # 4. User units global mask (/etc/systemd/user/*.service -> /dev/null)
     say "--- 4. Systemd user bloat & unused gsd-* units ---"
     for u in "${USER_MASK_UNITS[@]}"; do
@@ -512,6 +530,9 @@ Hidden=true
     done
 
     # 7. GNOME Shell / Mutter / PanVK allocator & keepalive tuning
+    # NOTE (T60): MALLOC_ARENA_MAX is intentionally left UNSET on gnome-shell
+    # to avoid glibc arena lock contention at 120 Hz. Only background
+    # xdg-desktop-portal* services cap MALLOC_ARENA_MAX=2 below.
     say "--- 7. GNOME Shell / Mutter / PanVK memory & keepalive ---"
     local gs_dropin
     gs_dropin="[Service]
@@ -847,6 +868,7 @@ do_rollback() {
     done < <(tac "$MANIFEST")
 
     # Clean empty perf-trim drop-in directories if we emptied them
+    rmdir "$(dirname "$COREDUMP_CONF")" 2>/dev/null || true
     rmdir /etc/systemd/user/org.gnome.Shell@ubuntu.service.d 2>/dev/null || true
     rmdir /etc/systemd/user/xdg-desktop-portal*.service.d 2>/dev/null || true
     rmdir /etc/systemd/system/u2604-powersave-agent.service.d 2>/dev/null || true
@@ -880,6 +902,7 @@ do_status() {
         echo "Snapshot   : (none / stock)"
     fi
     echo "Journald   : $([ -f /etc/systemd/journald.conf.d/99-perf-trim.conf ] && echo APPLIED || echo STOCK)"
+    echo "Coredump   : $([ -f "$COREDUMP_CONF" ] && echo SUPPRESSED || echo STOCK)"
     echo "Shell env  : $([ -f /etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf ] && echo APPLIED || echo STOCK)"
     echo "WirePlumber: $([ -f /etc/wireplumber/wireplumber.conf.d/99-perf-trim.conf ] && echo APPLIED || echo STOCK)"
     echo "Powersave  : $([ -f /etc/systemd/system/u2604-powersave-agent.service.d/99-perf-trim.conf ] && echo APPLIED || echo STOCK)"

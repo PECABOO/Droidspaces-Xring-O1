@@ -57,11 +57,12 @@ echo "built: ${OUT_BIN}"
 ls -lh "${OUT_BIN}"
 sha256sum "${OUT_BIN}"
 
-if strings "${OUT_BIN}" | grep -qF "${HOME}"; then
+BIN_STRINGS="$(strings "${OUT_BIN}")"
+if grep -qF "${HOME}" <<<"${BIN_STRINGS}"; then
     echo "error: build-host home path leaked into ${OUT_BIN}" >&2
     exit 1
 fi
-if ! strings "${OUT_BIN}" | grep -q 'hook_queueBuffer'; then
+if ! grep -q 'hook_queueBuffer' <<<"${BIN_STRINGS}"; then
     echo "error: hook_queueBuffer symbol missing from ${OUT_BIN}" >&2
     exit 1
 fi

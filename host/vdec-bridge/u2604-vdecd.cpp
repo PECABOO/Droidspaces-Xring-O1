@@ -260,9 +260,10 @@ private:
     bool backend_do_flush_codec(std::string* err);
     void backend_drop_queued_packets_locked();
     void backend_clear_after_flush_locked(std::vector<void*>* stale_images);
-    void backend_teardown();
+    bool is_p010_ = false;
     void release_backend_handle(void* handle);
     void delete_stale_image(void* handle);
+    void backend_teardown();
 
 #if U2604_VDEC_MOCK_BACKEND
     // ---- Mock backend -----------------------------------------------------
@@ -885,13 +886,104 @@ void VdecSession::run() {
              fd_, (unsigned long long)sent, (unsigned long long)released);
 }
 
+// ---------------------------------------------------------------------------
+// HEVC Main 10 SPS profile detector (shared by mock & Android backends)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+#ifndef AIMAGE_FORMAT_YCBCR_P010
+#define AIMAGE_FORMAT_YCBCR_P010 0x36
+#endif
+
+// Inspect Annex-B CSD for an HEVC SPS (nal_unit_type == 33) whose
+// profile_tier_level indicates Main 10 (general_profile_idc == 2 or
+// general_profile_compatibility_flag[2] == 1).
+bool detect_hevc_main10_csd(const uint8_t* data, uint32_t len) {
+    if (data == nullptr || len < 8u) {
+        return false;
+    }
+    auto find_sc = [&](size_t from, size_t* sc_len) -> size_t {
+        for (size_t i = from; i + 2u < len; ++i) {
+            if (data[i] == 0u && data[i + 1u] == 0u) {
+                if (data[i + 2u] == 1u) {
+                    *sc_len = 3u;
+                    return i;
+                }
+                if (i + 3u < len && data[i + 2u] == 0u && data[i + 3u] == 1u) {
+                    *sc_len = 4u;
+                    return i;
+                }
+            }
+        }
+        *sc_len = 0u;
+        return len;
+    };
+    size_t pos = 0;
+    while (pos < len) {
+        size_t sc_len = 0;
+        const size_t sc = find_sc(pos, &sc_len);
+        if (sc >= len || sc_len == 0) {
+            break;
+        }
+        const size_t nal_start = sc + sc_len;
+        size_t next_sc_len = 0;
+        const size_t nal_end = find_sc(nal_start, &next_sc_len);
+        if (nal_start + 2u < nal_end) {
+            const uint8_t nal_type = (uint8_t)((data[nal_start] >> 1) & 0x3Fu);
+            if (nal_type == 33u) {
+                // Unescape up to 16 bytes of RBSP after the 2-byte NAL header.
+                uint8_t rbsp[16];
+                size_t out = 0;
+                int zeros = 0;
+                for (size_t i = nal_start + 2u; i < nal_end && out < sizeof(rbsp);
+                     ++i) {
+                    const uint8_t b = data[i];
+                    if (zeros == 2 && b == 3u) {
+                        zeros = 0;
+                        continue;
+                    }
+                    rbsp[out++] = b;
+                    zeros = (b == 0u) ? (zeros + 1) : 0;
+                }
+                // RBSP layout:
+                //   byte 0: vps_id(4) max_sub_layers_m1(3) nesting(1)
+                //   byte 1: profile_space(2) tier(1) profile_idc(5)
+                //   byte 2..5: profile_compatibility_flag[0..31] (MSB first)
+                if (out >= 3u) {
+                    const uint8_t profile_idc = rbsp[1] & 0x1Fu;
+                    const bool compat_main10 = (rbsp[2] & 0x20u) != 0u;
+                    if (profile_idc == 2u || (profile_idc == 0u && compat_main10)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        pos = nal_end;
+    }
+    return false;
+}
+
+bool request_wants_p010(const struct u2604_vdec_open_payload& op,
+                        const uint8_t* csd, uint32_t csd_len) {
+    if ((op.low_latency & VDEC_OPEN_FLAG_10BIT) != 0u) {
+        return true;
+    }
+    if (op.codec_id == VDEC_CODEC_HEVC && detect_hevc_main10_csd(csd, csd_len)) {
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 // ===========================================================================
 // Mock backend (host unit tests)
 // ===========================================================================
 #if U2604_VDEC_MOCK_BACKEND
 
 bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
-                               const uint8_t* /*csd*/, uint32_t /*csd_len*/,
+                               const uint8_t* csd, uint32_t csd_len,
                                struct u2604_vdec_open_ok_payload* ok,
                                std::string* err) {
     if (op.codec_id < VDEC_CODEC_AVC || op.codec_id > VDEC_CODEC_VP9) {
@@ -903,7 +995,9 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
         *err = "invalid mock dimensions";
         return false;
     }
-    const uint64_t stride = op.width;
+    const bool want_p010 = request_wants_p010(op, csd, csd_len);
+    const uint64_t bpp = want_p010 ? 2ull : 1ull;
+    const uint64_t stride = (uint64_t)op.width * bpp;
     const uint64_t slice_height = op.height;
     const uint64_t y_bytes = stride * slice_height;
     const uint64_t uv_height = (slice_height + 1u) / 2u;
@@ -921,6 +1015,7 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
 
     {
         std::lock_guard<std::mutex> lock(mu_);
+        is_p010_ = want_p010;
         mock_width_ = op.width;
         mock_height_ = op.height;
         mock_stride_ = (uint32_t)stride;
@@ -948,7 +1043,7 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
     ok->height = op.height;
     ok->stride = (uint32_t)stride;
     ok->slice_height = (uint32_t)slice_height;
-    ok->fourcc = VDEC_FOURCC_NV12;
+    ok->fourcc = want_p010 ? VDEC_FOURCC_P010 : VDEC_FOURCC_NV12;
     ok->max_in_flight = (uint32_t)max_in_flight_;
     return true;
 }
@@ -1049,9 +1144,11 @@ MockFrame* VdecSession::mock_make_frame(uint64_t pts_us, std::string* err) {
     uint32_t slice_height = 0;
     uint64_t uv_offset = 0;
     uint64_t dmabuf_size = 0;
+    bool p010 = false;
     uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        p010 = is_p010_;
         width = mock_width_;
         height = mock_height_;
         stride = mock_stride_;
@@ -1073,11 +1170,22 @@ MockFrame* VdecSession::mock_make_frame(uint64_t pts_us, std::string* err) {
         return nullptr;
     }
 
-    std::vector<uint8_t> row(width);
+    const size_t row_bytes = p010 ? (size_t)width * 2u : (size_t)width;
+    std::vector<uint8_t> row(row_bytes);
     auto write_row = [&](uint64_t offset, uint32_t row_index,
                          uint8_t base) -> bool {
-        for (uint32_t x = 0; x < width; ++x) {
-            row[x] = (uint8_t)(1u + ((base + row_index + x + seq) % 251u));
+        if (p010) {
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t v10 =
+                    (uint16_t)(64u + ((base + row_index + x + seq) % 876u));
+                const uint16_t sample = (uint16_t)(v10 << 6);
+                row[x * 2u] = (uint8_t)(sample & 0xffu);
+                row[x * 2u + 1u] = (uint8_t)(sample >> 8);
+            }
+        } else {
+            for (uint32_t x = 0; x < width; ++x) {
+                row[x] = (uint8_t)(1u + ((base + row_index + x + seq) % 251u));
+            }
         }
         size_t written = 0;
         while (written < row.size()) {
@@ -1127,9 +1235,14 @@ MockFrame* VdecSession::mock_make_frame(uint64_t pts_us, std::string* err) {
         }
     }
 
-    if (write_ok && uv_offset + width <= dmabuf_size) {
-        // Neutral chroma marker on the first UV row (0x80 = 128).
-        std::vector<uint8_t> uv_row(width, 0x80u);
+    if (write_ok && uv_offset + row_bytes <= dmabuf_size) {
+        // Neutral chroma marker on the first UV row (NV12: 0x80; P010: 0x8000 LE).
+        std::vector<uint8_t> uv_row(row_bytes, p010 ? 0x00u : 0x80u);
+        if (p010) {
+            for (uint32_t i = 1; i < row_bytes; i += 2) {
+                uv_row[i] = 0x80u;
+            }
+        }
         size_t written = 0;
         while (written < uv_row.size()) {
             const ssize_t n = pwrite(fd, uv_row.data() + written,
@@ -1323,7 +1436,8 @@ void VdecSession::mock_output_loop() {
             meta.y_offset = 0;
             meta.uv_offset = (uint32_t)mock_uv_offset_;
             meta.dmabuf_size = mock_dmabuf_size_;
-            meta.frame_flags = VDEC_FRAME_ZERO_COPY_DMABUF;
+            meta.frame_flags = VDEC_FRAME_ZERO_COPY_DMABUF |
+                               (is_p010_ ? static_cast<uint32_t>(VDEC_FRAME_10BIT) : 0u);
         }
         if (!send_frame_and_hold(frame, frame->fd, meta)) {
             if (stop_.load(std::memory_order_acquire) ||
@@ -1480,9 +1594,10 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
                           (int32_t)op.width);
     AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT,
                           (int32_t)op.height);
-    if (op.low_latency != 0) {
+    if ((op.low_latency & VDEC_OPEN_FLAG_LOW_LATENCY) != 0) {
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_LOW_LATENCY, 1);
     }
+    bool use_p010 = request_wants_p010(op, csd, csd_len);
 
     if (csd != nullptr && csd_len > 0) {
         const std::vector<NalRange> nals = scan_annexb_nals(csd, csd_len);
@@ -1530,11 +1645,32 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
         }
     }
 
-    media_status_t status = AImageReader_newWithUsage(
-        (int32_t)op.width, (int32_t)op.height, AIMAGE_FORMAT_YUV_420_888,
-        (uint64_t)AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-            (uint64_t)AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
-        (int)VDEC_IMAGE_READER_MAX_IMAGES, &reader_);
+    media_status_t status = AMEDIA_ERROR_UNKNOWN;
+    if (use_p010) {
+        status = AImageReader_newWithUsage(
+            (int32_t)op.width, (int32_t)op.height, AIMAGE_FORMAT_YCBCR_P010,
+            (uint64_t)AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                (uint64_t)AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
+            (int)VDEC_IMAGE_READER_MAX_IMAGES, &reader_);
+        if (status != AMEDIA_OK || reader_ == nullptr) {
+            log_line(true,
+                     "fd=%d P010 AImageReader unavailable (status=%d), falling back to NV12",
+                     fd_, (int)status);
+            if (reader_ != nullptr) {
+                AImageReader_delete(reader_);
+                reader_ = nullptr;
+            }
+            use_p010 = false;
+        }
+    }
+    if (!use_p010) {
+        status = AImageReader_newWithUsage(
+            (int32_t)op.width, (int32_t)op.height, AIMAGE_FORMAT_YUV_420_888,
+            (uint64_t)AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                (uint64_t)AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
+            (int)VDEC_IMAGE_READER_MAX_IMAGES, &reader_);
+    }
+    is_p010_ = use_p010;
     if (status != AMEDIA_OK || reader_ == nullptr) {
         *err = "AImageReader_newWithUsage failed: " +
                std::to_string((int)status);
@@ -1662,9 +1798,15 @@ bool VdecSession::backend_open(const struct u2604_vdec_open_payload& op,
     memset(ok, 0, sizeof(*ok));
     ok->width = (uint32_t)fmt_w;
     ok->height = (uint32_t)fmt_h;
-    ok->stride = (uint32_t)fmt_stride;
+    // Guard against codecs reporting AMEDIAFORMAT_KEY_STRIDE already in bytes
+    // (>= 2 * width) for P010 instead of pixels.
+    uint32_t open_byte_stride = (uint32_t)fmt_stride;
+    if (is_p010_ && fmt_w > 0 && open_byte_stride < (uint32_t)fmt_w * 2u) {
+        open_byte_stride *= 2u;
+    }
+    ok->stride = open_byte_stride;
     ok->slice_height = (uint32_t)fmt_slice_h;
-    ok->fourcc = VDEC_FOURCC_NV12;
+    ok->fourcc = is_p010_ ? VDEC_FOURCC_P010 : VDEC_FOURCC_NV12;
     ok->max_in_flight = (uint32_t)max_in_flight_;
     return true;
 }
@@ -1940,12 +2082,20 @@ void VdecSession::on_image_available(void* context, AImageReader* reader) {
             desc.height > 0 ? (uint32_t)desc.height
                             : (uint32_t)self->out_height_.load(
                                   std::memory_order_relaxed);
-        uint32_t stride = desc.stride > 0
-                              ? (uint32_t)desc.stride
-                              : (uint32_t)self->out_stride_.load(
-                                    std::memory_order_relaxed);
-        if (stride == 0) {
-            stride = width;
+        const uint32_t bpp = self->is_p010_ ? 2u : 1u;
+        uint32_t stride = 0;
+        if (desc.stride > 0) {
+            // AHardwareBuffer_Desc.stride is always in pixels.
+            stride = (uint32_t)desc.stride * bpp;
+        } else {
+            const uint32_t fmt_s =
+                (uint32_t)self->out_stride_.load(std::memory_order_relaxed);
+            if (fmt_s > 0) {
+                stride = (self->is_p010_ && fmt_s < width * 2u) ? (fmt_s * 2u)
+                                                                : fmt_s;
+            } else {
+                stride = width * bpp;
+            }
         }
         uint32_t slice_height = height;
         if (slice_height == 0) {
@@ -2296,7 +2446,8 @@ void VdecSession::android_output_loop() {
         meta.y_offset = image.y_offset;
         meta.uv_offset = image.uv_offset;
         meta.dmabuf_size = image.dmabuf_size;
-        meta.frame_flags = VDEC_FRAME_ZERO_COPY_DMABUF;
+        meta.frame_flags = VDEC_FRAME_ZERO_COPY_DMABUF |
+                           (is_p010_ ? static_cast<uint32_t>(VDEC_FRAME_10BIT) : 0u);
 
         if (!send_frame_and_hold(image.image, image.fd, meta)) {
             if (stop_.load(std::memory_order_acquire) ||

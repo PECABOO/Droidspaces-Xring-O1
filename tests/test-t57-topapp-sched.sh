@@ -486,11 +486,16 @@ teardown
 # J. Expanded interactive container workloads: promoted to top-app cgroups
 #    only, never reniced/Mali-prioritized, and cleanly reverted on background
 #    and screen-off. Host-side same-name decoys stay untouched.
+#    T89: compiler/build tools (cc1/cc1plus/clang/rustc/ninja/make) are
+#    intentionally EXCLUDED from top-app so T87 u2604-schedd keeps them off
+#    prime cores.
 setup
 for _wp in 211:chromium 212:chrome 213:firefox 214:electron 215:code \
-           216:wine 217:wine64 218:wineserver 219:box64 220:steam \
-           221:cc1 222:cc1plus 223:clang 224:rustc 225:ninja 226:make; do
+           216:wine 217:wine64 218:wineserver 219:box64 220:steam; do
     make_proc "${_wp%%:*}" "${_wp#*:}" "$T/ctrroot"
+done
+for _bp in 221:cc1 222:cc1plus 223:clang 224:rustc 225:ninja 226:make; do
+    make_proc "${_bp%%:*}" "${_bp#*:}" "$T/ctrroot"
 done
 # cmdline fallback workload (comm unavailable) must also be classified.
 make_proc 227 "" "$T/ctrroot"
@@ -499,19 +504,24 @@ for _dp in 321:chromium 322:make 323:firefox 324:clang; do
     make_proc "${_dp%%:*}" "${_dp#*:}" "$T/hostroot"
 done
 start_watch || bad "J: watcher never started"
-_wl_pids="211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227"
+_wl_pids="211 212 213 214 215 216 217 218 219 220 227"
+_build_pids="221 222 223 224 225 226"
 for _p in $_wl_pids; do
     check "J: container workload pid $_p moved to cpuset top-app" \
           "$(has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && echo 1 || echo 0)"
     check "J: container workload pid $_p moved to cpuctl top-app" \
           "$(has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
 done
+for _p in $_build_pids; do
+    check "J: T89 build pid $_p excluded from top-app" \
+          "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
+done
 for _p in 321 322 323 324; do
     check "J: host decoy $_p never promoted to top-app" \
           "$(! has_line "$U2604_PS_CPUSET_TOPAPP" "$_p" && ! has_line "$U2604_PS_CPUCTL_TOPAPP" "$_p" && echo 1 || echo 0)"
 done
-check "J: activation promotes 4 base + 17 workload PIDs" \
-      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 21 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 21 ] && echo 1 || echo 0)"
+check "J: activation promotes 4 base + 11 workload PIDs (6 build PIDs excluded)" \
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 15 ] && [ "$(line_count "$U2604_PS_CPUCTL_TOPAPP")" -eq 15 ] && echo 1 || echo 0)"
 check "J: workloads are NOT reniced (only gnome-shell)" \
       "$([ "$(line_count "$RENICE_LOG")" -eq 1 ] && has_line "$RENICE_LOG" "-n -5 200" && echo 1 || echo 0)"
 check "J: workloads are NOT added to Mali priority (only gnome-shell)" \
@@ -525,11 +535,11 @@ for _p in $_wl_pids; do
           "$(has_line "$U2604_PS_CPUCTL_ROOT" "$_p" && echo 1 || echo 0)"
 done
 check "J: background does not rewrite top-app cgroups" \
-      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 21 ] && echo 1 || echo 0)"
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 15 ] && echo 1 || echo 0)"
 printf '0\n' > "$T/proc/400/oom_score_adj"
 advance 1 || bad "J: gate stalled on re-foreground"
 check "J: re-foreground promotes workloads again" \
-      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 42 ] && has_line "$U2604_PS_CPUSET_TOPAPP" "211" && has_line "$U2604_PS_CPUSET_TOPAPP" "227" && echo 1 || echo 0)"
+      "$([ "$(line_count "$U2604_PS_CPUSET_TOPAPP")" -eq 30 ] && has_line "$U2604_PS_CPUSET_TOPAPP" "211" && has_line "$U2604_PS_CPUSET_TOPAPP" "227" && echo 1 || echo 0)"
 printf '0\n' > "$T/backlight"
 advance 1 || bad "J: gate stalled on screen-off"
 for _p in $_wl_pids; do
@@ -543,16 +553,16 @@ setup
 make_proc 211 chromium "$T/ctrroot"
 make_proc 212 make "$T/ctrroot"
 start_watch || bad "K: watcher never started"
-check "K: workloads promoted before TERM" \
-      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "211" && has_line "$U2604_PS_CPUSET_TOPAPP" "212" && echo 1 || echo 0)"
+check "K: interactive workload promoted and build tool excluded before TERM" \
+      "$(has_line "$U2604_PS_CPUSET_TOPAPP" "211" && ! has_line "$U2604_PS_CPUSET_TOPAPP" "212" && echo 1 || echo 0)"
 kill -TERM "$WPID" 2>/dev/null
 : > "$GATE_DIR/go"
 wait "$WPID" 2>/dev/null || true
 WPID=""
-check "K: TERM returns workload PIDs to root cpuset" \
-      "$(has_line "$U2604_PS_CPUSET_ROOT" "211" && has_line "$U2604_PS_CPUSET_ROOT" "212" && echo 1 || echo 0)"
-check "K: TERM returns workload PIDs to root cpuctl" \
-      "$(has_line "$U2604_PS_CPUCTL_ROOT" "211" && has_line "$U2604_PS_CPUCTL_ROOT" "212" && echo 1 || echo 0)"
+check "K: TERM returns workload PID 211 to root cpuset" \
+      "$(has_line "$U2604_PS_CPUSET_ROOT" "211" && echo 1 || echo 0)"
+check "K: TERM returns workload PID 211 to root cpuctl" \
+      "$(has_line "$U2604_PS_CPUCTL_ROOT" "211" && echo 1 || echo 0)"
 teardown
 
 # L. u2604-sched-tune.sh lifecycle hook: --eval on foreground entry, slow
@@ -928,8 +938,8 @@ check "T60: portal services keep tight MALLOC_TRIM_THRESHOLD_=131072" \
       "$(block_has "$PORTAL_BLOCK" "Environment=MALLOC_TRIM_THRESHOLD_=131072" && echo 1 || echo 0)"
 check "T60: portal services keep tight MALLOC_MMAP_THRESHOLD_=131072" \
       "$(block_has "$PORTAL_BLOCK" "Environment=MALLOC_MMAP_THRESHOLD_=131072" && echo 1 || echo 0)"
-check "T57: touchpad bridge service sets Nice=-5" \
-      "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'Nice=-5' && echo 1 || echo 0)"
+check "T57: touchpad bridge service sets Nice=-10" \
+      "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'Nice=-10' && echo 1 || echo 0)"
 check "T57: touchpad bridge ExecStart preserved" \
       "$(printf '%s\n' "$SVC_BLOCK" | grep -Fxq 'ExecStart=/usr/local/bin/u2604-touchpad-bridge' && echo 1 || echo 0)"
 

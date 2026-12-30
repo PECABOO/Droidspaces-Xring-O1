@@ -44,9 +44,20 @@ GATE_POLL=${U2604_GATE_POLL:-3}
 # env-overridable so the whole path can be tested against temp files.
 MM_TUNE=${U2604_MM_TUNE:-1}
 MM_STATE=$RUN_DIR/mm-orig.state
+MM_SWAPPINESS=${U2604_MM_SWAPPINESS:-60}
+case "$MM_SWAPPINESS" in
+    ''|*[!0-9]*) MM_SWAPPINESS=60 ;;
+esac
 THP_ENABLED_PATH=${THP_ENABLED_PATH:-/sys/kernel/mm/transparent_hugepage/enabled}
 VM_SWAPPINESS_PATH=${VM_SWAPPINESS_PATH:-/proc/sys/vm/swappiness}
 VM_COMPACT_PATH=${VM_COMPACT_PATH:-/proc/sys/vm/compaction_proactiveness}
+if [ -n "${VM_SWAPPINESS_PATH:-}" ] && [ "$VM_SWAPPINESS_PATH" != "/proc/sys/vm/swappiness" ]; then
+    VM_PAGE_CLUSTER_PATH=${VM_PAGE_CLUSTER_PATH:-${VM_SWAPPINESS_PATH%/*}/page-cluster}
+    VM_STAT_INTERVAL_PATH=${VM_STAT_INTERVAL_PATH:-${VM_SWAPPINESS_PATH%/*}/stat_interval}
+else
+    VM_PAGE_CLUSTER_PATH=${VM_PAGE_CLUSTER_PATH:-/proc/sys/vm/page-cluster}
+    VM_STAT_INTERVAL_PATH=${VM_STAT_INTERVAL_PATH:-/proc/sys/vm/stat_interval}
+fi
 
 PIDFILE=$PERSIST/u2604-host-gate.pid
 LOG=$RUN_DIR/host-gate.log
@@ -273,6 +284,14 @@ mm_tune_save() {
         printf 'compaction_proactiveness=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
         _mms_wrote=1
     fi
+    if mm_tune_read_int "$VM_PAGE_CLUSTER_PATH"; then
+        printf 'page_cluster=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
+        _mms_wrote=1
+    fi
+    if mm_tune_read_int "$VM_STAT_INTERVAL_PATH"; then
+        printf 'stat_interval=%s\n' "$_mm_val" >> "$_mms_tmp" 2>/dev/null
+        _mms_wrote=1
+    fi
     if [ "$_mms_wrote" = "1" ] && [ ! -e "$MM_STATE" ]; then
         chmod 0600 "$_mms_tmp" 2>/dev/null || true
         mv -f "$_mms_tmp" "$MM_STATE" 2>/dev/null || rm -f "$_mms_tmp" 2>/dev/null
@@ -287,10 +306,16 @@ mm_tune_apply() {
         { printf '%s\n' madvise > "$THP_ENABLED_PATH"; } 2>/dev/null || true
     fi
     if [ -e "$VM_SWAPPINESS_PATH" ]; then
-        { printf '%s\n' 60 > "$VM_SWAPPINESS_PATH"; } 2>/dev/null || true
+        { printf '%s\n' "$MM_SWAPPINESS" > "$VM_SWAPPINESS_PATH"; } 2>/dev/null || true
     fi
     if [ -e "$VM_COMPACT_PATH" ]; then
         { printf '%s\n' 0 > "$VM_COMPACT_PATH"; } 2>/dev/null || true
+    fi
+    if [ -e "$VM_PAGE_CLUSTER_PATH" ]; then
+        { printf '%s\n' 0 > "$VM_PAGE_CLUSTER_PATH"; } 2>/dev/null || true
+    fi
+    if [ -e "$VM_STAT_INTERVAL_PATH" ]; then
+        { printf '%s\n' 10 > "$VM_STAT_INTERVAL_PATH"; } 2>/dev/null || true
     fi
 }
 
@@ -317,6 +342,16 @@ mm_tune_restore() {
                     { printf '%s\n' "$_mmv" > "$VM_COMPACT_PATH"; } 2>/dev/null || true
                 fi
                 ;;
+            page_cluster)
+                if [ -e "$VM_PAGE_CLUSTER_PATH" ]; then
+                    { printf '%s\n' "$_mmv" > "$VM_PAGE_CLUSTER_PATH"; } 2>/dev/null || true
+                fi
+                ;;
+            stat_interval)
+                if [ -e "$VM_STAT_INTERVAL_PATH" ]; then
+                    { printf '%s\n' "$_mmv" > "$VM_STAT_INTERVAL_PATH"; } 2>/dev/null || true
+                fi
+                ;;
         esac
     done < "$MM_STATE"
     rm -f "$MM_STATE" 2>/dev/null
@@ -330,10 +365,30 @@ mm_tune_start() {
     mm_tune_apply
 }
 
+# T83: container-scoped loop queue (read_ahead_kb) + lazytime tuning.
+# Fail-safe and non-blocking; opt out with $PERSIST/no-loop-tune.
+loop_tune_start() {
+    if [ -e "$PERSIST/no-loop-tune" ] || [ ! -x "$PERSIST/u2604-loop-tune.sh" ]; then
+        return 0
+    fi
+    U2604_LOOP_PERSIST="$PERSIST" \
+        sh "$PERSIST/u2604-loop-tune.sh" --apply ubuntu2604 >/dev/null 2>&1 || true
+}
+
+loop_tune_stop() {
+    if [ ! -x "$PERSIST/u2604-loop-tune.sh" ]; then
+        return 0
+    fi
+    U2604_LOOP_PERSIST="$PERSIST" \
+        sh "$PERSIST/u2604-loop-tune.sh" --revert ubuntu2604 >/dev/null 2>&1 || true
+}
+
 stop_desktop_daemons() {
     # The gpufreq chain is guarded by a STOPMARK: create it first so the
     # watchdog cannot resurrect the supervisor while we stop it.
     : > "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
+    stop_pidfile "u2604-frametime" u2604-frametime.pid
+    rm -f "$PERSIST/frametime.sock" 2>/dev/null
     stop_pidfile "gpufreq-boost-watchdog.sh" gpufreq-boost-wd.pid
     stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost-sup.pid
     stop_pidfile "gpufreq-boost-supervisor.sh" gpufreq-boost.lock/pid
@@ -341,6 +396,7 @@ stop_desktop_daemons() {
     # The gpufreq chain is gone now; drop the STOPMARK so no 0-byte sentinel
     # is left in PERSIST while the container is stopped.
     rm -f "$PERSIST/gpufreq-boost.stopping" 2>/dev/null
+    stop_pidfile "u2604-schedd" u2604-schedd.pid
     stop_pidfile "u2604-powersave-watch.sh" u2604-powersave-watch.pid
     sh "$PERSIST/u2604-sched-tune.sh" --restore >/dev/null 2>&1 || true
     stop_pidfile "kbd-grab-supervisor.sh" kbd-sup.pid
@@ -356,6 +412,7 @@ stop_desktop_daemons() {
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
+    loop_tune_stop
     mm_tune_restore
 }
 
@@ -399,6 +456,7 @@ start_desktop_daemons() {
     # preserved by clean_stale_sockets() so re-running --start-all is safe.
     clean_stale_sockets
     mm_tune_start
+    loop_tune_start
 
     [ -x "$PERSIST/anland-sock-watch.sh" ] && \
         start_guarded "anland-sock-watch.sh" "anland-sock-watch.sh" \
@@ -461,6 +519,41 @@ start_desktop_daemons() {
         if [ "$_g_live" = "0" ]; then
             setsid "$PERSIST/gpufreq-boost-supervisor.sh" \
                 </dev/null >/dev/null 2>&1 &
+        fi
+    fi
+
+    if [ -x "$PERSIST/u2604-schedd" ] && \
+       [ ! -e "$PERSIST/no-schedd" ]; then
+        _sd_pid=$(cat "$PERSIST/u2604-schedd.pid" 2>/dev/null)
+        case "$_sd_pid" in
+            ''|*[!0-9]*) _sd_pid="" ;;
+        esac
+        if [ -z "$_sd_pid" ] || [ ! -d "/proc/$_sd_pid" ] || \
+           ! grep -q "u2604-schedd" "/proc/$_sd_pid/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/u2604-schedd" \
+                --interval-ms 1000 \
+                --status-file "$SOCK_DIR/schedd.status" \
+                </dev/null >/dev/null 2>&1 &
+            echo "$!" > "$PERSIST/u2604-schedd.pid" 2>/dev/null
+        fi
+    fi
+
+    if [ -x "$PERSIST/u2604-frametime" ] && \
+       [ ! -e "$PERSIST/no-frametime" ] && \
+       [ ! -e "$PERSIST/frametime.disable" ]; then
+        _ft_pid=$(cat "$PERSIST/u2604-frametime.pid" 2>/dev/null)
+        case "$_ft_pid" in
+            ''|*[!0-9]*) _ft_pid="" ;;
+        esac
+        if [ -z "$_ft_pid" ] || [ ! -d "/proc/$_ft_pid" ] || \
+           ! grep -q "u2604-frametime" "/proc/$_ft_pid/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/u2604-frametime" \
+                --package com.anland.consumer \
+                --telemetry-sock "$PERSIST/frametime.sock" \
+                --telemetry-window 6 \
+                --target-fps 120 \
+                --daemon </dev/null >/dev/null 2>&1 &
+            echo "$!" > "$PERSIST/u2604-frametime.pid" 2>/dev/null
         fi
     fi
 

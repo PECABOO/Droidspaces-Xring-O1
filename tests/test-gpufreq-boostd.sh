@@ -92,8 +92,8 @@ if grep -q 'SHELL_TEMP_HIGH_MAX_MC.*45000' "$SRC" &&
    grep -q 'SHELL_TEMP_MED_MAX_MC.*47000' "$SRC" &&
    grep -q 'SHELL_TEMP_CUTOFF_MC.*49000' "$SRC" &&
    grep -q 'SHELL_TEMP_HARD_CEILING_MC.*50000' "$SRC" &&
-   grep -q 'version=3.4' "$SRC"; then
-    ok "v3.4 shell thresholds, 50000 mC ceiling and status version present"
+   grep -q 'version=3.5' "$SRC"; then
+    ok "v3.5 shell thresholds, 50000 mC ceiling and status version present"
 else
     bad "v3.3 shell thresholds, ceiling or status version missing"
 fi
@@ -332,7 +332,7 @@ make_root "$ROOT"
 setval "$ROOT/sys/class/devfreq/gpufreq/cur_freq" 208900000
 setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 69
 start_daemon "$ROOT"
-if wait_status version 3.4 30; then ok "status version=3.4"; else bad "status version=3.4"; fi
+if wait_status version 3.5 30; then ok "status version=3.5"; else bad "status version=3.5"; fi
 assert_eq "idle 208.9MHz@69% stays IDLE" "$(status_val state)" "IDLE"
 assert_eq "bright-foreground IDLE keeps dvfs_period=20" "$(getval "$ROOT/sys/devices/platform/soc/e9f80000.gpu/dvfs_period")" "20"
 assert_eq "bright-foreground IDLE default poll 70ms" "$(status_val idle_poll_ms)" "70"
@@ -420,7 +420,7 @@ U2604_GPUFREQ_SHELL_CUTOFF_MC=99999 \
 DPID=$!
 sleep 0.15
 if [ -d "/proc/$DPID" ]; then ok "env-override daemon started (pid=$DPID)"; else bad "env-override daemon failed to start"; fi
-if wait_status version 3.4 30; then ok "env-override status version=3.4"; else bad "env-override status version=3.4"; fi
+if wait_status version 3.5 30; then ok "env-override status version=3.5"; else bad "env-override status version=3.5"; fi
 assert_eq "IDLE_POLL_MS=999 clamps to 250" "$(status_val idle_poll_ms)" "250"
 assert_eq "shell HIGH_MAX env override 46000" "$(status_val shell_high_max_mc)" "46000"
 assert_eq "shell MED_MAX stays default 47000" "$(status_val shell_med_max_mc)" "47000"
@@ -443,7 +443,7 @@ U2604_GPUFREQ_IDLE_POLL_MS=5 \
 DPID=$!
 sleep 0.15
 if [ -d "/proc/$DPID" ]; then ok "lower-clamp daemon started (pid=$DPID)"; else bad "lower-clamp daemon failed to start"; fi
-if wait_status version 3.4 30; then ok "lower-clamp status version=3.4"; else bad "lower-clamp status version=3.4"; fi
+if wait_status version 3.5 30; then ok "lower-clamp status version=3.5"; else bad "lower-clamp status version=3.5"; fi
 assert_eq "IDLE_POLL_MS=5 clamps to 50" "$(status_val idle_poll_ms)" "50"
 stop_daemon
 
@@ -455,7 +455,7 @@ make_root "$ROOT"
 setval "$ROOT/sys/class/devfreq/gpufreq/cur_freq" 208900000
 setval "$ROOT/sys/class/devfreq/gpufreq/dynamic/util" 69
 start_daemon "$ROOT"
-if wait_status version 3.4 30; then ok "awake-floor status version=3.4"; else bad "awake-floor status version=3.4"; fi
+if wait_status version 3.5 30; then ok "awake-floor status version=3.5"; else bad "awake-floor status version=3.5"; fi
 if wait_status state IDLE 30; then ok "screen-on IDLE baseline"; else bad "screen-on IDLE baseline"; fi
 assert_eq "screen-on IDLE holds DDR 4200 floor" "$(getval "$ROOT/sys/class/devfreq/ddr_devfreq/min_freq")" "4200000000"
 assert_eq "screen-on IDLE keeps stock L3" "$(getval "$ROOT/sys/class/devfreq/l3_devfreq/min_freq")" "238740000"

@@ -48,23 +48,32 @@ inline uint32_t hevc_level_idc_for_dims(uint32_t width, uint32_t height) {
 }
 
 // profile_tier_level(profilePresentFlag=1, maxNumSubLayersMinus1=0) for
-// HEVC Main profile (general_profile_idc = 1).
-inline void hevc_write_profile_tier_level(BitWriter& w, uint32_t level_idc) {
-    w.write_bits(0, 2);  // general_profile_space = 0
-    w.write_bit(0);      // general_tier_flag = 0 (Main tier)
-    w.write_bits(1, 5);  // general_profile_idc = 1 (Main)
+// HEVC Main (general_profile_idc = 1) or Main 10 (general_profile_idc = 2).
+inline void hevc_write_profile_tier_level(BitWriter& w, uint32_t level_idc,
+                                          uint32_t profile_idc = 1u) {
+    const uint32_t pidc = (profile_idc == 2u) ? 2u : 1u;
+    w.write_bits(0, 2);     // general_profile_space = 0
+    w.write_bit(0);         // general_tier_flag = 0 (Main tier)
+    w.write_bits(pidc, 5);  // general_profile_idc (1=Main, 2=Main 10)
     for (int j = 0; j < 32; ++j) {
-        w.write_bit(j == 1 ? 1u : 0u);  // general_profile_compatibility_flag[j]
+        w.write_bit(static_cast<uint32_t>(j) == pidc ? 1u : 0u);
     }
     w.write_bit(1);  // general_progressive_source_flag
     w.write_bit(0);  // general_interlaced_source_flag
     w.write_bit(1);  // general_non_packed_constraint_flag
     w.write_bit(1);  // general_frame_only_constraint_flag
-    // For Main profile: general_reserved_zero_43bits + one inbld/reserved bit.
+    // For Main / Main 10 profile: general_reserved_zero_43bits + inbld bit.
     for (int i = 0; i < 44; ++i) {
         w.write_bit(0);
     }
     w.write_bits(level_idc & 0xffu, 8);  // general_level_idc
+}
+
+inline uint32_t hevc_profile_idc_for_pp(
+    const VAPictureParameterBufferHEVC& pp) {
+    return (pp.bit_depth_luma_minus8 > 0u || pp.bit_depth_chroma_minus8 > 0u)
+               ? 2u
+               : 1u;
 }
 
 inline void hevc_write_scaling_list_data(BitWriter& w,
@@ -249,7 +258,8 @@ inline std::vector<uint8_t> hevc_make_vps_rbsp(
     w.write_bits(0xffffu, 16);  // vps_reserved_0xffff_16bits
     hevc_write_profile_tier_level(
         w, hevc_level_idc_for_dims(pp.pic_width_in_luma_samples,
-                                   pp.pic_height_in_luma_samples));
+                                   pp.pic_height_in_luma_samples),
+        hevc_profile_idc_for_pp(pp));
     w.write_bit(0);  // vps_sub_layer_ordering_info_present_flag
     w.write_ue(max_dec);      // vps_max_dec_pic_buffering_minus1[0]
     w.write_ue(max_reorder);  // vps_max_num_reorder_pics[0]
@@ -280,7 +290,8 @@ inline std::vector<uint8_t> hevc_make_sps_rbsp(
     w.write_bit(1);      // sps_temporal_id_nesting_flag
     hevc_write_profile_tier_level(
         w, hevc_level_idc_for_dims(pp.pic_width_in_luma_samples,
-                                   pp.pic_height_in_luma_samples));
+                                   pp.pic_height_in_luma_samples),
+        hevc_profile_idc_for_pp(pp));
     w.write_ue(0);  // sps_seq_parameter_set_id
     w.write_ue(chroma);
     if (chroma == 3) {

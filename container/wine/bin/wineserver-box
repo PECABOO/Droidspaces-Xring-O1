@@ -21,7 +21,20 @@
 #   wineserver-box -p0   # persistent, no timeout
 set -eu
 
-BOX64=${BOX64:-/usr/local/bin/box64}
+if [ -z "${BOX64:-}" ]; then
+    if [ -n "${U2604_BOX64_BIN:-}" ]; then
+        BOX64="$U2604_BOX64_BIN"
+    elif [ -n "${BOX64_BIN:-}" ]; then
+        BOX64="$BOX64_BIN"
+    elif [ -x /opt/u2604-box64-exp/bin/box64 ]; then
+        BOX64="/opt/u2604-box64-exp/bin/box64"
+    elif command -v box64 >/dev/null 2>&1; then
+        BOX64="$(command -v box64)"
+    else
+        BOX64="/usr/local/bin/box64"
+    fi
+fi
+export BOX64
 WINESERVER_BIN=${WINESERVER_BIN:-/opt/wine-x64/bin/wineserver}
 
 if [ ! -x "$BOX64" ]; then

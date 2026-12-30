@@ -132,6 +132,20 @@ FPS_UNLOCK_GRACE=${U2604_PS_FPS_UNLOCK_GRACE:-3}
 _fps_lock_state=unknown
 _fps_lost_since=""
 
+# True when the native C scheduler daemon (u2604-schedd) is running. When live,
+# this watcher skips redundant shell top-app scans and 5 s sched-tune forks
+# while keeping display/fps-lock/powersave-agent state management intact.
+schedd_alive() {
+    [ -r "$SCHEDD_PIDFILE" ] || return 1
+    _sd_pid=$(cat "$SCHEDD_PIDFILE" 2>/dev/null)
+    case "$_sd_pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ -d "$PROC/$_sd_pid" ] || return 1
+    grep -q 'u2604-schedd' "$PROC/$_sd_pid/cmdline" 2>/dev/null || return 1
+    return 0
+}
+
 # T57 foreground-only top-app scheduling opt-out.
 TOPAPP_SCHED_ENABLE=${U2604_TOPAPP_SCHED:-1}
 TOPAPP_NO_SENTINEL=${U2604_PS_TOPAPP_NO_SENTINEL:-$PERSIST/no-topapp-sched}
@@ -146,6 +160,7 @@ SCHED_TUNE_ENABLE=${U2604_PS_SCHED_TUNE:-1}
 SCHED_TUNE_SCRIPT=${U2604_PS_SCHED_TUNE_SCRIPT:-$PERSIST/u2604-sched-tune.sh}
 SCHED_EVAL_EVERY=${U2604_PS_SCHED_EVAL_EVERY:-5}
 SCHED_NO_SENTINEL=${U2604_PS_SCHED_NO_SENTINEL:-$PERSIST/no-sched-tune}
+SCHEDD_PIDFILE=${U2604_PS_SCHEDD_PIDFILE:-$PERSIST/u2604-schedd.pid}
 
 # --- numeric guards --------------------------------------------------------
 # A typo in an env override must not turn into a busy loop or a never-idle
@@ -410,7 +425,9 @@ topapp_classify_pid() {
         u2604-kbd-bridg*) _tc_kind=kb ;;
         # Interactive container user workloads: promoted to top-app cgroup
         # only, never reniced/Mali-prioritized (gnome-shell stays alone).
-        chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+        # Build/compiler tools (cc1*, clang*, rustc*, ninja*, make, etc.) are
+        # intentionally excluded so T87 u2604-schedd can keep them off prime cores.
+        chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp) _tc_kind=wl ;;
     esac
     if [ -z "$_tc_kind" ] && [ -z "$_tc_comm" ] && [ -r "$PROC/$_tc_pid/cmdline" ]; then
         _tc_cmd=$(tr '\0' ' ' < "$PROC/$_tc_pid/cmdline" 2>/dev/null)
@@ -423,7 +440,7 @@ topapp_classify_pid() {
                 _tc_base=${_tc_cmd%% *}
                 _tc_base=${_tc_base##*/}
                 case "$_tc_base" in
-                    chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp|cc1*|clang*|rustc*|ninja*|make) _tc_kind=wl ;;
+                    chromium*|chrome*|firefox*|electron*|bilibili*|code|wine*|box64*|steam*|obsidian|obs*|ffmpeg|mpv|vlc|antigravity|codex|qq|wechat|kdenlive|blender|gimp) _tc_kind=wl ;;
                 esac
                 ;;
         esac
@@ -435,19 +452,17 @@ topapp_classify_pid() {
     # just like the explicit allowlist (never reniced/Mali-prioritized).
     if [ -z "$_tc_kind" ] && [ "$TOPAPP_AUTO_USER_APPS" = "1" ] \
        && [ -n "$_tc_comm" ] && [ -r "$PROC/$_tc_pid/status" ]; then
-        _tc_uid=""
-        while IFS= read -r _tc_line; do
-            case "$_tc_line" in
-                Uid:*)
-                    _tc_uid=${_tc_line#Uid:}
-                    # Trim leading whitespace, then keep the leading decimal
-                    # UID field -- pure parameter expansion, zero forks.
-                    _tc_uid=${_tc_uid#"${_tc_uid%%[![:space:]]*}"}
-                    _tc_uid=${_tc_uid%%[!0-9]*}
-                    break
-                    ;;
-            esac
-        done < "$PROC/$_tc_pid/status"
+        # $(cat), not `read`: Android mksh truncates st_size==0 procfs reads to 1 byte.
+        _tc_status=$(cat "$PROC/$_tc_pid/status" 2>/dev/null)
+        _tc_nl='
+'
+        _tc_uid=${_tc_status#*"${_tc_nl}Uid:"}
+        if [ "$_tc_uid" != "$_tc_status" ]; then
+            _tc_uid=${_tc_uid#"${_tc_uid%%[![:space:]]*}"}
+            _tc_uid=${_tc_uid%%[!0-9]*}
+        else
+            _tc_uid=""
+        fi
         case "$_tc_uid" in
             ''|*[!0-9]*) ;;
             *)
@@ -457,7 +472,7 @@ topapp_classify_pid() {
                         # top-app.  pipewire/wireplumber/xdg-desktop-portal*
                         # are deliberately NOT excluded: OBS and media apps
                         # rely on them for screen capture and low-latency audio.
-                        systemd|\(sd-pam\)|dbus-daemon|dbus-broker*|gnome-session*|gsd-*|gvfs*|at-spi*|evolution-*|goa-*|tracker-*|localsearch*|ibus-*|fcitx*|dconf-service|gnome-keyring*|ssh-agent|gpg-agent|xdg-document-*|xdg-permission-*|u2604-volume-*|sh|bash|dash|zsh|sleep|cat|tail|awk|sed|grep|env|sudo|su|login|sshd) ;;
+                        systemd|\(sd-pam\)|dbus-daemon|dbus-broker*|gnome-session*|gsd-*|gvfs*|at-spi*|evolution-*|goa-*|tracker-*|localsearch*|ibus-*|fcitx*|dconf-service|gnome-keyring*|ssh-agent|gpg-agent|xdg-document-*|xdg-permission-*|u2604-volume-*|cc1*|clang*|gcc|g++|rustc|cargo|ld|lld|mold|ninja*|make|xz|zstd|tar|dpkg|apt-get|sh|bash|dash|zsh|sleep|cat|tail|awk|sed|grep|env|sudo|su|login|sshd) ;;
                         *) _tc_kind=wl ;;
                     esac
                 fi
@@ -813,7 +828,10 @@ anland_fg() {
     for _af_p in $_pids; do
         [ -d "$PROC/$_af_p" ] || continue
         _af_o=""
-        read -r _af_o < "$PROC/$_af_p/oom_score_adj" 2>/dev/null
+        # $(cat), not `read`: Android mksh truncates st_size==0 procfs reads to 1 byte.
+        [ -r "$PROC/$_af_p/oom_score_adj" ] && _af_o=$(cat "$PROC/$_af_p/oom_score_adj" 2>/dev/null)
+        _af_o=${_af_o#"${_af_o%%[![:space:]]*}"}
+        _af_o=${_af_o%"${_af_o##*[![:space:]]}"}
         [ "$_af_o" = "0" ] && return 0
     done
     return 1
@@ -828,7 +846,11 @@ anland_visible() {
     for _av_p in $_pids; do
         [ -d "$PROC/$_av_p" ] || continue
         _av_o=""
-        read -r _av_o < "$PROC/$_av_p/oom_score_adj" 2>/dev/null
+        # $(cat), not `read`: Android mksh truncates st_size==0 procfs reads to 1 byte
+        # (turning "700"/"900" into "7"/"9" <= 200!).
+        [ -r "$PROC/$_av_p/oom_score_adj" ] && _av_o=$(cat "$PROC/$_av_p/oom_score_adj" 2>/dev/null)
+        _av_o=${_av_o#"${_av_o%%[![:space:]]*}"}
+        _av_o=${_av_o%"${_av_o##*[![:space:]]}"}
         case "$_av_o" in
             ''|*[!0-9]*) continue ;;
         esac
@@ -1087,19 +1109,28 @@ while [ "$STOP" = "0" ]; do
     fps_lock_set "$_fps_want" "$_fps_reason"
 
     # T57: top-app scheduling + Mali priority only while screen-on + Anland
-    # foreground and not opted out; revert immediately otherwise.
+    # foreground and not opted out; yield to native u2604-schedd when alive.
+    _schedd_live=0
+    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] && schedd_alive; then
+        _schedd_live=1
+    fi
+
     _topapp_want=0
     _topapp_reason=background
-    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] && topapp_allowed; then
+    if [ "$_schedd_live" = "1" ]; then
+        _topapp_want=0
+        _topapp_reason=schedd_active
+    elif [ "$_screen" = "1" ] && [ "$_fg" = "1" ] && topapp_allowed; then
         _topapp_want=1
         _topapp_reason=screen_on_anland_fg
     fi
     topapp_sched_set "$_topapp_want" "$_topapp_reason"
 
     # XRING O1: apply/evaluate foreground CPU scheduling tiers; restore
-    # immediately when Anland leaves foreground or the screen turns off.
+    # immediately when Anland leaves foreground, screen turns off, or
+    # native u2604-schedd takes over.
     _sched_want=0
-    if [ "$_screen" = "1" ] && [ "$_fg" = "1" ] \
+    if [ "$_schedd_live" != "1" ] && [ "$_screen" = "1" ] && [ "$_fg" = "1" ] \
        && [ "$SCHED_TUNE_ENABLE" = "1" ] \
        && [ ! -e "$SCHED_NO_SENTINEL" ]; then
         _sched_want=1

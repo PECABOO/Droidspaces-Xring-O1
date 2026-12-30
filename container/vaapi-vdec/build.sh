@@ -70,7 +70,7 @@ for tool in "$HOST_CXX" "$HOST_CC" "$ARM_CXX" "$ARM_CC" "$ARM_STRIP"; do
     fi
 done
 
-for src in h264_bitstream.h hevc_bitstream.h av1_bitstream.h \
+for src in h264_bitstream.h hevc_bitstream.h av1_bitstream.h nv12_copy.h \
            u2604_drv_video.cpp libu2604_dri_render.c test_vaapi_host.cpp; do
     if [[ ! -f "$SCRIPT_DIR/$src" ]]; then
         echo "error: missing source file: $SCRIPT_DIR/$src" >&2
