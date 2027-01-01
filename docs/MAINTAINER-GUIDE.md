@@ -225,8 +225,8 @@ u2604-install-steam --check
 6. **可选体验增强（纯用户态 / LKM 范围）**：
    - **HyperOS `MI-SF` 空闲 60Hz↔120Hz 翻转缓解**：已由 `u2604-fps-lock.sh` + `u2604-powersave-watch.sh`（仅亮屏且 Anland 前台时经可逆 SF 事务 1035 锁 120Hz，切后台/熄屏/停止立即解锁恢复 LTPO）在真机验证消除周期性抽搐；Anland/mutter 侧极低开销心跳帧可作为后续备选，高刷/EDID/热/OPP 调研参考 `zhentouzz/Xring-144Hz-Unlock`、`liang1228/Midex` 与 `liang1228/UniXNU-xring-o1-common`；
    - **稳定档 Release 重打包**：`src/tools/build-stable-618.sh` 已验证可编出零 `.rodata` 构建机路径残留的 `droid_lkm.ko`，发新小版本前在真机冒烟验证后替换预编译包；
-   - **多机型与竖屏支持**：当前 `v1.2.0` 面向横屏桌面，未维护独立 Anland APK 分支；Native Panfrost 竖屏支持的核心改动点是 Anland 应用层 gralloc 线性步长 64 字节对齐（如 `2136 → 2144`、`pitch=8576`），不涉及系统分区；
-   - **容器内存上限参考**：实测桌面+应用峰值约 4.6 GB，若启用 `memcg` 限制，建议 `memory_limit=8G` + `memory.high=6G`（避免对 `oom_score_adj=-1000` 进程施加内存压力导致抖动）。
+   - **多机型与竖屏支持**：当前 `v1.2.0` 面向横屏桌面，未维护独立 Anland APK 分支；Native Panfrost 竖屏支持的核心改动点是 Anland 应用层 gralloc 线性步长 64 字节对齐（如 `2136 → 2144`、`pitch=8576`），不涉及系统分区。2027-01-02 真机复核确认竖屏 `2136×3200`（`stride=8544`，`8544 mod 64 = 32`）在 `c2`/`mutter-anland` 导入 EGL 时被 Panfrost 的 64 B clump 行距校验拒绝（`WSI pitch not properly aligned` / `Failed to import Anland buffer ... stride 8544`），桌面黑屏；Anland consumer 分配端对齐到 2144 px 后即可零拷贝通过，`panvk` 默认栈不受影响；
+   - **容器内存上限参考**：实测桌面+应用峰值约 4.6 GB，建议在 `container.config` 写入 `memory_limit=8589934592`（8 GiB；Droidspaces v7.6.0 配置解析器只接受纯字节整数，`memory_limit=8G` 会被忽略并告警），由 `u2604-host-gate.sh` 在容器 cgroup 上自动写入 `memory.high=6442450944`（6 GiB 软上限，避免对 `oom_score_adj=-1000` 进程施加内存压力导致抖动；可用 `no-memcg-high` 哨兵或 `U2604_MEMCG_HIGH=0` 关闭）。
 
 ## ftun.ko 随机重启根因与双层防护（v1.2.2 起）
 

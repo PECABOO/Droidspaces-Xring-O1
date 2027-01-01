@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# System-name entry point so the GNOME desktop launcher (Exec=obs) and shell
+# both go through the u2604-obs Panfrost + VA-API wrapper.
+#
+# shellcheck shell=sh
+exec "${U2604_OBS_WRAPPER:-/usr/local/bin/u2604-obs}" "$@"

@@ -63,6 +63,11 @@ enable_gpu_mode=1
 selinux_permissive=0
 allow_sandboxing=1
 allow_vts=0
+# T17 memory guardrail: Droidspaces v7.6.0's container.config parser expects
+# raw bytes for memory_limit (suffixes such as "8G" are ignored with a warning;
+# 8 GiB = 8589934592).  The host gate (u2604-host-gate.sh) additionally sets
+# memory.high=6442450944 (6 GiB) on the live container cgroup as a soft limit.
+memory_limit=8589934592
 allow_swap=1
 volatile_mode=0
 unprivileged=0

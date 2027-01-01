@@ -1274,6 +1274,32 @@ void VencSession::mock_close() {
 #ifndef VENC_KEY_VIDEO_QP_AVERAGE
 #define VENC_KEY_VIDEO_QP_AVERAGE "video-qp-average"
 #endif
+/* XRING O1 c2.xring.{avc,hevc}.encoder rejects BITRATE_MODE_CQ configure with
+ * media_status=-10000 unless the vendor "quality" parameter (0..100, default
+ * 80) is present; see vendor XML <Limit name="quality" range="0-100"
+ * default="80"/> and algo.quality in libcodec2_x_venc.so, plus CCodec's
+ * "quality is missing, which is required for video encoders in CQ.".
+ * Live probes on Android 17 also show CCodec maps "video-qp-average" to the
+ * output param coded.average-qp and ignores video-qp-* on input (no c2
+ * equivalents), while the vendor CQ encoder maps quality q (0..100) to
+ * QP = 51 - floor(q / 2) (measured q=0..99 on H.264; q=100 yields QP 0).
+ * Convert the requested VA-API QP into that vendor quality scale. */
+#ifndef VENC_KEY_QUALITY
+#define VENC_KEY_QUALITY "quality"
+#endif
+int32_t qp_to_vendor_quality(uint32_t qp) {
+    if (qp > VENC_MAX_QP) {
+        qp = VENC_MAX_QP;
+    }
+    int32_t quality = static_cast<int32_t>(2u * (VENC_MAX_QP - qp));
+    if (quality < 0) {
+        quality = 0;
+    }
+    if (quality > 100) {
+        quality = 100;
+    }
+    return quality;
+}
 
 // AOSP MediaCodecInfo.CodecProfileLevel constants (not exported by the NDK
 // headers as symbols).
@@ -1397,6 +1423,10 @@ bool VencSession::android_configure_codec(std::string* err) {
         open_params_.rc_mode == VENC_RC_CQP
             ? 0
             : (open_params_.rc_mode == VENC_RC_CBR ? 2 : 1);
+    const int32_t cqp_quality =
+        open_params_.rc_mode == VENC_RC_CQP
+            ? qp_to_vendor_quality(open_params_.qp)
+            : -1;
     const uint32_t cfg_stride = align_up_u32(open_params_.width, 16u);
     const uint32_t cfg_slice_h = align_up_u32(open_params_.height, 16u);
     const int32_t profile =
@@ -1450,6 +1480,9 @@ bool VencSession::android_configure_codec(std::string* err) {
                               static_cast<int32_t>(cfg_slice_h));
         AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_B_FRAMES, 0);
         if (open_params_.rc_mode == VENC_RC_CQP) {
+            AMediaFormat_setInt32(fmt, VENC_KEY_QUALITY, cqp_quality);
+            /* Kept for platforms that map the key to an input QP; Android 17
+             * CCodec treats it as the coded.average-qp output key. */
             AMediaFormat_setInt32(
                 fmt, VENC_KEY_VIDEO_QP_AVERAGE,
                 static_cast<int32_t>(
@@ -1472,12 +1505,12 @@ bool VencSession::android_configure_codec(std::string* err) {
             codec_ = c;
             log_line(verbose_,
                      "configured %s color-format=%d(0x%x %s) %ux%u fps=%u "
-                     "bitrate=%u mode=%d gop=%u profile=%d level=%d",
+                     "bitrate=%u mode=%d quality=%d gop=%u profile=%d level=%d",
                      c2_name, color_candidates[attempt],
                      static_cast<unsigned>(color_candidates[attempt]),
                      color_names[attempt], open_params_.width,
                      open_params_.height, fps, open_params_.bitrate_bps,
-                     bitrate_mode, gop, profile, level);
+                     bitrate_mode, cqp_quality, gop, profile, level);
             break;
         }
         AMediaCodec_delete(c);

@@ -192,6 +192,7 @@ enable_anland=1
 selinux_permissive=0
 allow_sandboxing=1
 allow_vts=0
+memory_limit=8589934592
 allow_swap=1
 volatile_mode=0
 unprivileged=0

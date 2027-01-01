@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# u2604-obs — launch OBS Studio through the XRING O1 VA-API render-node shim.
+#
+# OBS's obs-ffmpeg VAAPI probe scans /dev/dri/renderD1xx.  XRING O1 exposes
+# only /dev/dri/card0, so OBS reports "FFmpeg VAAPI ... not supported" unless
+# the u2604 userspace libva driver is reached through libu2604_dri_render.so,
+# which redirects /dev/dri/renderD128 to /dev/dri/card0.  This wrapper
+# injects the shim and the u2604 VA-API driver environment, then execs the
+# real /usr/bin/obs (keeping all CLI arguments intact).
+#
+# shellcheck shell=sh
+
+REAL_OBS=${U2604_OBS_REAL:-/usr/bin/obs}
+DRM_DIR=${U2604_OBS_DRM_DIR:-/dev/dri}
+SHIM_SO=${U2604_OBS_SHIM_SO:-/usr/lib/aarch64-linux-gnu/libu2604_dri_render.so}
+DRIVER_SO=${U2604_OBS_DRIVER_SO:-/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so}
+DRIVER_PATH=${U2604_OBS_DRIVER_PATH:-/usr/lib/aarch64-linux-gnu/dri}
+
+if [ ! -x "$REAL_OBS" ]; then
+    printf 'u2604-obs: OBS executable not found: %s\n' "$REAL_OBS" >&2
+    exit 127
+fi
+
+if [ -r "$DRIVER_SO" ]; then
+    if [ -z "${LIBVA_DRIVER_NAME:-}" ]; then
+        export LIBVA_DRIVER_NAME=u2604
+    fi
+    if [ -z "${LIBVA_DRIVERS_PATH:-}" ]; then
+        export LIBVA_DRIVERS_PATH="$DRIVER_PATH"
+    fi
+fi
+
+if [ -r "$SHIM_SO" ] && [ -e "$DRM_DIR/card0" ] && \
+   [ ! -e "$DRM_DIR/renderD128" ] && \
+   [ "${U2604_DRI_RENDER_SHIM:-1}" != "0" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *":$SHIM_SO:"*) ;;
+        *) export LD_PRELOAD="$SHIM_SO${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+    export U2604_DRI_RENDER_SHIM=1
+    if [ -z "${U2604_DRI_RENDER_TARGET:-}" ]; then
+        export U2604_DRI_RENDER_TARGET="$DRM_DIR/card0"
+    fi
+fi
+
+exec "$REAL_OBS" "$@"

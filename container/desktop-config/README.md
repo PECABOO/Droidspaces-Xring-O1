@@ -17,6 +17,8 @@
 | [`systemd/user/u2604-electron-autowrap.path`](systemd/user/u2604-electron-autowrap.path) | `~/.config/systemd/user/u2604-electron-autowrap.path` | 用户级 `systemd.path` 监视 `~/.local/share/applications` |
 | [`systemd/user/u2604-electron-autowrap.service`](systemd/user/u2604-electron-autowrap.service) | `~/.config/systemd/user/u2604-electron-autowrap.service` | 用户级 `oneshot` 服务：调用 `u2604-electron-autowrap --user --quiet` |
 | [`usr/local/bin/u2604-gpu-diag`](usr/local/bin/u2604-gpu-diag) | `/usr/local/bin/u2604-gpu-diag` | 只读、自动脱敏的 GPU/Electron/Wayland/Xwayland 诊断包采集器（输出 `0600` tar.gz） |
+| [`usr/local/bin/u2604-obs`](usr/local/bin/u2604-obs) | `/usr/local/bin/u2604-obs` | OBS Studio 启动包装：XRING O1 仅有 `/dev/dri/card0`，自动注入 `libu2604_dri_render.so` 的 `renderD128→card0` 重定向与 `LIBVA_DRIVER_NAME=u2604`，使 OBS 的 `obs-ffmpeg` 正常探测 `ffmpeg_vaapi_tex` / `hevc_ffmpeg_vaapi_tex` |
+| [`usr/local/bin/obs`](usr/local/bin/obs) | `/usr/local/bin/obs` | 同名入口包装（优先于 `/usr/bin/obs`），让 GNOME 桌面图标（`Exec=obs`）与命令行都走 `u2604-obs` 的 Panfrost + VA-API 环境 |
 | [`etc/pam.d/u2604-autologin`](etc/pam.d/u2604-autologin) | `/etc/pam.d/u2604-autologin` | 原生 `seat0` 图形会话 PAM 登录配置（配合 Polkit 原生放行外接 USB 挂载） |
 | [`etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf`](etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf) | `/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf` | T20 锁定 48 kHz 与 `512` quantum 低延迟音频管线（10.7 ms） |
 | [`usr/local/bin/u2604-volume-sync`](usr/local/bin/u2604-volume-sync) | `/usr/local/bin/u2604-volume-sync` | HyperOS `STREAM_MUSIC` 与 GNOME PipeWire 双向音量同步守护进程 |

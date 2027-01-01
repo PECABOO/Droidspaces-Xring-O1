@@ -48,6 +48,15 @@ MM_SWAPPINESS=${U2604_MM_SWAPPINESS:-60}
 case "$MM_SWAPPINESS" in
     ''|*[!0-9]*) MM_SWAPPINESS=60 ;;
 esac
+# T17: container memory soft guardrail.  Droidspaces writes memory.max from
+# container.config's numeric memory_limit (raw bytes; suffixes like 8G are
+# rejected by its config parser) and never touches memory.high.  The gate
+# applies a soft high boundary (default 6 GiB = 6442450944) once the
+# container cgroup exists, so page reclaim kicks in before the hard cap.
+# Non-fatal: missing/unwritable nodes are skipped.  Opt out with the
+# $PERSIST/no-memcg-high sentinel or U2604_MEMCG_HIGH=0.
+MEMCG_DIR=${U2604_MEMCG_DIR:-/sys/fs/cgroup/droidspaces/ubuntu2604}
+MEMCG_HIGH=${U2604_MEMCG_HIGH:-6442450944}
 THP_ENABLED_PATH=${THP_ENABLED_PATH:-/sys/kernel/mm/transparent_hugepage/enabled}
 VM_SWAPPINESS_PATH=${VM_SWAPPINESS_PATH:-/proc/sys/vm/swappiness}
 VM_COMPACT_PATH=${VM_COMPACT_PATH:-/proc/sys/vm/compaction_proactiveness}
@@ -367,6 +376,25 @@ mm_tune_start() {
     mm_tune_apply
 }
 
+# T17: apply the memory.high soft limit to the live container cgroup.
+memcg_high_apply() {
+    if [ -e "$PERSIST/no-memcg-high" ]; then
+        return 0
+    fi
+    case "$MEMCG_HIGH" in
+        ''|0|*[!0-9]*) return 0 ;;
+    esac
+    [ -d "$MEMCG_DIR" ] || return 0
+    _mh_max=$(cat "$MEMCG_DIR/memory.max" 2>/dev/null) || return 0
+    case "$_mh_max" in
+        ''|max|*[!0-9]*) return 0 ;;
+    esac
+    [ "$MEMCG_HIGH" -lt "$_mh_max" ] 2>/dev/null || return 0
+    _mh_cur=$(cat "$MEMCG_DIR/memory.high" 2>/dev/null)
+    [ "$_mh_cur" = "$MEMCG_HIGH" ] && return 0
+    { printf '%s\n' "$MEMCG_HIGH" > "$MEMCG_DIR/memory.high"; } 2>/dev/null || true
+}
+
 # T83: container-scoped loop queue (read_ahead_kb) + lazytime tuning.
 # Fail-safe and non-blocking; opt out with $PERSIST/no-loop-tune.
 loop_tune_start() {
@@ -459,6 +487,7 @@ start_desktop_daemons() {
     # preserved by clean_stale_sockets() so re-running --start-all is safe.
     clean_stale_sockets
     mm_tune_start
+    memcg_high_apply
     loop_tune_start
 
     [ -x "$PERSIST/anland-sock-watch.sh" ] && \

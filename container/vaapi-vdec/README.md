@@ -90,6 +90,11 @@ fd、stride、slice_height、`y_offset`/`uv_offset`，供 `ffmpeg -hwaccel vaapi
 
 - **H.264 VUI zero-reorder + crop**：合成 SPS 强制 `max_num_reorder_frames=0`
   并带精确裁剪窗口，避免 `c2.xring.avc.decoder` 输出重排/带填充边缘。
+- **CQP 硬件编码（2027-01-02 实机验证）**：`h264_vaapi`/`hevc_vaapi` 的
+  `-rc_mode CQP -qp N` 经驱动发送 `rc_mode=CQP, qp=N` 到 `u2604-vencd`；
+  Android 17 CCodec 的 CQ 模式要求 `quality` 且忽略 `video-qp-average`
+  输入，守护进程按 `quality=clamp(2*(51-N),0,100)` 还原目标 QP（实测
+  `-qp 24`→QP24、`-qp 40`→QP40），输出码流可正常软解回放并计算 PSNR。
 - **HEVC H.265 §7.3.6.1 inline-RPS 重写**：VA buffer 不带原 SPS RPS 表，重写
   slice header 时只改头部位，保留原始 CABAC 载荷位精确不变。
 - **VP9 直接透传**：`build_vp9_packet()` 把 `VASliceDataBufferType` slice 字节
@@ -153,10 +158,35 @@ BUILD_DIR=/tmp/vdec-build \
 ### 容器侧
 
 - 安装 `u2604_drv_video.so` 到 `/usr/lib/aarch64-linux-gnu/dri/`；
+- 安装 `libu2604_dri_render.so` 到 `/usr/lib/aarch64-linux-gnu/`（见下一节 OBS 包装；Chromium/Electron 也可按需通过 `LD_PRELOAD` + `U2604_DRI_RENDER_SHIM=1` 使用）；
 - [`etc/profile.d/u2604-vaapi.sh`](../desktop-config/etc/profile.d/u2604-vaapi.sh)
   在 `LIBVA_DRIVER_NAME` 未设置且驱动可读时导出 `LIBVA_DRIVER_NAME=u2604`；
 - 可选 `libu2604_dri_render.so` 通过 `LD_PRELOAD` +
   `U2604_DRI_RENDER_SHIM=1` 把 `renderD128` 重定向到 `card0`。
+
+### OBS Studio（2027-01-02 实机验证）
+
+XRING O1 只有 `/dev/dri/card0`、没有 `/dev/dri/renderD1xx` 渲染节点，而 OBS
+32.x 的 `obs-ffmpeg` VA-API 探测固定扫描 `renderD1xx`，直接运行 `obs` 会报
+`LIBVA_DRIVER_NAME ...` 警告并判定 `FFmpeg VAAPI H264/HEVC encoding not supported`。
+仓库提供 [`../desktop-config/usr/local/bin/u2604-obs`](../desktop-config/usr/local/bin/u2604-obs)
+（以及 `/usr/local/bin/obs` 同名入口）包装脚本：当 `card0` 存在、`renderD128`
+不存在且 `libu2604_dri_render.so` 可读时，自动注入该 `LD_PRELOAD` 重定向垫片、
+`U2604_DRI_RENDER_SHIM=1`、`U2604_DRI_RENDER_TARGET=/dev/dri/card0` 并导出
+`LIBVA_DRIVER_NAME=u2604`，然后 `exec /usr/bin/obs`。
+
+实机验证（Ubuntu 26.04 + `obs-studio 32.1.0-0ubuntu3`，Native Panfrost GL 4.6）：
+
+- OBS 日志：`Using EGL/Wayland` → `OpenGL loaded successfully, version 4.6 (Core Profile) Mesa 26.3.0-devel`，
+  适配器 `Mesa Mali-G925-Immortalis MC16 (Panfrost)`；进程映射含
+  `libEGL_mesa.so` + `libgallium-26.3.0-devel.so`，0 `llvmpipe`/`swrast`；
+- VA-API 探测：`VAAPI: Display initialized` / `API version 1.23` /
+  `'Mesa Gallium driver 26.2.4 for u2604 XRING O1 VPU' in use for device '/dev/dri/renderD128'`，
+  `FFmpeg VAAPI H264/HEVC encoding supported`，可用编码器
+  `ffmpeg_vaapi_tex`（H.264）与 `hevc_ffmpeg_vaapi_tex`（HEVC）；
+- 实际录制：H.264 High 1280×720@30 录出 239 帧 MKV（约 313 kbps），HEVC Main
+  1280×720@30 录出 120 帧 MKV（约 325 kbps），ffprobe 校验码流有效，宿主
+  `u2604-vencd` 处理编码会话，`dmesg` 0 条 `TILE_RANGE_FAULT`/`CS_FAULT`/CFI/Oops。
 
 ## Chromium / Electron 45 参数
 

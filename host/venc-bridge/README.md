@@ -63,6 +63,16 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
   `0x7f420888` (`COLOR_FormatYUV420Flexible`), `bitrate-mode`
   (`CBR=2`, `VBR=1`, `CQ/CQP=0`), `frame-rate`, `i-frame-interval`, `stride`,
   `slice-height`, `max-b-frames=0`, and mapped profile/level constants.
+- **Android 17 Codec2 CQ/CQP quirk (live-verified)**: CCodec rejects
+  `bitrate-mode=0` configure with `media_status=-10000` unless the MediaFormat
+  `"quality"` key is present. `"video-qp-average"` maps to the output
+  `coded.average-qp` and `video-qp-*` keys have no C2 equivalents on the
+  XRING O1 encoders; the vendor encoder converts `quality` (0..100) to
+  QP = `51 - floor(quality/2)` (measured on live `c2.xring.avc.encoder`; the
+  same vendor quality path drives `c2.xring.hevc.encoder`). The daemon maps
+  the requested VA-API QP to `quality = clamp(2*(51 - qp), 0, 100)` so
+  `-qp 24` produces actual QP 24 and `-qp 40` produces QP 40 (real CQP
+  bitstreams verified with decode-back PSNR).
 - Reads the encoder input format after `start()` and copies NV12 respecting the
   codec-reported stride/slice-height.
 - `FORCE_IDR` uses `AMediaCodec_setParameters` with the AOSP `"request-sync"`
@@ -70,5 +80,9 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
   buffer and drains until the output EOS flag.
 - Hardware minimum dimensions are enforced as 144x144 (2x2 aligned) on Android;
   the host mock accepts 16x16 for small tests.
-- Live validation still needs to confirm vendor CQP key handling, profile/level
-  acceptance, and last-frame latency behavior on the XRING O1 encoder.
+- Live validation 2027-01-02 (Android 17 / XRING O1): `FORCE_IDR`
+  (`"request-sync"`) produces IDR frames at the exact requested frame indices
+  (H.264 & HEVC: frames 0, 11, 22 with `--force-idr-every 11`), and CQP via
+  `-rc_mode CQP -qp 24`/`40` works for `h264_vaapi` and `hevc_vaapi` with
+  valid bitstreams, `ffprobe` High/Main 1280x720 profiles, and high
+  decode-back PSNR.

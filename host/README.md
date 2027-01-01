@@ -88,6 +88,7 @@ adb shell su -c 'sh /data/local/tmp/create-ubuntu2604.sh \
 | `allow_sandboxing` | `1` | 放开容器内 `USER_NS` 沙箱 |
 | `enable_anland` | `1` | 内嵌 Anland broker，socket 固定 `/run/display.sock` |
 | `enable_pulseaudio` | `0` | v7.6.0 宿主 PulseAudio 禁止 `pactl load-module`；音频走容器内 PipeWire（T20） |
+| `memory_limit` | `8589934592` | 8 GiB 硬上限（v7.6.0 `container.config` 解析器只接受纯字节数，`8G` 会被忽略并告警）；宿主门控再写 `memory.high` 6 GiB 软上限（T17） |
 | `bind_mounts` | `…/mb-sock-ubuntu2604:/opt/mb-sock,/dev/dma_heap:/dev/dma_heap` | 只用无选项 `SRC:DEST`（v7.6.0 拒绝未知选项） |
 
 `/dev/dri/card0`（226:0）不在 Droidspaces `--gpu` 扫描范围内（只按 `renderD*` 前缀），由容器内 `xring-card0.service` / `xring-card0.sh` 用 `mknod c 226 0` 自建，`devtmpfs=0` 时同时补建 `/dev/mali0`（10:295）。

@@ -30,7 +30,7 @@ Codex Desktop 等 Electron 应用在滚动聊天区出现规则微块点阵（�
 | 系统 Chromium | `/etc/chromium.d/u2604-wayland` → **纯 ANGLE → Vulkan → PanVK** | `--ozone-platform=wayland --use-gl=angle --use-angle=vulkan --ignore-gpu-blocklist --use-webgpu-adapter=opengles` |
 | Electron | 不读取 `/etc/chromium.d/*`，只继承会话环境（`ELECTRON_OZONE_PLATFORM_HINT=wayland`）→ **ANGLE → GL → Zink → PanVK** | v1.2.0 上未经重度局部重绘压测，swap/AFBC 时序不一致时出现方格噪声与残影 |
 
-相关：实验性 `GPU_STACK=panfrost` 要求横屏 `3200×2136` 满足 64 B stride 对齐，竖屏可能静默花屏；排查前先确认显卡栈为默认 `panvk`。
+相关：实验性 `GPU_STACK=panfrost` 要求横屏 `3200×2136`（`stride=12800`，`12800 mod 64 = 0`）满足 64 B stride 对齐。2027-01-02 实机复核：竖屏 `2136×3200` 的 Anland 缓冲 `stride=8544`（`8544 mod 64 = 32`），Valhall 线性 plane 描述符按 64 B clump 表达行距，导入阶段必然报 `MESA: error: WSI pitch not properly aligned` 与 `Failed to import Anland buffer 0 (2136x3200, stride 8544, offset 0, modifier 0): EGL failed to allocate resources for the requested operation.`，桌面黑屏并反复重连；根因在 Android 侧 `com.anland.consumer` 按逻辑宽度分配（`2136×4=8544`），容器内 `mutter-anland` 只导入不分配。正确修法是 Anland consumer 分配宽度按 16 px 对齐（`2136 → 2144`，`pitch=8576`）后重编 APK；不要放宽 Panfrost 驱动校验（会变成静默错位/花屏）。排查前先确认显卡栈为默认 `panvk`（竖屏可由 Zink tiling 回退绕过）。
 
 ### 规避与修复
 
