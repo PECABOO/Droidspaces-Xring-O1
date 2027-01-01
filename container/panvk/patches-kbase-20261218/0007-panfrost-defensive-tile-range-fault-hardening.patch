@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: MIT
+# From: PECABOO <227432649+PECABOO@users.noreply.github.com>
+# Date: Sat, 2 Jan 2027 03:03:47 +0800
+# Subject: [PATCH] panfrost: defensive tile range fault hardening
+#
+# Harden release (NDEBUG) builds against empty or inverted batch bounds
+# and damage extents that could program BBOX_MIN > BBOX_MAX and raise
+# TILE_RANGE_FAULT (CS_FAULT 0x59):
+#
+# - panfrost_batch_union_scissor() ignores empty/inverted rectangles so
+#   batch bounds can no longer become degenerate.
+# - panfrost_batch_to_fb_info() only narrows draw_extent to the
+#   KHR_partial_update damage extent when the intersection is non-empty.
+# - emit_fragment_job() clamps an empty/inverted batch bbox to a valid 1x1
+#   region inside the framebuffer, and returns early when the framebuffer
+#   has no drawable area.
+# - panfrost_draw_fullscreen() returns early when
+#   batch->scissor_culls_everything is set, matching the regular draw paths.
+#
+# Assisted-by: LLM
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 6b023372..b1cbae06 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3100,10 +3100,19 @@ emit_fragment_job(struct panfrost_batch *batch, const struct pan_fb_info *pfb)
+    batch->maxy = MIN2(batch->maxy, fb->height);
+ 
+    /* Rendering region must be at least 1x1; otherwise, there is nothing
+-    * to do and the whole job chain should have been discarded. */
+-
+-   assert(batch->maxx > batch->minx);
+-   assert(batch->maxy > batch->miny);
++    * to do and the whole job chain should have been discarded.  The old
++    * assert-only check was compiled out in release builds (NDEBUG), so an
++    * empty/inverted batch bbox could program BBOX_MIN > BBOX_MAX and raise
++    * TILE_RANGE_FAULT (CS_FAULT 0x59).  Clamp to a valid 1x1 region inside
++    * the framebuffer instead (and bail out when there is no drawable area). */
++   if (unlikely(batch->maxx <= batch->minx || batch->maxy <= batch->miny)) {
++      if (!fb->width || !fb->height)
++         return;
++      batch->maxx = CLAMP(batch->maxx, 1, fb->width);
++      batch->maxy = CLAMP(batch->maxy, 1, fb->height);
++      batch->minx = batch->maxx - 1;
++      batch->miny = batch->maxy - 1;
++   }
+ 
+    JOBX(emit_fragment_job)(batch, pfb);
+ }
+@@ -4090,6 +4099,14 @@ panfrost_draw_fullscreen(struct panfrost_context *ctx,
+       return;
+    }
+ 
++   /* prepare_draw() emitted the viewport/scissor state.  Unlike the regular
++    * draw paths this fullscreen (blitter) path never consulted
++    * panfrost_batch_skip_rasterization(), so a fully-culled or zero-sized
++    * scissor still launched a draw and bumped draw_count while the batch
++    * bounds stayed empty/inverted, faulting the tiler with TILE_RANGE_FAULT. */
++   if (batch->scissor_culls_everything)
++      return;
++
+ #if PAN_ARCH >= 10
+    struct panfrost_uncompiled_shader *gs =
+       ctx->uncompiled[MESA_SHADER_GEOMETRY];
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index a1209c2c..b354a729 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -562,16 +562,26 @@ panfrost_batch_to_fb_info(const struct panfrost_batch *batch,
+        * the damage region is "undefined behavior", so we should be safe.
+        */
+       if (!fb->rts[i].discard) {
+-         fb->draw_extent.minx =
++         unsigned dmg_minx =
+             MAX2(fb->draw_extent.minx, prsrc->damage.extent.minx);
+-         fb->draw_extent.miny =
++         unsigned dmg_miny =
+             MAX2(fb->draw_extent.miny, prsrc->damage.extent.miny);
+-         fb->draw_extent.maxx =
++         unsigned dmg_maxx =
+             MIN2(fb->draw_extent.maxx, prsrc->damage.extent.maxx - 1);
+-         fb->draw_extent.maxy =
++         unsigned dmg_maxy =
+             MIN2(fb->draw_extent.maxy, prsrc->damage.extent.maxy - 1);
+-         assert(fb->draw_extent.minx <= fb->draw_extent.maxx);
+-         assert(fb->draw_extent.miny <= fb->draw_extent.maxy);
++
++         /* The KHR_partial_update damage extent may not intersect the batch
++          * draw area (or may be empty).  Only narrow draw_extent when the
++          * intersection is non-empty; in release builds (NDEBUG) the old
++          * assert-only check let an inverted extent reach the frame-shader
++          * heuristics and the tiler. */
++         if (dmg_minx <= dmg_maxx && dmg_miny <= dmg_maxy) {
++            fb->draw_extent.minx = dmg_minx;
++            fb->draw_extent.miny = dmg_miny;
++            fb->draw_extent.maxx = dmg_maxx;
++            fb->draw_extent.maxy = dmg_maxy;
++         }
+       }
+ 
+       rts[i].format = surf->format;
+@@ -959,6 +969,15 @@ void
+ panfrost_batch_union_scissor(struct panfrost_batch *batch, unsigned minx,
+                              unsigned miny, unsigned maxx, unsigned maxy)
+ {
++   /* Ignore empty or inverted rectangles.  Unioning one would leave the
++    * batch bounds empty/inverted, and a later fragment job would program
++    * BBOX_MIN > BBOX_MAX, which the tiler reports as TILE_RANGE_FAULT
++    * (CS_FAULT 0x59).  This matters for the fullscreen blitter path, which
++    * can be reached with a fully-culled scissor (panfrost_emit_viewport
++    * computes [1,1) for zero-sized viewports). */
++   if (minx >= maxx || miny >= maxy)
++      return;
++
+    batch->minx = MIN2(batch->minx, minx);
+    batch->miny = MIN2(batch->miny, miny);
+    batch->maxx = MAX2(batch->maxx, maxx);

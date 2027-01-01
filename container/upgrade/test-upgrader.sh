@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# Offline simulation test suite for u2604-upgrade-to-v128.sh
-# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, v1.2.4, v1.2.5, and v1.2.6 mock rootfs trees, verifies dry-run/status
+# Offline simulation test suite for u2604-upgrade-to-v129.sh
+# Builds realistic v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, v1.2.4, v1.2.5, v1.2.6, v1.2.7 and v1.2.8 mock rootfs trees, verifies dry-run/status
 # make zero mutations, apply upgrades every managed path, idempotent re-apply
 # preserves the backup, rollback restores exact pre-upgrade state, and all
 # sentinel user files / credentials stay byte-identical.
@@ -11,10 +11,10 @@ SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 STAGE_DIR=$(CDPATH='' cd -- "$SELF_DIR/.." && pwd)
 if [ -n "${U2604_UPGRADE_SCRIPT:-}" ]; then
     UPGRADER=$U2604_UPGRADE_SCRIPT
-elif [ -x "$SELF_DIR/u2604-upgrade-to-v128.sh" ]; then
-    UPGRADER="$SELF_DIR/u2604-upgrade-to-v128.sh"
+elif [ -x "$SELF_DIR/u2604-upgrade-to-v129.sh" ]; then
+    UPGRADER="$SELF_DIR/u2604-upgrade-to-v129.sh"
 else
-    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v128.sh"
+    UPGRADER="$STAGE_DIR/u2604-upgrade-to-v129.sh"
 fi
 
 if [ -n "${U2604_UPGRADE_PAYLOAD:-}" ]; then
@@ -121,7 +121,7 @@ make_mock() {
     mkdir -p "$root"/etc/systemd/{logind.conf.d,sleep.conf.d}
     mkdir -p "$root"/etc/systemd/system/{desktop-session.service.d,fstrim.service.d,fstrim.timer.d,user@1000.service.d,multi-user.target.wants}
     mkdir -p "$root"/etc/wireplumber/wireplumber.conf.d "$root"/etc/u2604-powersave/{active.d,idle.d}
-    mkdir -p "$root"/usr/local/{bin,sbin,share/u2604} "$root"/usr/lib/aarch64-linux-gnu
+    mkdir -p "$root"/usr/local/{bin,sbin,share/u2604} "$root"/usr/lib/aarch64-linux-gnu "$root"/usr/bin
     mkdir -p "$root"/var/lib/dpkg
     mkdir -p "$root"/home/ubuntu/{Documents,.ssh,.config/systemd/user/default.target.wants,.config/systemd/user/gnome-session-x11-services-ready.target.wants,.config/gtk-3.0,.local/share/gnome-shell/extensions}
     mkdir -p "$root"/home/ubuntu/sdcard
@@ -212,6 +212,23 @@ EOF
         printf '#!/bin/sh\necho old-%s\n' "$f" > "$root/usr/local/bin/$f"
         chmod 0755 "$root/usr/local/bin/$f"
     done
+    printf '#!/bin/sh\necho old-u2604-gpu-diag\n' > "$root/usr/local/bin/u2604-gpu-diag"
+    for f in wine-mali wine64-box wine-u2604 steam-panvk u2604-install-steam; do
+        printf '#!/bin/sh\necho old-%s\n' "$f" > "$root/usr/local/bin/$f"
+        chmod 0755 "$root/usr/local/bin/$f"
+    done
+    chmod 0755 "$root/usr/local/bin/u2604-gpu-diag"
+    printf '#!/bin/bash\n# old Xwayland wrapper (shm-only)\nexec /usr/bin/Xwayland.real "$@" -shm\n' > "$root/usr/bin/Xwayland"
+    chmod 0755 "$root/usr/bin/Xwayland"
+    printf 'old container.config.template\n' > "$root/usr/local/share/u2604/container.config.template"
+    chmod 0644 "$root/usr/local/share/u2604/container.config.template"
+    if [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
+        mkdir -p "$root/usr/lib/aarch64-linux-gnu/dri" "$root/usr/local/lib"
+        printf 'OLD_%s_DRV_VIDEO_MARKER\n' "$version" > "$root/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so"
+        chmod 0644 "$root/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so"
+        printf 'OLD_%s_RENDER_SHIM_MARKER\n' "$version" > "$root/usr/local/lib/libu2604_dri_render.so"
+        chmod 0644 "$root/usr/local/lib/libu2604_dri_render.so"
+    fi
     printf '#!/bin/sh\necho old-xring-card0\n' > "$root/usr/local/sbin/xring-card0.sh"
     chmod 0755 "$root/usr/local/sbin/xring-card0.sh"
     printf '#!/usr/bin/env python3\n# old volume sync\n' > "$root/usr/local/bin/u2604-volume-sync"
@@ -260,7 +277,7 @@ EOF
         printf 'Serilog config\n' > "$root/etc/pipewire/pipewire.conf.d/60-u2604-48k-lowlatency.conf"
         printf 'DEBUG=1\n' > "$root/etc/ubuntu2604-kbd.conf"
         printf '[Sleep]\nAllowSuspend=yes\n' > "$root/etc/systemd/sleep.conf.d/99-container.conf"
-        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
             printf '#!/bin/sh\necho old-electron-run\n' > "$root/usr/local/bin/u2604-electron-run"
             chmod 0755 "$root/usr/local/bin/u2604-electron-run"
         fi
@@ -268,7 +285,7 @@ EOF
             printf 'VERSION=1.2.1\nUPGRADED_FROM=v1.2.0\nUPGRADED_AT=2026-12-19T00:00:00Z\n' > "$root/etc/u2604-release"
             chmod 0644 "$root/etc/u2604-release"
         fi
-        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+        if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
             mkdir -p "$root/usr/local/lib/systemd/system-generators"
             cp -a -- "$P_ROOT/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard" \
                 "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
@@ -281,12 +298,16 @@ EOF
                 printf 'VERSION=1.2.4\nUPGRADED_FROM=v1.2.3\nUPGRADED_AT=2026-12-25T00:00:00Z\n' > "$root/etc/u2604-release"
             elif [ "$version" = "v1.2.5" ]; then
                 printf 'VERSION=1.2.5\nUPGRADED_FROM=v1.2.4\nUPGRADED_AT=2026-12-25T12:00:00Z\n' > "$root/etc/u2604-release"
-            else
+            elif [ "$version" = "v1.2.6" ]; then
                 printf 'VERSION=1.2.6\nUPGRADED_FROM=v1.2.5\nUPGRADED_AT=2026-12-27T00:00:00Z\n' > "$root/etc/u2604-release"
+            elif [ "$version" = "v1.2.7" ]; then
+                printf 'VERSION=1.2.7\nUPGRADED_FROM=v1.2.6\nUPGRADED_AT=2026-12-29T00:00:00Z\n' > "$root/etc/u2604-release"
+            else
+                printf 'VERSION=1.2.8\nUPGRADED_FROM=v1.2.7\nUPGRADED_AT=2026-12-31T00:00:00Z\n' > "$root/etc/u2604-release"
             fi
             chmod 0644 "$root/etc/u2604-release"
         fi
-        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+        if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
             mkdir -p "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d"
             cat > "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf" <<'EOF'
 [Service]
@@ -298,7 +319,7 @@ Environment=ANLAND_IDLE_KEEPALIVE_MS=3200
 EOF
             chmod 0644 "$root/etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
         fi
-        if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+        if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
             printf '[Unit]\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nRestart=always\nRestartSec=3\n' \
                 > "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
             chmod 0644 "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
@@ -308,6 +329,8 @@ EOF
 
 MUTTER_REL="usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0"
 CLUTTER_REL="usr/lib/aarch64-linux-gnu/mutter-18/libmutter-clutter-18.so.0.0.0"
+EXPECTED_DRV_SHA="100ec5eda7ee0a94a8e6538e065f4f55341a6a2261ed8889b1cce925b8234026"
+EXPECTED_SHIM_SHA="cd23da3987700aa12472b61b238668287255b240c1be87a3aa9e70222f7a8a3f"
 
 run_upgrader() {
     local out=$1
@@ -321,18 +344,18 @@ verify_full_apply() {
     local root=$1 version=$2
     local pre_dir=$3
     local manifest="$P_MANIFEST"
-    local payload_only="$root/var/backups/u2604-upgrade-pre-v128"
+    local payload_only="$root/var/backups/u2604-upgrade-pre-v129"
     local rel typ src dst
 
     # Stacks exact (panvk carries the required /opt/u2604-panvk/backup/ dir)
     local name
-    check "panvk stack matches v1.2.8 payload (excluding backup/)" \
+    check "panvk stack matches v1.2.9 payload (excluding backup/)" \
         diff -r --no-dereference --exclude=backup "$P_ROOT/opt/u2604-panvk" "$root/opt/u2604-panvk"
     for name in u2604-panfrost-exp u2604-xwayland-kbase u2604-box64-exp; do
-        check_tree_equal "/opt/$name exact v1.2.8 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
+        check_tree_equal "/opt/$name exact v1.2.9 payload" "$P_ROOT/opt/$name" "$root/opt/$name"
     done
-    check "panvk old lib backed up under /opt/u2604-panvk/backup/lib-pre-v128" \
-        diff -r --no-dereference -- "$pre_dir/opt/u2604-panvk/lib" "$root/opt/u2604-panvk/backup/lib-pre-v128"
+    check "panvk old lib backed up under /opt/u2604-panvk/backup/lib-pre-v129" \
+        diff -r --no-dereference -- "$pre_dir/opt/u2604-panvk/lib" "$root/opt/u2604-panvk/backup/lib-pre-v129"
     check "panvk libXxf86vm.so symlink preserved" \
         test "$(readlink -- "$root/opt/u2604-panvk/lib/libXxf86vm.so")" = "$(readlink -- "$pre_dir/opt/u2604-panvk/lib/libXxf86vm.so")"
     check "panvk libxcb-glx.so symlink preserved" \
@@ -369,17 +392,17 @@ verify_full_apply() {
 
     # T59 libmutter + clutter guarded upgrades; backups live under
     # /opt/u2604-panvk/backup/ and never as sibling .bak files.
-    check "libmutter matches v1.2.8 payload bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
-    check "clutter matches v1.2.8 payload bytes" cmp -s "$P_ROOT/$CLUTTER_REL" "$root/$CLUTTER_REL"
-    check "no sibling .bak-pre-v128 for libmutter" test ! -e "$root/$MUTTER_REL.bak-pre-v128"
-    check "no sibling .bak-pre-v128 for clutter" test ! -e "$root/$CLUTTER_REL.bak-pre-v128"
+    check "libmutter matches v1.2.9 payload bytes" cmp -s "$P_ROOT/$MUTTER_REL" "$root/$MUTTER_REL"
+    check "clutter matches v1.2.9 payload bytes" cmp -s "$P_ROOT/$CLUTTER_REL" "$root/$CLUTTER_REL"
+    check "no sibling .bak-pre-v129 for libmutter" test ! -e "$root/$MUTTER_REL.bak-pre-v129"
+    check "no sibling .bak-pre-v129 for clutter" test ! -e "$root/$CLUTTER_REL.bak-pre-v129"
     local stray
     stray=$(find "$root/usr/lib/aarch64-linux-gnu" -name '*.bak*' -print 2>/dev/null || true)
     check "no stray .bak .so under /usr/lib/aarch64-linux-gnu" test -z "$stray"
     check "libmutter backup under /opt/u2604-panvk/backup" \
-        cmp -s "$pre_dir/$MUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v128"
+        cmp -s "$pre_dir/$MUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v129"
     check "clutter backup under /opt/u2604-panvk/backup" \
-        cmp -s "$pre_dir/$CLUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-clutter-18.so.0.0.0.pre-v128"
+        cmp -s "$pre_dir/$CLUTTER_REL" "$root/opt/u2604-panvk/backup/libmutter-clutter-18.so.0.0.0.pre-v129"
     if [ "$version" = "v1.2.5" ]; then
         check "legacy v125 stray .bak moved under /opt/u2604-panvk/backup/legacy" \
             cmp -s "$pre_dir/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125" \
@@ -399,7 +422,7 @@ verify_full_apply() {
     check_contains "u2604-touchpad-bridge.service has Nice=-10" "$root/$tp_svc" "Nice=-10"
 
     # v1.2.6 T60 GNOME Shell perf-trim drop-in refresh for pre-existing installs
-    if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+    if [ "$version" = "v1.2.1" ] || [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
         local gs_rel="etc/systemd/user/org.gnome.Shell@ubuntu.service.d/99-perf-trim.conf"
         check_contains "T60 drop-in MALLOC_TRIM_THRESHOLD_=1048576" "$root/$gs_rel" "Environment=MALLOC_TRIM_THRESHOLD_=1048576"
         check_contains "T60 drop-in MESA_SHADER_CACHE_MAX_SIZE=2G" "$root/$gs_rel" "Environment=MESA_SHADER_CACHE_MAX_SIZE=2G"
@@ -410,8 +433,15 @@ verify_full_apply() {
         check "T60 drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_rel")" = "644"
     fi
 
-    # Desktop conf preserved
-    check "existing /etc/ubuntu2604-desktop.conf preserved" cmp -s "$pre_dir/etc/ubuntu2604-desktop.conf" "$root/etc/ubuntu2604-desktop.conf"
+    # v1.2.9 safe desktop conf migration (default mock: gnome + panvk)
+    check_contains "v1.2.9 desktop conf migrated to GPU_STACK=panfrost" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check_contains "v1.2.9 desktop conf preserved DESKTOP_SESSION=gnome" \
+        "$root/etc/ubuntu2604-desktop.conf" "DESKTOP_SESSION=gnome"
+    check "v1.2.9 desktop conf prior file backed up" \
+        cmp -s "$pre_dir/etc/ubuntu2604-desktop.conf" "$payload_only/pre/etc/ubuntu2604-desktop.conf"
+    check_contains "v1.2.9 desktop conf backup retains GPU_STACK=panvk" \
+        "$payload_only/pre/etc/ubuntu2604-desktop.conf" "GPU_STACK=panvk"
 
     # v1.2.6 T74 Phase 2 VA-API payload
     local vaapi_drv="usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so"
@@ -425,13 +455,70 @@ verify_full_apply() {
     check "T74 profile.d u2604-vaapi.sh mode 0644" test "$(stat -c '%a' "$root/$vaapi_env")" = "644"
     check_contains "u2604-vaapi.sh exports LIBVA_DRIVER_NAME=u2604" "$root/$vaapi_env" "LIBVA_DRIVER_NAME=u2604"
 
+    # v1.2.9 Native Panfrost GL 4.6 default routing, VA-API encode + OBS wrappers
+    local obs_rel="usr/local/bin/u2604-obs"
+    local obs_entry="usr/local/bin/obs"
+    local xwl_rel="usr/bin/Xwayland"
+    local shim_lib_rel="usr/lib/aarch64-linux-gnu/libu2604_dri_render.so"
+    check "v1.2.9 payload u2604_drv_video.so matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/$vaapi_drv")" = "$EXPECTED_DRV_SHA"
+    check "v1.2.9 payload usr/lib render shim matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/$shim_lib_rel")" = "$EXPECTED_SHIM_SHA"
+    check "v1.2.9 payload usr/local/lib render shim matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/$vaapi_shim")" = "$EXPECTED_SHIM_SHA"
+    check "v1.2.9 u2604_drv_video.so installed with new hash" \
+        test "$(sha_of "$root/$vaapi_drv")" = "$EXPECTED_DRV_SHA"
+    check "v1.2.9 u2604_drv_video.so mode 0644" test "$(stat -c '%a' "$root/$vaapi_drv")" = "644"
+    check "v1.2.9 render shim installed at /usr/lib aarch64-linux-gnu" \
+        cmp -s "$P_ROOT/$shim_lib_rel" "$root/$shim_lib_rel"
+    check "v1.2.9 /usr/lib render shim mode 0644" test "$(stat -c '%a' "$root/$shim_lib_rel")" = "644"
+    check "v1.2.9 render shim at /usr/local/lib updated hash" \
+        test "$(sha_of "$root/$vaapi_shim")" = "$EXPECTED_SHIM_SHA"
+    check "v1.2.9 u2604-obs installed identically" cmp -s "$P_ROOT/$obs_rel" "$root/$obs_rel"
+    check "v1.2.9 u2604-obs mode 0755" test "$(stat -c '%a' "$root/$obs_rel")" = "755"
+    check_contains "u2604-obs injects render shim" "$root/$obs_rel" "U2604_DRI_RENDER_SHIM=1"
+    check_contains "u2604-obs sets LIBVA_DRIVER_NAME=u2604" "$root/$obs_rel" "export LIBVA_DRIVER_NAME=u2604"
+    check "v1.2.9 obs entry point installed identically" cmp -s "$P_ROOT/$obs_entry" "$root/$obs_entry"
+    check "v1.2.9 obs entry point mode 0755" test "$(stat -c '%a' "$root/$obs_entry")" = "755"
+    check_contains "obs entry point delegates to u2604-obs" "$root/$obs_entry" 'exec "${U2604_OBS_WRAPPER:-/usr/local/bin/u2604-obs}" "$@"'
+    check "v1.2.9 /usr/bin/Xwayland installed identically" cmp -s "$P_ROOT/$xwl_rel" "$root/$xwl_rel"
+    check "v1.2.9 /usr/bin/Xwayland mode 0755" test "$(stat -c '%a' "$root/$xwl_rel")" = "755"
+    check_contains "Xwayland wrapper handles panfrost stack" "$root/$xwl_rel" "panfrost)"
+    check_contains "Xwayland wrapper handles panvk stack" "$root/$xwl_rel" "panvk)"
+    check "v1.2.9 ubuntu2604-desktop-session matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/ubuntu2604-desktop-session" "$root/usr/local/bin/ubuntu2604-desktop-session"
+    check_contains "session prefers unified Native Panfrost prefix" \
+        "$root/usr/local/bin/ubuntu2604-desktop-session" 'PANFROST_PREFIX="/opt/u2604-panvk"'
+    check "v1.2.9 u2604-gpu-stack matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/u2604-gpu-stack" "$root/usr/local/bin/u2604-gpu-stack"
+    check "v1.2.9 panfrost-run matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/panfrost-run" "$root/usr/local/bin/panfrost-run"
+    check "v1.2.9 panvk-run matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/panvk-run" "$root/usr/local/bin/panvk-run"
+    check "v1.2.9 wine-mali matches payload" cmp -s "$P_ROOT/usr/local/bin/wine-mali" "$root/usr/local/bin/wine-mali"
+    check "v1.2.9 wine64-box matches payload" cmp -s "$P_ROOT/usr/local/bin/wine64-box" "$root/usr/local/bin/wine64-box"
+    check "v1.2.9 wine-u2604 matches payload" cmp -s "$P_ROOT/usr/local/bin/wine-u2604" "$root/usr/local/bin/wine-u2604"
+    check "v1.2.9 steam-panvk matches payload" cmp -s "$P_ROOT/usr/local/bin/steam-panvk" "$root/usr/local/bin/steam-panvk"
+    check "v1.2.9 u2604-install-steam matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/u2604-install-steam" "$root/usr/local/bin/u2604-install-steam"
+    check "v1.2.9 u2604-gpu-diag matches payload" \
+        cmp -s "$P_ROOT/usr/local/bin/u2604-gpu-diag" "$root/usr/local/bin/u2604-gpu-diag"
+    check_contains "v1.2.9 container.config.template has numeric memory_limit" \
+        "$root/usr/local/share/u2604/container.config.template" "memory_limit=8589934592"
+    if [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
+        check "v1.2.9 old VA-API driver backed up" \
+            cmp -s "$pre_dir/$vaapi_drv" "$payload_only/pre/$vaapi_drv"
+        check "v1.2.9 old render shim backed up" \
+            cmp -s "$pre_dir/$vaapi_shim" "$payload_only/pre/$vaapi_shim"
+    fi
+
     # v1.2.6 Electron wrapper/autowrap + APT hook + systemd.path units
     local er_rel="usr/local/bin/u2604-electron-run"
     local ew_rel="usr/local/bin/u2604-electron-autowrap"
     local apt_rel="etc/apt/apt.conf.d/99-u2604-electron-autowrap"
     local sys_path="etc/systemd/system/u2604-electron-autowrap.path"
     local user_path="home/ubuntu/.config/systemd/user/u2604-electron-autowrap.path"
-    check "u2604-electron-run updated from v1.2.8 payload" cmp -s "$P_ROOT/$er_rel" "$root/$er_rel"
+    check "u2604-electron-run updated from v1.2.9 payload" cmp -s "$P_ROOT/$er_rel" "$root/$er_rel"
     check "u2604-electron-run mode 0755" test "$(stat -c '%a' "$root/$er_rel")" = "755"
     check "u2604-electron-autowrap installed identically" cmp -s "$P_ROOT/$ew_rel" "$root/$ew_rel"
     check "u2604-electron-autowrap mode 0755" test "$(stat -c '%a' "$root/$ew_rel")" = "755"
@@ -444,7 +531,7 @@ verify_full_apply() {
         test -L "$root/home/ubuntu/.config/systemd/user/default.target.wants/u2604-electron-autowrap.path"
 
     # Stamp
-    check_contains "stamp VERSION=1.2.8" "$root/etc/u2604-release" "VERSION=1.2.8"
+    check_contains "stamp VERSION=1.2.9" "$root/etc/u2604-release" "VERSION=1.2.9"
     check_contains "stamp UPGRADED_FROM=$version" "$root/etc/u2604-release" "UPGRADED_FROM=$version"
     check_contains "stamp has timestamp" "$root/etc/u2604-release" "UPGRADED_AT="
 
@@ -464,8 +551,8 @@ verify_full_apply() {
     # User extensions
     for uuid in "clock-left@u2604" "snappy-swipe@u2604"; do
         check "old user extension $uuid removed from user dir" test ! -e "$root/home/ubuntu/.local/share/gnome-shell/extensions/$uuid"
-        check "old user extension $uuid backed up as .bak-pre-v128" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v128"
-        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v128/extension.js"
+        check "old user extension $uuid backed up as .bak-pre-v129" test -d "$payload_only/user-extensions/${uuid}.bak-pre-v129"
+        check "old user extension $uuid backup content intact" cmp -s "$pre_dir/home/ubuntu/.local/share/gnome-shell/extensions/$uuid/extension.js" "$payload_only/user-extensions/${uuid}.bak-pre-v129/extension.js"
         check "system extension $uuid installed with latest extension.js" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/$uuid/extension.js" "$root/usr/share/gnome-shell/extensions/$uuid/extension.js"
     done
     check "system extension capslock-led@u2604 installed" cmp -s "$P_ROOT/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js" "$root/usr/share/gnome-shell/extensions/capslock-led@u2604/extension.js"
@@ -515,7 +602,7 @@ test_version() {
     # --status
     check "status exits 0" run_upgrader "$out" --status --root "$root"
     check_contains "status detects $version" "$out" "Detected       : $version"
-    check_contains "status reports target v1.2.8" "$out" "Target         : v1.2.8"
+    check_contains "status reports target v1.2.9" "$out" "Target         : v1.2.9"
 
     # --dry-run
     check "dry-run exits 0" run_upgrader "$out" --dry-run --root "$root"
@@ -525,13 +612,17 @@ test_version() {
     check_contains "dry-run mentions T59 clutter lib" "$out" "libmutter-clutter-18.so.0.0.0"
     check_contains "dry-run mentions T74 VA-API" "$out" "T74 Phase 2 VA-API"
     check_contains "dry-run mentions electron-autowrap" "$out" "u2604-electron-autowrap"
+    check_contains "dry-run mentions v1.2.9 Native Panfrost GL 4.6 default" "$out" "Native Panfrost GL 4.6 default desktop"
+    check_contains "dry-run mentions v1.2.9 OBS wrappers" "$out" "OBS VA-API wrappers /usr/local/bin/u2604-obs + /usr/local/bin/obs"
+    check_contains "dry-run mentions v1.2.9 VA-API encode driver" "$out" "updated T86 Part 4 VA-API encode driver"
+    check_contains "dry-run mentions v1.2.9 desktop conf migration" "$out" "migrate /etc/ubuntu2604-desktop.conf GPU_STACK=panvk -> panfrost"
     check_contains "dry-run offline perf-trim skipped" "$out" "offline root"
     run_upgrader "$out2" --dry-run --root "$root" --skip-perf-trim --skip-ux-polish
     check_contains "dry-run --skip-ux-polish honored" "$out2" "skip u2604-tablet-ux-polish.sh"
     check_contains "dry-run --skip-perf-trim honored" "$out2" "skip u2604-perf-trim.sh"
     snapshot_tree "$root" "$snap_after" "" 1
     check "status + dry-run caused 0 rootfs mutations" cmp -s "$snap_before" "$snap_after"
-    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v128"
+    check "dry-run did not create backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v129"
 
     # --apply
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
@@ -539,16 +630,16 @@ test_version() {
 
     # --status after upgrade
     check "status after apply exits 0" run_upgrader "$out" --status --root "$root"
-    check_contains "status detects v1.2.8 after apply" "$out" "Detected       : v1.2.8"
+    check_contains "status detects v1.2.9 after apply" "$out" "Detected       : v1.2.9"
     check_contains "status reports backup applied" "$out" "state=applied"
 
     # idempotent second apply -> backup not clobbered
-    local backup="$root/var/backups/u2604-upgrade-pre-v128"
+    local backup="$root/var/backups/u2604-upgrade-pre-v129"
     local backup_snap1="$TMP_ROOT/backup-snap1-$version"
     local backup_snap2="$TMP_ROOT/backup-snap2-$version"
     snapshot_tree "$backup" "$backup_snap1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.8"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.9"
     snapshot_tree "$backup" "$backup_snap2" "" 0
     check "second apply preserved backup untouched" cmp -s "$backup_snap1" "$backup_snap2"
     check "second apply preserved sentinel shadow" cmp -s "$ref/etc/shadow" "$root/etc/shadow"
@@ -571,15 +662,19 @@ test_version() {
         check "rollback restored v1.2.5 release stamp" grep -q '^VERSION=1.2.5$' "$root/etc/u2604-release"
     elif [ "$version" = "v1.2.6" ]; then
         check "rollback restored v1.2.6 release stamp" grep -q '^VERSION=1.2.6$' "$root/etc/u2604-release"
+    elif [ "$version" = "v1.2.7" ]; then
+        check "rollback restored v1.2.7 release stamp" grep -q '^VERSION=1.2.7$' "$root/etc/u2604-release"
+    elif [ "$version" = "v1.2.8" ]; then
+        check "rollback restored v1.2.8 release stamp" grep -q '^VERSION=1.2.8$' "$root/etc/u2604-release"
     else
         check "rollback removed release stamp" test ! -e "$root/etc/u2604-release"
     fi
-    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+    if [ "$version" = "v1.2.2" ] || [ "$version" = "v1.2.3" ] || [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
         check "rollback kept pre-existing ftun netns systemd generator" test -x "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     else
         check "rollback removed ftun netns systemd generator" test ! -e "$root/usr/local/lib/systemd/system-generators/u2604-ftun-netns-guard"
     fi
-    if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ]; then
+    if [ "$version" = "v1.2.4" ] || [ "$version" = "v1.2.5" ] || [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
         check "rollback kept pre-existing 30-self-heal.conf" test -f "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
     else
         check "rollback removed newly added 30-self-heal.conf" test ! -e "$root/etc/systemd/system/desktop-session.service.d/30-self-heal.conf"
@@ -591,6 +686,20 @@ test_version() {
     check "rollback restored clutter original" cmp -s "$ref/$CLUTTER_REL" "$root/$CLUTTER_REL"
     check "rollback restored old panvk lib marker" test -f "$root/opt/u2604-panvk/lib/old-lib-marker.txt"
     check "rollback removed /opt/u2604-panvk/backup dir" test ! -e "$root/opt/u2604-panvk/backup"
+    check_contains "rollback restored prior GPU_STACK=panvk" "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panvk"
+    check_contains "rollback restored DESKTOP_SESSION=gnome" "$root/etc/ubuntu2604-desktop.conf" "DESKTOP_SESSION=gnome"
+    check "rollback removed u2604-obs" test ! -e "$root/usr/local/bin/u2604-obs"
+    check "rollback removed obs entry point" test ! -e "$root/usr/local/bin/obs"
+    check "rollback removed new /usr/lib render shim" \
+        test ! -e "$root/usr/lib/aarch64-linux-gnu/libu2604_dri_render.so"
+    check_contains "rollback restored old /usr/bin/Xwayland" "$root/usr/bin/Xwayland" "old Xwayland wrapper (shm-only)"
+    check_contains "rollback restored old u2604-gpu-diag" "$root/usr/local/bin/u2604-gpu-diag" "old-u2604-gpu-diag"
+    if [ "$version" = "v1.2.6" ] || [ "$version" = "v1.2.7" ] || [ "$version" = "v1.2.8" ]; then
+        check "rollback restored old VA-API driver marker" \
+            grep -q "OLD_${version}_DRV_VIDEO_MARKER" "$root/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so"
+        check "rollback restored old render shim marker" \
+            grep -q "OLD_${version}_RENDER_SHIM_MARKER" "$root/usr/local/lib/libu2604_dri_render.so"
+    fi
     if [ "$version" = "v1.2.5" ]; then
         check "rollback restored legacy v125 stray .bak" \
             test -f "$root/usr/lib/aarch64-linux-gnu/libmutter-18.so.0.0.0.bak-pre-v125"
@@ -626,12 +735,12 @@ test_guard_and_userns() {
     check_contains "guard warning printed for mutter 51.x" "$out" "skipping guarded"
     check "libmutter target untouched when guard fails" test "$old_mutter_sha" = "$(sha_of "$root/$MUTTER_REL")"
     check "clutter target untouched when guard fails" test "$old_clutter_sha" = "$(sha_of "$root/$CLUTTER_REL")"
-    check "no .bak-pre-v128 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v128"
-    check "no libmutter backup created when guard fails" test ! -e "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v128"
+    check "no .bak-pre-v129 created when guard fails" test ! -e "$root/$MUTTER_REL.bak-pre-v129"
+    check "no libmutter backup created when guard fails" test ! -e "$root/opt/u2604-panvk/backup/libmutter-18.so.0.0.0.pre-v129"
     check "userns drop-in removed when probe OK" test ! -e "$root/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
-    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v128/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
+    check "userns drop-in backed up" test -f "$root/var/backups/u2604-upgrade-pre-v129/legacy/etc/systemd/system/dbus-org.freedesktop.timesync1.service.d/99-ds-no-exec-directory-idmap.conf"
     check "userns tmpfiles removed when probe OK" test ! -e "$root/etc/tmpfiles.d/droidspaces-exec-directories.conf"
-    check_contains "stamp still v1.2.6 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.8"
+    check_contains "stamp still v1.2.9 despite guarded libmutter skip" "$root/etc/u2604-release" "VERSION=1.2.9"
 
     check "rollback after guard/probe test exits 0" bash "$UPGRADER" --rollback --root "$root" >"$out" 2>&1
     local post="$TMP_ROOT/post-guard"
@@ -654,15 +763,15 @@ test_self_heal_replace_and_rollback() {
 
     check "dry-run plans 30-self-heal.conf" bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq '30-self-heal.conf'"
     check "apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check "30-self-heal.conf updated to v1.2.8 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
+    check "30-self-heal.conf updated to v1.2.9 payload" cmp -s "$P_ROOT/$sh_rel" "$root/$sh_rel"
     check "30-self-heal.conf mode normalized to 0644" test "$(stat -c '%a' "$root/$sh_rel")" = "644"
-    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v128/pre/$sh_rel"
-    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v128/pre/$sh_rel" "Restart=on-failure"
+    check "pre-existing 30-self-heal.conf backed up" test -f "$root/var/backups/u2604-upgrade-pre-v129/pre/$sh_rel"
+    check_contains "backup retains old Restart=on-failure" "$root/var/backups/u2604-upgrade-pre-v129/pre/$sh_rel" "Restart=on-failure"
 
     local b1="$TMP_ROOT/sh-b1" b2="$TMP_ROOT/sh-b2"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v128" "$b1" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v129" "$b1" "" 0
     check "second apply idempotent" run_upgrader "$out" --apply --root "$root"
-    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v128" "$b2" "" 0
+    snapshot_tree "$root/var/backups/u2604-upgrade-pre-v129" "$b2" "" 0
     check "second apply keeps backup intact" cmp -s "$b1" "$b2"
 
     check "rollback exits 0" run_upgrader "$out" --rollback --root "$root"
@@ -707,7 +816,7 @@ EOF
     check_contains "user drop-in kept custom keepalive 2500" "$root/$gs_usr" "Environment=ANLAND_IDLE_KEEPALIVE_MS=2500"
     check "user drop-in mode 0644" test "$(stat -c '%a' "$root/$gs_usr")" = "644"
 
-    local backup="$root/var/backups/u2604-upgrade-pre-v128"
+    local backup="$root/var/backups/u2604-upgrade-pre-v129"
     check "system drop-in old file backed up" test -f "$backup/pre/$gs_sys"
     check_contains "system drop-in backup has old 131072" "$backup/pre/$gs_sys" "MALLOC_TRIM_THRESHOLD_=131072"
     check "user drop-in old file backed up" test -f "$backup/pre/$gs_usr"
@@ -716,7 +825,7 @@ EOF
     local b1="$TMP_ROOT/t60-b1" b2="$TMP_ROOT/t60-b2"
     snapshot_tree "$backup" "$b1" "" 0
     check "second apply exits 0" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.8"
+    check_contains "second apply reports already upgraded" "$out" "already upgraded to v1.2.9"
     snapshot_tree "$backup" "$b2" "" 0
     check "second apply keeps backup intact" cmp -s "$b1" "$b2"
 
@@ -796,15 +905,15 @@ EOF
     check "dry-run exits 0 (sdcard symlink)" run_upgrader "$out" --dry-run --root "$root"
     check_contains "dry-run plans sdcard mount removal" "$out" "remove obsolete /$unit"
     check "dry-run kept sdcard mount unit" test -f "$root/$unit"
-    check "dry-run did not create sdcard backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v128"
+    check "dry-run did not create sdcard backup dir" test ! -e "$root/var/backups/u2604-upgrade-pre-v129"
     check "apply exits 0 (sdcard symlink)" run_upgrader "$out" --apply --root "$root"
     check "sdcard mount unit removed" test ! -e "$root/$unit"
     check "sdcard mount wants symlink removed" test ! -L "$root/$wants"
     check "sdcard symlink preserved" test "$(readlink -- "$root/home/ubuntu/sdcard")" = "/mnt/android-storage"
-    check "sdcard mount unit backed up" test -f "$root/var/backups/u2604-upgrade-pre-v128/pre/$unit"
-    check "sdcard mount wants symlink backed up" test -L "$root/var/backups/u2604-upgrade-pre-v128/pre/$wants"
+    check "sdcard mount unit backed up" test -f "$root/var/backups/u2604-upgrade-pre-v129/pre/$unit"
+    check "sdcard mount wants symlink backed up" test -L "$root/var/backups/u2604-upgrade-pre-v129/pre/$wants"
     check "second apply exits 0 (sdcard symlink)" run_upgrader "$out" --apply --root "$root"
-    check_contains "second apply reports already upgraded (sdcard)" "$out" "already upgraded to v1.2.8"
+    check_contains "second apply reports already upgraded (sdcard)" "$out" "already upgraded to v1.2.9"
     check "rollback exits 0 (sdcard symlink)" run_upgrader "$out" --rollback --root "$root"
     local post="$TMP_ROOT/post-sdcard"
     snapshot_tree "$root" "$post" "var/backups" 0
@@ -828,6 +937,150 @@ EOF
     check "rollback restores exact pre tree (sdcard directory)" cmp -s "$pre2" "$post2"
 }
 
+test_desktop_conf_migration_variants() {
+    local root pre post out
+    case_begin "v1.2.9 desktop conf migration variants (niri / bridge / already panfrost / missing / commented)"
+
+    root="$TMP_ROOT/mock-conf-niri"
+    pre="$TMP_ROOT/pre-conf-niri"
+    out="$TMP_ROOT/out-conf-niri.txt"
+    make_mock "$root" "v1.2.8"
+    cat > "$root/etc/ubuntu2604-desktop.conf" <<'EOF'
+# user comment preserved
+DESKTOP_SESSION=niri
+GPU_STACK=panvk
+CUSTOM_KEY=keep-me
+EOF
+    chmod 0640 "$root/etc/ubuntu2604-desktop.conf"
+    snapshot_tree "$root" "$pre" "" 0
+    check "desktop-conf niri: dry-run plans migration" \
+        bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq 'migrate /etc/ubuntu2604-desktop.conf GPU_STACK=panvk -> panfrost (preserve DESKTOP_SESSION=niri'"
+    check "desktop-conf niri: apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check_contains "desktop-conf niri: DESKTOP_SESSION=niri preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "DESKTOP_SESSION=niri"
+    check_contains "desktop-conf niri: GPU_STACK=panfrost written" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check_not_contains "desktop-conf niri: old GPU_STACK=panvk replaced" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panvk"
+    check_contains "desktop-conf niri: comment preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "# user comment preserved"
+    check_contains "desktop-conf niri: custom key preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "CUSTOM_KEY=keep-me"
+    check "desktop-conf niri: mode preserved 0640" \
+        test "$(stat -c '%a' "$root/etc/ubuntu2604-desktop.conf")" = "640"
+    check_contains "desktop-conf niri: backup retains GPU_STACK=panvk" \
+        "$root/var/backups/u2604-upgrade-pre-v129/pre/etc/ubuntu2604-desktop.conf" "GPU_STACK=panvk"
+    check "desktop-conf niri: rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    post="$TMP_ROOT/post-conf-niri"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "desktop-conf niri: rollback exact pre tree" cmp -s "$pre" "$post"
+
+    root="$TMP_ROOT/mock-conf-bridge"
+    pre="$TMP_ROOT/pre-conf-bridge"
+    out="$TMP_ROOT/out-conf-bridge.txt"
+    make_mock "$root" "v1.2.8"
+    printf 'DESKTOP_SESSION=gnome\nGPU_STACK=bridge\n' > "$root/etc/ubuntu2604-desktop.conf"
+    snapshot_tree "$root" "$pre" "" 0
+    check "desktop-conf bridge: apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check_contains "desktop-conf bridge: explicit bridge preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=bridge"
+    check_not_contains "desktop-conf bridge: not rewritten to panfrost" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check "desktop-conf bridge: not backed up (not modified)" \
+        test ! -e "$root/var/backups/u2604-upgrade-pre-v129/pre/etc/ubuntu2604-desktop.conf"
+    check "desktop-conf bridge: rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    post="$TMP_ROOT/post-conf-bridge"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "desktop-conf bridge: rollback exact pre tree" cmp -s "$pre" "$post"
+
+    root="$TMP_ROOT/mock-conf-pf"
+    pre="$TMP_ROOT/pre-conf-pf"
+    out="$TMP_ROOT/out-conf-pf.txt"
+    make_mock "$root" "v1.2.8"
+    printf 'DESKTOP_SESSION=niri\nGPU_STACK=panfrost\n' > "$root/etc/ubuntu2604-desktop.conf"
+    cp -a "$root/etc/ubuntu2604-desktop.conf" "$TMP_ROOT/conf-pf-original"
+    snapshot_tree "$root" "$pre" "" 0
+    check "desktop-conf already-panfrost: dry-run exits 0" run_upgrader "$out" --dry-run --root "$root"
+    check_not_contains "desktop-conf already-panfrost: no migration plan line" "$out" "migrate /etc/ubuntu2604-desktop.conf"
+    check "desktop-conf already-panfrost: apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check "desktop-conf already-panfrost: file untouched" \
+        cmp -s "$TMP_ROOT/conf-pf-original" "$root/etc/ubuntu2604-desktop.conf"
+    check "desktop-conf already-panfrost: not backed up" \
+        test ! -e "$root/var/backups/u2604-upgrade-pre-v129/pre/etc/ubuntu2604-desktop.conf"
+    check "desktop-conf already-panfrost: rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    post="$TMP_ROOT/post-conf-pf"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "desktop-conf already-panfrost: rollback exact pre tree" cmp -s "$pre" "$post"
+
+    root="$TMP_ROOT/mock-conf-missing"
+    pre="$TMP_ROOT/pre-conf-missing"
+    out="$TMP_ROOT/out-conf-missing.txt"
+    make_mock "$root" "v1.2.8"
+    rm -f "$root/etc/ubuntu2604-desktop.conf"
+    snapshot_tree "$root" "$pre" "" 0
+    check "desktop-conf missing: dry-run plans install" \
+        bash -c "bash '$UPGRADER' --dry-run --root '$root' | grep -Fq 'install /etc/ubuntu2604-desktop.conf (default GPU_STACK=panfrost'"
+    check "desktop-conf missing: apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check "desktop-conf missing: installed payload default" \
+        cmp -s "$P_ROOT/etc/ubuntu2604-desktop.conf" "$root/etc/ubuntu2604-desktop.conf"
+    check_contains "desktop-conf missing: default panfrost" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check "desktop-conf missing: rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    post="$TMP_ROOT/post-conf-missing"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "desktop-conf missing: config removed again after rollback" \
+        test ! -e "$root/etc/ubuntu2604-desktop.conf"
+    check "desktop-conf missing: rollback exact pre tree" cmp -s "$pre" "$post"
+
+    root="$TMP_ROOT/mock-conf-commented"
+    pre="$TMP_ROOT/pre-conf-commented"
+    out="$TMP_ROOT/out-conf-commented.txt"
+    make_mock "$root" "v1.2.8"
+    cat > "$root/etc/ubuntu2604-desktop.conf" <<'EOF'
+# DESKTOP_SESSION=gnome
+DESKTOP_SESSION=niri
+# GPU_STACK=panvk
+EOF
+    snapshot_tree "$root" "$pre" "" 0
+    check "desktop-conf commented: apply exits 0" run_upgrader "$out" --apply --root "$root"
+    check_contains "desktop-conf commented: DESKTOP_SESSION=niri preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "DESKTOP_SESSION=niri"
+    check_contains "desktop-conf commented: active GPU_STACK=panfrost appended" \
+        "$root/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check_contains "desktop-conf commented: old comment preserved" \
+        "$root/etc/ubuntu2604-desktop.conf" "# GPU_STACK=panvk"
+    check "desktop-conf commented: rollback exits 0" run_upgrader "$out" --rollback --root "$root"
+    post="$TMP_ROOT/post-conf-commented"
+    snapshot_tree "$root" "$post" "var/backups" 0
+    check "desktop-conf commented: rollback exact pre tree" cmp -s "$pre" "$post"
+}
+
+test_v129_payload_contract() {
+    case_begin "v1.2.9 payload contract"
+    check "payload u2604_drv_video.so matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/usr/lib/aarch64-linux-gnu/dri/u2604_drv_video.so")" = "$EXPECTED_DRV_SHA"
+    check "payload usr/lib render shim matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/usr/lib/aarch64-linux-gnu/libu2604_dri_render.so")" = "$EXPECTED_SHIM_SHA"
+    check "payload usr/local/lib render shim matches expected SHA-256" \
+        test "$(sha_of "$P_ROOT/usr/local/lib/libu2604_dri_render.so")" = "$EXPECTED_SHIM_SHA"
+    check "payload has /usr/local/bin/u2604-obs executable" \
+        test -x "$P_ROOT/usr/local/bin/u2604-obs"
+    check "payload has /usr/local/bin/obs executable" test -x "$P_ROOT/usr/local/bin/obs"
+    check "payload has /usr/bin/Xwayland executable" test -x "$P_ROOT/usr/bin/Xwayland"
+    check_contains "payload desktop conf defaults to panfrost" \
+        "$P_ROOT/etc/ubuntu2604-desktop.conf" "GPU_STACK=panfrost"
+    check_contains "payload desktop conf keeps gnome default" \
+        "$P_ROOT/etc/ubuntu2604-desktop.conf" "DESKTOP_SESSION=gnome"
+    check_contains "payload container template has T17 memory_limit" \
+        "$P_ROOT/usr/local/share/u2604/container.config.template" "memory_limit=8589934592"
+    check_contains "payload panfrost-run prefers unified prefix" \
+        "$P_ROOT/usr/local/bin/panfrost-run" "PF_ROOT=/opt/u2604-panvk"
+    check_contains "payload opt panvk-run carries GSK_RENDERER" \
+        "$P_ROOT/opt/u2604-panvk/panvk-run" "GSK_RENDERER"
+    check_contains "payload opt panfrost-run updated to unified prefix" \
+        "$P_ROOT/opt/u2604-panfrost-exp/panfrost-run" "PF_ROOT=/opt/u2604-panvk"
+}
+
 main() {
     if [ ! -x "$UPGRADER" ]; then
         echo "upgrader not executable: $UPGRADER" >&2
@@ -845,12 +1098,20 @@ main() {
     test_version "v1.2.4"
     test_version "v1.2.5"
     test_version "v1.2.6"
+    test_version "v1.2.7"
+    test_version "v1.2.8"
     test_self_heal_replace_and_rollback
     test_guard_and_userns
     test_t60_perf_trim_dropin_update_and_rollback
     test_sdcard_mount_cleanup
+    test_desktop_conf_migration_variants
+    test_v129_payload_contract
     check_contains "upgrader invokes ldconfig" "$UPGRADER" "ldconfig"
     check_contains "upgrader uses /opt/u2604-panvk/backup" "$UPGRADER" "/opt/u2604-panvk/backup"
+    check_contains "upgrader performs desktop conf migration" "$UPGRADER" "apply_desktop_conf_migration"
+    check_contains "upgrader writes GPU_STACK=panfrost" "$UPGRADER" 'GPU_STACK=panfrost'
+    check_contains "upgrader installs OBS wrappers from payload" "$UPGRADER" "u2604-obs"
+    check_contains "upgrader installs dual render shim paths" "$UPGRADER" "/usr/lib/aarch64-linux-gnu/libu2604_dri_render.so"
     printf '\n================ SUMMARY ================\n'
     printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
     if [ "$FAIL" -gt 0 ]; then

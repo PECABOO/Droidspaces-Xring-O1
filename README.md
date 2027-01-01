@@ -10,13 +10,13 @@
 > - 发布页附带的 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img` **仅限已解锁 BL 且原厂内核严格匹配 `6.18.21-android17-5-g284297031c53-abogki553682993-4k` 的设备**。
 > - **未解锁 BL（锁 BL / 临时 Root）或不想改动 `boot` 分区的设备，绝对不要刷入 `boot.img`**（强刷会触发 AVB 校验失败、无法开机甚至变砖）；请直接保持原厂 `boot` 不动，改用免刷 `boot` 的内核模块仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM)。
 
-> **在小米平板 7 Ultra（`jinghu`，XRING O1）上完整跑通 GPU 加速 Linux 桌面容器的可复现方案**：2,786 个导出符号 CRC 零漂移的 GKI 6.18.21 内核（或免刷 `boot` 的 `v1.2.6-antibrick` LKM 路线）+ Ubuntu 26.04.1 ARM64 + GNOME 50/`mutter-anland` 120 Hz + PanVK/Zink + 三架构 Wine/DXVK + 原生 ARM64 Steam。
+> **在小米平板 7 Ultra（`jinghu`，XRING O1）上完整跑通 GPU 加速 Linux 桌面容器的可复现方案**：2,786 个导出符号 CRC 零漂移的 GKI 6.18.21 内核（或免刷 `boot` 的 `v1.3.2-antibrick` LKM 路线）+ Ubuntu 26.04.1 ARM64 + GNOME 50/`mutter-anland` 120 Hz + Native Panfrost GL 4.6 默认桌面（PanVK/Zink 可一键回退）+ 三架构 Wine/DXVK + 原生 ARM64 Steam。
 
 > [!IMPORTANT]
 > **⚠️ 开始前必读（仅此一处，全文不再重复）**
 >
 > - **默认容器账户**：`ubuntu` / `ubuntu`（`root` 已锁定，请用 `sudo`；首次登录后立即执行 `passwd`）。
-> - **锁 BL / 零分区改动优先路线**：保持原厂 `boot` 不动，通过 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.2.6-antibrick`（或 `stable-nouserns-v1.2.6`）在运行时加载 LKM，仅改 `/data`、容器 `rootfs.img` 与 `init_boot` 既有 KernelSU。可选 `boot.img`（`v1.2.1` Release）**仅限已解锁 BL 设备**；两条内核路线二选一，切勿混用，也不要混装两档 LKM 或不同版本的 CI 构件。
+> - **锁 BL / 零分区改动优先路线**：保持原厂 `boot` 不动，通过 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) `v1.3.2-antibrick` 在运行时加载 LKM，仅改 `/data`、容器 `rootfs.img` 与 `init_boot` 既有 KernelSU。可选 `boot.img`（`v1.2.1` Release）**仅限已解锁 BL 设备**；两条内核路线二选一，切勿混用，也不要混装两档 LKM 或不同版本的 CI 构件。
 > - **KernelSU `android17-6.18` 严禁混用 `kg5` / `kg6`**：XRING O1 `6.18.21` 属于 `kg5`，`kg6` 面向 `6.18.65`；错刷轻则内核 panic，重则无法开机/变砖。从 `main` 或 CI 取件前必须手动确认 `kg5`。
 > - **Anland 必须使用 `anland-consumer-compat-5.19.apk`**（[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)），原版 5.23/5.24/6.x 无法由 Droidspaces 直接拉起桌面，且会在 `xring_gralloc` 触发 `stride=0`。
 > - **风险自担**：非官方社区研究项目，与小米、玄戒/XRING、Google 及各上游均无隶属或背书关系。刷机、LKM、临时 Root、SELinux 与图形栈修改可能导致变砖、数据丢失、保修/OTA/DRM/反作弊异常；严禁在主力机操作，使用即视为接受 [`DISCLAIMER.md`](DISCLAIMER.md)。锁 BL 临时 Root 若遇启动容器秒弹回 `exit code: 0`、重启后失效或必须开启 `noseccomp` 才启动，多为提权方案本身问题，可参考[社区帖子](https://www.coolapk.com/feed/75269099)（第三方，自行甄别）。
@@ -28,14 +28,21 @@
 | 设备 | 小米平板 7 Ultra `jinghu` / `25032RP42C`，3200×2136 @ 120 Hz，密度 360 |
 | SoC / GPU | XRING O1 / Mali-G925-Immortalis MC16 r0p1，Vulkan 1.3.278，kbase r49p1（CSF） |
 | 系统 / 内核 | Android 17（SDK 37，4K 页）；GKI `6.18.21-android17-5-g284297031c53-abogki553682993-4k`（兼容 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`），**VA_BITS=39**；2,786/2,786 CRC 零漂移，286 个原厂模块正常加载 |
-| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.5 |
+| DRM / Root | 仅 `/dev/dri/card0`（226:0，无 `renderD*`）；KernelSU `ksud 3.3.1` LKM 驻留 `init_boot`；宿主模块 `u2604_mali_host` v1.2.9（`versionCode=1290`） |
 | 容器 / 桌面 | Ubuntu 26.04.1 ARM64（稀疏 ext4，systemd PID 1）；GNOME 50 + `mutter-anland` 50.1（GNOME Shell 内建 Xwayland）；legacy `niri-anland` 26.4.0 可选 |
 | 运行时 / 显示 | Droidspaces v7.4.0（兼容 v7.2.0+ 与 v7.6.0）；Anland `5.19 compat` 120 Hz 零拷贝上屏 |
-| 图形栈 | Mesa `main@cf5d55b6f4` + 6 个重基 XRING O1 MIT 补丁（`patches-kbase-20261218/`，原 `0007`/`0008` 已合入上游退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6；桌面通过 `MESA_LOADER_DRIVER_OVERRIDE=zink` + `PANFROST_KBASE_GL_DEFAULT=zink` 默认保持 PanVK+Zink）；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁 |
+| 图形栈 | Mesa `main@cf5d55b6f4` + 7 个 XRING O1 MIT 补丁（`patches-kbase-20261218/`，含 v1.2.9 `0007` 防 `TILE_RANGE_FAULT` 加固；原 `0007`/`0008` 已合入上游退休；合并 `dimensity-9300-fullstack`，同包内置 Native Panfrost GL 4.6 与 PanVK Vulkan 1.4）；桌面默认 `GPU_STACK=panfrost`（统一前缀 `/opt/u2604-panvk`，`MESA_LOADER_DRIVER_OVERRIDE=panfrost` + `GALLIUM_DRIVER=panfrost` + `GSK_RENDERER=gl`），`u2604-gpu-stack panvk` / `panvk-run` 可即时回退 PanVK+Zink；`xwayland-kbase` v1.2.0 + 2 个审计加固补丁 |
+| VA-API 视频 | 纯用户态 VA-API 1.23 驱动：T74/T86 硬件解码（H.264/HEVC/VP9 零拷贝）+ T86 Part 4 硬件编码（宿主 `u2604-vencd`，Android 17 CQP `quality` 修复，H.264/HEVC）；OBS 经 `u2604-obs`/`obs` 包装自动注入 `renderD128→card0` 垫片与 `LIBVA_DRIVER_NAME=u2604` |
 | Wine / Steam | Hangover 11.16、Box64 v0.4.5、Wine 11.23、DXVK 2.7.1（`arm64ec` / `x32` / `x64`）；原生 ARM64 Steam 在线安装器 |
-| 内存 / 屏幕 | 15.9 GB RAM + 8 GB swapfile + 16 GB zram（lzo-rle）；3200×2136 @ 120 Hz |
+| 内存 / 屏幕 | 15.9 GB RAM + 8 GB swapfile + 16 GB zram（lzo-rle）；T17 容器内存护栏：`memory_limit=8589934592`（8 GiB 硬上限）+ 宿主 `memory.high=6442450944`（6 GiB 软上限）；3200×2136 @ 120 Hz |
 
-## 核心亮点（v1.2.1 + Wave A/B/B2）
+## 核心亮点（v1.2.9）
+
+- **v1.2.9 · Native Panfrost GL 4.6 默认桌面与 OpenGL 路由**：`etc/ubuntu2604-desktop.conf` 默认改为 `GPU_STACK=panfrost`，`ubuntu2604-desktop-session` 优先统一前缀 `/opt/u2604-panvk`（旧 `/opt/u2604-panfrost-exp` 自动回退）并导出 `GALLIUM_DRIVER=panfrost` + `MESA_LOADER_DRIVER_OVERRIDE=panfrost` + `GSK_RENDERER=gl`（GTK 4.22 走 Native Panfrost GL 4.6 而非 PanVK Vulkan）；`/usr/bin/Xwayland` 对 `panvk` 与 `panfrost` 均自动启用 glamor；Wine/Box64/Steam（`wine-mali`、`wine64-box`、`wine-u2604`、`steam-panvk`、`u2604-install-steam`）把 OpenGL 路由到 Native Panfrost GL 4.6，同时 DXVK/Vulkan、Chromium、Electron 保持 PanVK Vulkan 1.4。实机 `glxinfo`/OBS 均显示 `OpenGL 4.6 (Core Profile) Mesa 26.3.0-devel`（Panfrost 适配器）且 0 `llvmpipe`/`swrast`；`u2604-gpu-stack panvk` / `panvk-run` 保留即时回退。竖屏 `2136×3200` 因 Android `com.anland.consumer` 分配 `stride=8544`（非 64 B 对齐）仍会黑屏，详见 [`docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md`](docs/KNOWN-ISSUES-AND-TROUBLESHOOTING.md)（横屏 `3200×2136` 正常，或切回 `panvk`）。
+- **v1.2.9 · T86 Part 4 VA-API 硬件编码 + OBS VA-API 包装**：宿主新增 `u2604-vencd`（由 `u2604-host-gate.sh` 随容器生命周期启停，`u2604-venc` 协议 + `AMediaCodec` `c2.xring.{avc,hevc}.encoder`），修复 Android 17 Codec2 CQ/CQP 必须携带 `quality` 且 `video-qp-average` 仅作输出键的问题（`quality=clamp(2*(51-QP),0,100)`）；容器更新 `u2604_drv_video.so`（`VAEntrypointEncSlice` + HEVC surface 尺寸）并新增 `/usr/local/bin/u2604-obs` + `/usr/local/bin/obs` 包装（自动 `LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libu2604_dri_render.so` 把 `renderD128` 重定向到 `card0` 并导出 `LIBVA_DRIVER_NAME=u2604`）。实机 `ffmpeg` CQP 实测：`h264_vaapi -qp 24/40` 实际 QP 精确 24/40、回读 PSNR **49.79/36.68 dB**；`hevc_vaapi -qp 24/40` PSNR **49.36/36.99 dB**；OBS Studio 32.1.0 通过 `u2604-obs` 在 Native Panfrost GL 4.6 上录出 H.264 1280×720@30 **239 帧 / 313 kbps** 与 HEVC **120 帧 / 325 kbps**，宿主 `u2604-vencd` 实际处理编码会话，`dmesg` 0 条 `TILE_RANGE_FAULT`/`CS_FAULT`。
+- **v1.2.9 · T17 容器内存软护栏**：`container.config.template` 与 `create-ubuntu2604.sh` 写入纯字节 `memory_limit=8589934592`（Droidspaces v7.6.0 配置解析器只接受纯字节，`memory_limit=8G` 会被忽略并告警），`u2604-host-gate.sh` 在容器启动时对 `/sys/fs/cgroup/droidspaces/ubuntu2604/memory.high` 写入 `6442450944`（6 GiB 软上限，先于硬上限触发回收），可用 `no-memcg-high` 哨兵或 `U2604_MEMCG_HIGH=0` 关闭；实机 `memory.max=8589934592`、`memory.high=6442450944`，`memory.events` 无 OOM。
+- **v1.2.9 · Mesa `0007` 防御性加固补丁**：`container/panvk/patches-kbase-20261218/0007-panfrost-defensive-tile-range-fault-hardening.patch` 在 release/NDEBUG 构建下加固 `panfrost_batch_union_scissor()`、`panfrost_batch_to_fb_info()`、`emit_fragment_job()` 与 `panfrost_draw_fullscreen()`，防止空/反向 batch 边界或 `KHR_partial_update` 损坏区域触发 `BBOX_MIN > BBOX_MAX` 导致的 `TILE_RANGE_FAULT`（`CS_FAULT 0x59`）；v1.2.9 发布载荷沿用现有 6 补丁 Mesa 二进制，补丁供后续重建合入。
+- **v1.2.9 · 宿主一键模块与无损原地升级**：`u2604-host-oneclick-1.2.9.zip`（`u2604_mali_host` `version=v1.2.9` / `versionCode=1290`，新增 `persist/u2604-vencd`、更新 `u2604-host-gate.sh`/`customize.sh`/`service.sh`）；容器升级包 `u2604-upgrade-v1.1.0-v1.2.8-to-v1.2.9.tar.xz` + `u2604-upgrade-to-v129.sh` 支持 `v1.1.0`–`v1.2.8` 无损升级（原子替换 `u2604_drv_video.so`、双路径 `libu2604_dri_render.so`、`/usr/bin/Xwayland`、`u2604-obs`/`obs` 与全部 GPU 包装脚本；安全迁移 `/etc/ubuntu2604-desktop.conf` 至 `GPU_STACK=panfrost` 并保留用户 `DESKTOP_SESSION`，备份可 `--rollback` 逐字节还原）。
 
 - **零空转宿主门控 `u2604-host-gate.sh`**：容器停止时宿主只常驻门控（零 fork builtin 每 3 s 检查 pidfile + `/proc/<pid>`），零 uinput 残留；容器启动 ≤3 s 内按序拉起全部守护，停止时连续两次确认后按精确 pidfile + cmdline 优雅回收；`always-on` 哨兵可回退旧版常驻。
 - **性能裁剪 `u2604-perf-trim.sh`**：可快照回滚的 RAM / CPU / GPU 裁剪；真机空闲 10 s 采样 PSS **816.16 → 451.88 MiB（-44.6%）**、空闲 CPU **89.49% → 2.50%（-97.2%）**、wakeups **-93.0%**，保留 Polkit/sudo、PipeWire 48 kHz、键鼠桥与 USB 直通；配套只读采样器 `u2604-perf-profile.sh`。
@@ -53,7 +60,7 @@
 
 **第 1 步 · 选内核路线 + 安装客户端 App**
 
-- **路线 A（推荐，锁 BL / 零分区刷写）**：在 KernelSU 安装姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) 的 [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)（增强档，`USER_NS`/`bwrap` 补齐，`droidspaces check` 35/35）或 `stable-nouserns-v1.2.6`（无 `USER_NS` 稳定档，34/35），详见 [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md)。
+- **路线 A（推荐，锁 BL / 零分区刷写）**：在 KernelSU 安装姊妹仓库 [`PECABOO/XringO1-Droidspaces-LKM`](https://github.com/PECABOO/XringO1-Droidspaces-LKM) 的 [`v1.3.2-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.3.2-antibrick)（增强档，真 `USER_NS`/`bwrap`，`droidspaces check` 36/36），详见 [`docs/no-flash-boot-lkm-guide.md`](docs/no-flash-boot-lkm-guide.md)。
 - **路线 B（已解锁 BL）**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载 `boot-xring-o1-6.18-noksu-droidspaces-va39-gki553682993.img`，备份原厂 `boot_b` 并校验 SHA256 后刷入；`init_boot` 的 KernelSU LKM 保持不动。
 - 安装 **Droidspaces App v7.4.0+**（兼容 v7.6.0）与 **Anland 5.19 兼容版** `anland-consumer-compat-5.19.apk`，并将 `com.droidspaces.app` / `com.anland.consumer` 加入 HyperOS 电池白名单。
 
@@ -68,9 +75,9 @@ uname -r   # 期望：6.18.21-android17-5-g284297031c53-abogki553682993-4k
 
 **第 2 步 · 安装宿主模块并导入容器**
 
-- **全新安装**：从 [`v1.2.1` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.1) 下载全量 rootfs `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.5` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.5) 下载最新宿主模块 `u2604-host-oneclick-1.2.5.zip`（含 `ftun.ko` 防护、v1.2.4 显示卡死/重连加固与 v1.2.5 T57–T62 120 Hz 调度/内存优化 + `kbd-grabd` `uid 1000` 热修），在 KernelSU 安装并重启（仓库 `module.prop` 为 `v1.2.5` / `versionCode=1250`）。
-- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` / `v1.2.4` 用户**：运行 `u2604-upgrade-to-v125.sh` 就地无损升级（不重下 rootfs、不刷分区，保留现有配置并升级 6 补丁加固 `libmutter-18.so.0.0.0`、安装 `30-self-heal.conf` 与 `u2604-ftun-netns-guard`、自动刷新 T60 `99-perf-trim.conf` 与 `u2604-touchpad-bridge.service` `Nice=-5`；升级包 `u2604-upgrade-v1.1.0-v1.2.4-to-v1.2.5.tar.xz` 见 `v1.2.5` Release，完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
-- 用 Droidspaces App **Import rootfs** 导入 `ubuntu2604-xring-o1-panvk-public-rootfs-v1.2.1.tar.xz`（**务必在导入界面手动把 Sparse Image 大小从默认 `8 GB` 调大到 ≥ 16 GB，推荐 `64 GB`**——解压后约 ~9.7 GiB，默认 8 GB 会报 `tar: write error: No space left on device`；稀疏镜像按实际写入占用），再应用 `container.config.template`（保持 `unprivileged=0`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
+- **全新安装**：完整基线 rootfs 镜像继续沿用 **`v1.2.6`** Release（不重打包 rootfs）：从其 Release 下载全量基线 rootfs 镜像、`container.config.template` 与 `SHA256SUMS` 并校验；再从 [`v1.2.9` Release](https://github.com/PECABOO/Droidspaces-Xring-O1/releases/tag/v1.2.9) 下载最新宿主模块 `u2604-host-oneclick-1.2.9.zip`（含 `u2604-vencd` 硬件编码桥、T17 memcg 软护栏与更新后的 `u2604-host-gate.sh`/`customize.sh`/`service.sh`）与容器升级包 `u2604-upgrade-v1.1.0-v1.2.8-to-v1.2.9.tar.xz`，在 KernelSU 安装宿主模块并重启（仓库 `module.prop` 为 `v1.2.9` / `versionCode=1290`），再按下面“已有版本用户”步骤在容器内运行 `u2604-upgrade-to-v129.sh --apply`。
+- **已有 `v1.1.0` / `v1.2.0` / `v1.2.1` / `v1.2.2` / `v1.2.3` / `v1.2.4` / `v1.2.5` / `v1.2.6` / `v1.2.7` / `v1.2.8` 用户**：解压 `u2604-upgrade-v1.1.0-v1.2.8-to-v1.2.9.tar.xz` 后运行 `sudo bash u2604-upgrade-to-v129.sh --dry-run` / `--apply` 即可就地无损升级（不重下 rootfs、不刷分区；原子更新 `u2604_drv_video.so`、双路径 `libu2604_dri_render.so`、`/usr/bin/Xwayland`、`u2604-obs`/`obs` 与全部 Native Panfrost 默认路由脚本；安全将 `etc/ubuntu2604-desktop.conf` 从 `GPU_STACK=panvk` 迁移到 `panfrost` 并保留用户 `DESKTOP_SESSION`，`--rollback` 逐字节还原；完整步骤见 [`container/upgrade/README-UPGRADE.md`](container/upgrade/README-UPGRADE.md)）。只想修复随机重启的用户也可单独安装通用的 `xring-o1-ftun-fix-ksu-v1.0.zip`（KernelSU 模块）。
+- 用 Droidspaces App **Import rootfs** 导入 `v1.2.6` Release 的全量基线 rootfs 镜像（**务必在导入界面手动把 Sparse Image 大小从默认 `8 GB` 调大到 ≥ 16 GB，推荐 `64 GB`**——解压后约 ~9.7 GiB，默认 8 GB 会报 `tar: write error: No space left on device`；稀疏镜像按实际写入占用），再应用 `container.config.template`（保持 `unprivileged=0`，并写入 `memory_limit=8589934592`）；手动 CLI 导入与脱敏清单见 [`docs/README-IMPORT.md`](docs/README-IMPORT.md)。
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -79,7 +86,7 @@ su -c 'sh /data/adb/u2604-mali-host/tools/u2604-v760-host-preflight.sh'
 
 **第 3 步 · 启动桌面并进行预检/优化**
 
-在 Droidspaces App 启动 `ubuntu2604`，打开 Anland App 即可进入 **120 Hz GNOME 50 + PanVK** 桌面。
+在 Droidspaces App 启动 `ubuntu2604`，打开 Anland App 即可进入 **120 Hz GNOME 50 + Native Panfrost GL 4.6** 默认桌面（`GPU_STACK=panfrost`；如遇竖屏或应用兼容问题，可在容器内执行 `sudo u2604-gpu-stack panvk` 切回 PanVK+Zink，或 `u2604-gpu-stack panvk` 后重启桌面会话）。
 
 ```bash
 droidspaces --name=ubuntu2604 run -- u2604-gpu-stack status
@@ -125,7 +132,7 @@ bash repro/dmabuf-test/run.sh && python3 repro/panvk/kbase-ioctl-fix.py <so> --c
 ├── README.md / README.en.md        # 中文主文档 / English mirror
 ├── LICENSES.md / ACKNOWLEDGEMENTS.md / DISCLAIMER.md / LICENSE
 ├── kernel/                         # 解锁 BL 直刷内核：kABI 补丁、CRC 闸门、重打包
-├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.5、v7.6 兼容
+├── host/                           # 宿主安装、容器创建、快照、KSU 模块 v1.2.9、v7.6 兼容
 ├── container/                      # GPU/Mesa、mutter-anland、xwayland、键鼠、功耗、perf-trim、Wine、Steam
 ├── docs/                           # 论证/报告、导入指南、LKM 指南、已知问题、维护指南、guides/
 ├── repro/                          # dma-buf 与 PanVK 复现实验

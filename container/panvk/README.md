@@ -8,21 +8,21 @@
 
 | 路径 | 说明 |
 |---|---|
-| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.7 新基线**（`Alhkxsj/mesa` `main@cf5d55b6f4` + 3 个重基 MIT 补丁 + 3 个 clean-room PanVK 补丁；原 `0007`/`0008` 与 `kbase-20261208` 的 12 个补丁中 9 个已合入上游并退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6） |
+| [`patches-kbase-20261218/`](patches-kbase-20261218/) | **v1.2.7 新基线 + v1.2.9 加固**（`Alhkxsj/mesa` `main@cf5d55b6f4` + 7 个 MIT 补丁：3 个重基补丁 + 0004/0005/0006 clean-room PanVK 补丁 + 0007 Panfrost 防 `TILE_RANGE_FAULT` 加固；原 `0007`/`0008` 与 `kbase-20261208` 的 12 个补丁中 9 个已合入上游并退休；合并 `dimensity-9300-fullstack`，同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6） |
 | [`patches-kbase-20261208/`](patches-kbase-20261208/) | v1.2.0 统一基线（`Alhkxsj/mesa` `main` @ `kbase-20261208` / `d7d33b99` + XRING O1 PanVK/Native Panfrost P0+P1 共 12 个 MIT 补丁） |
 | [`patches/`](patches/) | v1.1.0 早期参考补丁（5 个 MIT 补丁，保留供对照） |
 | [`u2604-gpu-stack`](u2604-gpu-stack) | 容器内 GPU 栈切换命令（`status` / `panvk` / `panfrost` / `bridge`） |
-| [`panvk-run`](panvk-run) | 隔离运行包装：PanVK + Zink/kopper 栈（`/opt/u2604-panvk`） |
-| [`panfrost-run`](panfrost-run) | 隔离运行包装：Native Gallium Panfrost（GL/GLES 直驱 `/dev/mali0`）+ PanVK（Vulkan） |
+| [`panvk-run`](panvk-run) | 隔离运行包装：PanVK Vulkan 1.4 + Zink/kopper 栈（`/opt/u2604-panvk`） |
+| [`panfrost-run`](panfrost-run) | 隔离运行包装：Native Gallium Panfrost（GL 4.6，优先统一前缀 `/opt/u2604-panvk`，旧 `/opt/u2604-panfrost-exp` 回退）+ PanVK（Vulkan） |
 
 ---
 
-## 零、`main@cf5d55b6f4` 6 补丁系列（`patches-kbase-20261218/`，v1.2.7+）
+## 零、`main@cf5d55b6f4` 7 补丁系列（`patches-kbase-20261218/`，v1.2.7+ / v1.2.9+）
 
 上游 [`Alhkxsj/mesa`](https://github.com/Alhkxsj/mesa) 的 `main` 已推进到
 `cf5d55b6f4`（合并 `dimensity-9300-fullstack`；同包内置 PanVK+Zink GL 4.6 与 Native Panfrost GL 4.6，`loader_kbase_prefer_panfrost()` 默认已改为原生 Panfrost）。桌面默认配置 `GPU_STACK=panfrost`（`MESA_LOADER_DRIVER_OVERRIDE=panfrost` + `GALLIUM_DRIVER=panfrost` + `PANFROST_KBASE_GL_DEFAULT=panfrost`，GTK4 通过 `GSK_RENDERER=gl` 走 Native Panfrost GL 4.6），同时保留 `GPU_STACK=panvk`（PanVK+Zink）与 `panvk-run` 作为即时回退；Vulkan 始终走 PanVK Vulkan 1.4。
 对比 `d7d33b99..cf5d55b6f4` 后确认：**`patches-kbase-20261208/` 的 12 个补丁中
-有 9 个已合入 / 被上游等价实现覆盖**，且原 `0007`（tiler heap drain）与 `0008`（`PANVK_KBASE_DIAG_CSF`）亦已正式合入上游主线并退休。因此新基线保留 6 个重基后的干净 MIT 补丁（`0001`–`0003` 重基补丁 + `0004`–`0006` clean-room PanVK 修正补丁）：
+有 9 个已合入 / 被上游等价实现覆盖**，且原 `0007`（tiler heap drain）与 `0008`（`PANVK_KBASE_DIAG_CSF`）亦已正式合入上游主线并退休。因此新基线保留 6 个重基后的干净 MIT 补丁（`0001`–`0003` 重基补丁 + `0004`–`0006` clean-room PanVK 修正补丁）；v1.2.9 追加第 7 个 clean-room 加固补丁 `0007-panfrost-defensive-tile-range-fault-hardening.patch`（面向 release/NDEBUG 构建，防止空/反向 batch 边界或 `KHR_partial_update` 损坏区域编程 `BBOX_MIN > BBOX_MAX` 触发 `TILE_RANGE_FAULT (CS_FAULT 0x59)`，并为 fullscreen blitter 路径补上全裁剪 scissor 早退）：
 
 | 补丁 | 对应旧补丁 | 说明 |
 |---|---|---|
@@ -32,9 +32,12 @@
 | `0004-panvk-emit-fragment-job-for-resolve-only-empty-rende.patch` | — | `CmdEndRendering2KHR` 将活动的 tile-internal resolve 目标视为需要 FBD/fragment job，修复仅 resolve 的空 render pass 不发射 fragment job |
 | `0005-panvk-kbase-gate-VK_EXT_multisampled_render_to_singl.patch` | — | 以 `PANVK_KBASE_MSRTSS`（默认 Android 开、非 Android 关，`=1/0` 覆盖）在 `apiVersion1.4` 上同时门控 `VK_EXT_multisampled_render_to_single_sampled` 扩展与 `multisampledRenderToSingleSampled` 特性，并补齐能力单测 |
 | `0006-panvk-kbase-add-PANVK_KBASE_WLS_PAD-guard-for-small-.patch` | — | 以 `PANVK_KBASE_WLS_PAD` 对 `0 < wls_size <= 4096` 的小型 compute WLS 分配按 `pan_wls_adjust_size(wls_size) * 2` 填充，保持 WLS 缓存键一致 |
+| `0007-panfrost-defensive-tile-range-fault-hardening.patch` | — | release/NDEBUG 防御性加固：`panfrost_batch_union_scissor()` 忽略空/反向矩形、`panfrost_batch_to_fb_info()` 仅在交集非空时收窄 `draw_extent`、`emit_fragment_job()` 将空/反向 bbox 钳制到帧缓冲内 1×1、`panfrost_draw_fullscreen()` 在 `scissor_culls_everything` 时早退，消除 `TILE_RANGE_FAULT`（`CS_FAULT 0x59`） |
 
 作者 / 提交者统一为 `PECABOO <227432649+PECABOO@users.noreply.github.com>`。
 `patches-kbase-20261208/` 保持原样作为 v1.2.0 历史基线，不删除、不改写。
+
+> 说明：v1.2.9 发布载荷沿用 `main@cf5d55b6f4` 的 6 补丁 Mesa 二进制；`0007` 已同步进本仓库补丁镜像，供后续重新构建 Mesa 时一并应用。
 
 ```bash
 git clone https://github.com/Alhkxsj/mesa.git mesa-next
@@ -84,7 +87,7 @@ for p in /path/to/container/panvk/patches-kbase-20261208/*.patch; do
 done
 ```
 
-> v1.2.7 起推荐使用上面的 `main@cf5d55b6f4` + `patches-kbase-20261218/` 6 补丁系列；
+> v1.2.7 起推荐使用上面的 `main@cf5d55b6f4` + `patches-kbase-20261218/` 7 补丁系列；
 > 本节保留用于复现 v1.2.0 基线或对照旧补丁。
 
 ### 2. 构建 PanVK + Zink/kopper 栈（`/opt/u2604-panvk`）
