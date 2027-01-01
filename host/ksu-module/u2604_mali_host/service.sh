@@ -27,6 +27,7 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
    [ ! -x "$PERSIST/u2604-sched-tune.sh" ] || \
    [ ! -x "$PERSIST/u2604-loop-tune.sh" ] || \
    [ ! -x "$PERSIST/u2604-vdecd" ] || \
+   [ ! -x "$PERSIST/u2604-vencd" ] || \
    [ ! -x "$PERSIST/u2604-frametime" ] || \
    [ ! -x "$PERSIST/u2604-schedd" ]; then
     if [ -d "${0%/*}/persist" ]; then
@@ -40,7 +41,7 @@ if [ ! -x "$PERSIST/anland-sock-watch.sh" ] || \
         chmod 644 "$PERSIST"/ko/*.ko 2>/dev/null || true
     fi
 fi
-for _f in u2604-vdecd u2604-frametime u2604-schedd u2604-sched-tune.sh u2604-loop-tune.sh u2604-vpn-sync.sh; do
+for _f in u2604-vdecd u2604-vencd u2604-frametime u2604-schedd u2604-sched-tune.sh u2604-loop-tune.sh u2604-vpn-sync.sh; do
     if [ -f "$PERSIST/$_f" ]; then
         chmod 755 "$PERSIST/$_f" 2>/dev/null || true
     fi

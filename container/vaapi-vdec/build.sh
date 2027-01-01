@@ -10,6 +10,10 @@
 #   BUILD_DIR       output directory (default: ./build next to this script)
 #   VDEC_PROTO_DIR  Phase 1 protocol header dir
 #                   (default: ../../host/vdec-bridge)
+#   VENC_PROTO_DIR  T86 encode protocol header dir
+#                   (default: ../../host/venc-bridge)
+#   HOST_ONLY=1     build only host x86_64 artifacts
+#   SANITIZE=1      build host artifacts with ASan/UBSan
 #   SYSROOT_INC     libva + libdrm header root (default: auto-detect
 #                   /usr/include / /usr/local/include when libva-dev is
 #                   installed; otherwise pass SYSROOT_INC=/path/to/usr/include)
@@ -31,6 +35,13 @@ if [[ ! -f "$VDEC_PROTO_DIR/u2604_vdec_proto.h" ]]; then
     exit 1
 fi
 VDEC_PROTO_DIR="$(cd -- "$VDEC_PROTO_DIR" && pwd)"
+
+VENC_PROTO_DIR="${VENC_PROTO_DIR:-$SCRIPT_DIR/../../host/venc-bridge}"
+if [[ ! -f "$VENC_PROTO_DIR/u2604_venc_proto.h" ]]; then
+    echo "error: missing T86 encode protocol header under $VENC_PROTO_DIR" >&2
+    exit 1
+fi
+VENC_PROTO_DIR="$(cd -- "$VENC_PROTO_DIR" && pwd)"
 
 SYSROOT_INC="${SYSROOT_INC:-}"
 if [[ -z "$SYSROOT_INC" ]]; then
@@ -116,10 +127,20 @@ COMMON_CPPFLAGS=(
     -fno-plt
     -ffunction-sections
     -fdata-sections
-    "-ffile-prefix-map=$SCRIPT_DIR=."
-    "-I$SCRIPT_DIR"
-    "${VA_INCLUDE_DIRS[@]}"
-    "-I$VDEC_PROTO_DIR"
+        "-ffile-prefix-map=$SCRIPT_DIR=."
+        "-fmacro-prefix-map=$SCRIPT_DIR=."
+        "-fdebug-prefix-map=$SCRIPT_DIR=."
+        "-fdebug-prefix-map=$PWD=."
+        "-ffile-prefix-map=$VDEC_PROTO_DIR=."
+        "-fmacro-prefix-map=$VDEC_PROTO_DIR=."
+        "-fdebug-prefix-map=$VDEC_PROTO_DIR=."
+        "-ffile-prefix-map=$VENC_PROTO_DIR=."
+        "-fmacro-prefix-map=$VENC_PROTO_DIR=."
+        "-fdebug-prefix-map=$VENC_PROTO_DIR=."
+        "-I$SCRIPT_DIR"
+        "${VA_INCLUDE_DIRS[@]}"
+        "-I$VDEC_PROTO_DIR"
+        "-I$VENC_PROTO_DIR"
 )
 COMMON_CFLAGS=(
     -std=c11
@@ -133,14 +154,22 @@ COMMON_CFLAGS=(
     -ffunction-sections
     -fdata-sections
     "-ffile-prefix-map=$SCRIPT_DIR=."
+    "-fmacro-prefix-map=$SCRIPT_DIR=."
+    "-fdebug-prefix-map=$PWD=."
 )
 
+HOST_SAN_FLAGS=()
+if [[ "${SANITIZE:-0}" == "1" ]]; then
+    HOST_SAN_FLAGS+=("-fsanitize=address,undefined" -fno-omit-frame-pointer -g)
+fi
+
 echo "[build] host u2604_drv_video.so"
-"$HOST_CXX" "${COMMON_CPPFLAGS[@]}" -shared \
+"$HOST_CXX" "${COMMON_CPPFLAGS[@]}" "${HOST_SAN_FLAGS[@]}" -shared \
     -Wl,-soname,u2604_drv_video.so \
     -Wl,--version-script="$BUILD_DIR/u2604_drv_video.map" \
     -Wl,--gc-sections \
     -Wl,--no-undefined \
+    "${HOST_SAN_FLAGS[@]}" \
     -pthread \
     -o "$HOST_DIR/u2604_drv_video.so" \
     "$SCRIPT_DIR/u2604_drv_video.cpp"
@@ -154,41 +183,55 @@ echo "[build] host libu2604_dri_render.so"
     "$SCRIPT_DIR/libu2604_dri_render.c"
 
 echo "[build] host test_vaapi_host"
-"$HOST_CXX" -std=c++17 -O2 -Wall -Wextra -Werror \
+"$HOST_CXX" -std=c++17 -O2 -Wall -Wextra -Werror "${HOST_SAN_FLAGS[@]}" \
     -ffunction-sections -fdata-sections \
     "-ffile-prefix-map=$SCRIPT_DIR=." \
+    "-fmacro-prefix-map=$SCRIPT_DIR=." \
+    "-fdebug-prefix-map=$SCRIPT_DIR=." \
+    "-fdebug-prefix-map=$PWD=." \
+    "-ffile-prefix-map=$VDEC_PROTO_DIR=." \
+    "-fmacro-prefix-map=$VDEC_PROTO_DIR=." \
+    "-fdebug-prefix-map=$VDEC_PROTO_DIR=." \
+    "-ffile-prefix-map=$VENC_PROTO_DIR=." \
+    "-fmacro-prefix-map=$VENC_PROTO_DIR=." \
+    "-fdebug-prefix-map=$VENC_PROTO_DIR=." \
     "-I$SCRIPT_DIR" "${VA_INCLUDE_DIRS[@]}" "-I$VDEC_PROTO_DIR" \
+    "-I$VENC_PROTO_DIR" \
     -Wl,--gc-sections \
     -pthread \
     -o "$HOST_DIR/test_vaapi_host" \
     "$SCRIPT_DIR/test_vaapi_host.cpp"
 
-echo "[build] arm64 u2604_drv_video.so"
-"$ARM_CXX" "${COMMON_CPPFLAGS[@]}" -shared \
-    -Wl,-soname,u2604_drv_video.so \
-    -Wl,--version-script="$BUILD_DIR/u2604_drv_video.map" \
-    -Wl,--gc-sections \
-    -Wl,--no-undefined \
-    -Wl,--as-needed \
-    -static-libstdc++ \
-    -static-libgcc \
-    -pthread \
-    -o "$ARM_DIR/u2604_drv_video.so" \
-    "$SCRIPT_DIR/u2604_drv_video.cpp"
-"$ARM_STRIP" --strip-all "$ARM_DIR/u2604_drv_video.so"
+if [[ "${HOST_ONLY:-0}" != "1" ]]; then
+    echo "[build] arm64 u2604_drv_video.so"
+    "$ARM_CXX" "${COMMON_CPPFLAGS[@]}" -shared \
+        -Wl,-soname,u2604_drv_video.so \
+        -Wl,--version-script="$BUILD_DIR/u2604_drv_video.map" \
+        -Wl,--gc-sections \
+        -Wl,--no-undefined \
+        -Wl,--as-needed \
+        -static-libstdc++ \
+        -static-libgcc \
+        -pthread \
+        -o "$ARM_DIR/u2604_drv_video.so" \
+        "$SCRIPT_DIR/u2604_drv_video.cpp"
+    "$ARM_STRIP" --strip-all "$ARM_DIR/u2604_drv_video.so"
 
-echo "[build] arm64 libu2604_dri_render.so"
-"$ARM_CC" "${COMMON_CFLAGS[@]}" -shared \
-    -Wl,-soname,libu2604_dri_render.so \
-    -Wl,--version-script="$BUILD_DIR/libu2604_dri_render.map" \
-    -Wl,--gc-sections \
-    -Wl,--as-needed \
-    -static-libgcc \
-    -o "$ARM_DIR/libu2604_dri_render.so" \
-    "$SCRIPT_DIR/libu2604_dri_render.c"
-"$ARM_STRIP" --strip-all "$ARM_DIR/libu2604_dri_render.so"
+    echo "[build] arm64 libu2604_dri_render.so"
+    "$ARM_CC" "${COMMON_CFLAGS[@]}" -shared \
+        -Wl,-soname,libu2604_dri_render.so \
+        -Wl,--version-script="$BUILD_DIR/libu2604_dri_render.map" \
+        -Wl,--gc-sections \
+        -Wl,--as-needed \
+        -static-libgcc \
+        -o "$ARM_DIR/libu2604_dri_render.so" \
+        "$SCRIPT_DIR/libu2604_dri_render.c"
+    "$ARM_STRIP" --strip-all "$ARM_DIR/libu2604_dri_render.so"
+fi
 
 echo "[build] done"
 ls -l "$HOST_DIR/u2604_drv_video.so" "$HOST_DIR/libu2604_dri_render.so" \
-    "$HOST_DIR/test_vaapi_host" "$ARM_DIR/u2604_drv_video.so" \
-    "$ARM_DIR/libu2604_dri_render.so"
+    "$HOST_DIR/test_vaapi_host"
+if [[ "${HOST_ONLY:-0}" != "1" ]]; then
+    ls -l "$ARM_DIR/u2604_drv_video.so" "$ARM_DIR/libu2604_dri_render.so"
+fi

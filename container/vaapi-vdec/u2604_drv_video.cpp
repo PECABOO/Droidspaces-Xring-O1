@@ -14,6 +14,8 @@
 #include <va/va.h>
 #include <va/va_backend.h>
 #include <va/va_drmcommon.h>
+#include <va/va_enc_h264.h>
+#include <va/va_enc_hevc.h>
 
 #include <libdrm/drm_fourcc.h>
 
@@ -22,6 +24,7 @@
 #include "hevc_bitstream.h"
 #include "nv12_copy.h"
 #include "u2604_vdec_proto.h"
+#include "u2604_venc_proto.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -63,10 +66,14 @@ namespace {
 using namespace u2604;
 
 constexpr int kSyncTimeoutMs = 5000;
+constexpr int kEncodeTimeoutMs = 10000;
 constexpr uint32_t kMaxPictureDim = 16384u;
+constexpr uint32_t kMaxEncodeDim = VENC_MAX_WIDTH;
 constexpr size_t kMaxBufferBytes = 64u * 1024u * 1024u;
 constexpr uint32_t kLeaseEvictThreshold = 5u;
 constexpr uint64_t kPtsBase = 1ull << 32;
+
+inline bool vaapi_trace_enabled();
 
 struct DmaBufSync {
     uint64_t flags;
@@ -182,6 +189,43 @@ bool p010_enabled() {
     return env != nullptr && std::strcmp(env, "1") == 0;
 }
 
+bool venc_kill_switch() {
+    const char* env = std::getenv("U2604_VAAPI_ENABLE_ENC");
+    return env != nullptr && std::strcmp(env, "0") == 0;
+}
+
+std::string venc_socket_path() {
+    const char* env = std::getenv("U2604_VENC_SOCK");
+    if (env != nullptr && env[0] != '\0') {
+        return std::string(env);
+    }
+    return std::string("/opt/mb-sock/venc.sock");
+}
+
+bool venc_available() {
+    if (venc_kill_switch()) {
+        return false;
+    }
+    const char* env = std::getenv("U2604_VENC_SOCK");
+    if (env != nullptr && env[0] != '\0') {
+        return true;
+    }
+    struct stat st;
+    return stat("/opt/mb-sock/venc.sock", &st) == 0;
+}
+
+bool encode_profile_supported(VAProfile profile) {
+    switch (profile) {
+        case VAProfileH264ConstrainedBaseline:
+        case VAProfileH264Main:
+        case VAProfileH264High:
+        case VAProfileHEVCMain:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool profile_supported(VAProfile profile) {
     switch (profile) {
         case VAProfileH264ConstrainedBaseline:
@@ -262,6 +306,7 @@ uint32_t vdec_codec_id(CodecKind kind) {
 struct Config {
     VAProfile profile = VAProfileNone;
     VAEntrypoint entrypoint = VAEntrypointVLD;
+    uint32_t rate_control = VA_RC_VBR;
     std::vector<VAConfigAttrib> attribs;
 };
 
@@ -277,6 +322,14 @@ struct Buffer {
     void* mapped_ptr = nullptr;
     size_t mapped_len = 0;
     int map_count = 0;
+    bool writable = false;  // derived image mapped read/write (encode input)
+    bool coded = false;     // VAEncCodedBufferType
+    bool coded_ready = false;
+    bool coded_error = false;
+    uint64_t coded_pts = 0;
+    std::vector<uint8_t> coded_payload;
+    std::vector<uint8_t> coded_map_bytes;
+    VACodedBufferSegment coded_segment {};
 };
 
 struct Image {
@@ -390,6 +443,36 @@ struct Context {
     std::vector<uint8_t> last_csd;
     bool first_picture = true;
     uint64_t next_pts = kPtsBase;
+
+    // ---- Encode state (VAEntrypointEncSlice) -----------------------------
+    bool is_encode = false;
+    uint32_t enc_rate_control = VA_RC_VBR;
+    uint64_t enc_next_pts = 1;
+    uint64_t enc_frame_index = 0;
+    bool enc_open_sent = false;
+    bool enc_open_ok = false;
+    bool enc_failed = false;
+    std::string enc_error_msg;
+    uint32_t enc_open_width = 0;
+    uint32_t enc_open_height = 0;
+    uint32_t enc_open_stride = 0;
+    uint32_t enc_open_slice_height = 0;
+    bool enc_first_frame = true;
+    bool enc_have_seq = false;
+    std::vector<uint8_t> enc_seq_raw;
+    bool enc_have_pic = false;
+    std::vector<uint8_t> enc_pic_raw;
+    bool enc_have_slice = false;
+    std::vector<uint8_t> enc_slice_raw;
+    bool enc_have_misc_rc = false;
+    uint32_t enc_bitrate_bps = 0;
+    uint32_t enc_rc_initial_qp = 0;
+    bool enc_have_misc_fps = false;
+    uint32_t enc_fps_num = 0;
+    uint32_t enc_fps_den = 0;
+    uint32_t enc_coded_buf = VA_INVALID_ID;
+    uint32_t enc_coded_buf_rendered = VA_INVALID_ID;
+    std::unordered_map<uint64_t, uint32_t> enc_pending;
 };
 
 struct DriverState {
@@ -454,6 +537,32 @@ int connect_vdec_socket() {
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     const socklen_t addr_len =
         static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + path.size() + 1);
+    if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), addr_len) != 0) {
+        const int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+}
+
+int connect_venc_socket() {
+    const std::string path = venc_socket_path();
+    if (path.size() >= sizeof(((struct sockaddr_un*)nullptr)->sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    struct sockaddr_un addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+    const socklen_t addr_len =
+        static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) +
+                               path.size() + 1);
     if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), addr_len) != 0) {
         const int saved = errno;
         close(fd);
@@ -597,6 +706,12 @@ void clear_picture_state(Context& c) {
     c.have_iq = false;
     c.iq_raw.clear();
     c.slices.clear();
+    c.enc_have_pic = false;
+    c.enc_pic_raw.clear();
+    c.enc_have_slice = false;
+    c.enc_slice_raw.clear();
+    c.enc_coded_buf = VA_INVALID_ID;
+    c.enc_coded_buf_rendered = VA_INVALID_ID;
 }
 
 void mark_pending_error_locked(DriverState* st, Context& ctx) {
@@ -1042,6 +1157,130 @@ void context_rx_loop(DriverState* st, std::shared_ptr<Context> ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Encode receiver thread (u2604-vencd protocol)
+// ---------------------------------------------------------------------------
+
+void mark_encode_failed_locked(DriverState* st, Context& ctx,
+                               const std::string& msg) {
+    if (!ctx.enc_failed) {
+        ctx.enc_failed = true;
+        if (ctx.enc_error_msg.empty()) {
+            ctx.enc_error_msg = msg;
+        }
+    }
+    for (const auto& kv : ctx.enc_pending) {
+        auto bit = st->buffers.find(kv.second);
+        if (bit != st->buffers.end() && bit->second.coded) {
+            bit->second.coded_error = true;
+            bit->second.coded_ready = false;
+        }
+    }
+    ctx.enc_pending.clear();
+    st->cv.notify_all();
+}
+
+void encode_rx_loop(DriverState* st, std::shared_ptr<Context> ctx) {
+    for (;;) {
+        struct u2604_venc_msg_hdr hdr;
+        std::memset(&hdr, 0, sizeof(hdr));
+        void* payload = nullptr;
+        uint32_t plen = 0;
+        int rfd = -1;
+        char errbuf[128] = {0};
+        const int rc = venc_recv_msg_alloc(ctx->sock_fd, &hdr, &payload, &plen,
+                                           &rfd, errbuf, sizeof(errbuf));
+        if (rc != 0) {
+            venc_close_fd(&rfd);
+            break;
+        }
+        if (rfd >= 0) {
+            venc_close_fd(&rfd);
+            venc_free_msg(payload);
+            continue;
+        }
+        if (hdr.type == VENC_MSG_OK &&
+            plen >= sizeof(struct u2604_venc_ok_payload)) {
+            struct u2604_venc_ok_payload ok;
+            std::memcpy(&ok, payload, sizeof(ok));
+            std::lock_guard<std::mutex> lk(st->mu);
+            if (ok.ack_type == VENC_OK_OPEN) {
+                if (ok.fourcc == VENC_FOURCC_NV12 &&
+                    ok.width > 0 && ok.height > 0 &&
+                    ok.width <= ctx->width && ok.height <= ctx->height &&
+                    ok.stride >= ok.width &&
+                    ok.slice_height >= ok.height) {
+                    ctx->enc_open_width = ok.width;
+                    ctx->enc_open_height = ok.height;
+                    ctx->enc_open_stride = ok.stride;
+                    ctx->enc_open_slice_height = ok.slice_height;
+                    ctx->enc_open_ok = true;
+                } else {
+                    mark_encode_failed_locked(st, *ctx,
+                                              "invalid OPEN_OK payload");
+                }
+            }
+            st->cv.notify_all();
+        } else if (hdr.type == VENC_MSG_BITSTREAM &&
+                   plen >= sizeof(struct u2604_venc_bitstream_payload)) {
+            struct u2604_venc_bitstream_payload bp;
+            std::memcpy(&bp, payload, sizeof(bp));
+            const size_t data_len = plen - sizeof(bp);
+            const uint8_t* data =
+                static_cast<const uint8_t*>(payload) + sizeof(bp);
+            if (vaapi_trace_enabled()) {
+                std::fprintf(stderr,
+                             "[u2604_vaapi] enc rx BITSTREAM pts=%llu flags=%u "
+                             "len=%zu\n",
+                             static_cast<unsigned long long>(bp.pts_us),
+                             bp.flags, data_len);
+            }
+            std::lock_guard<std::mutex> lk(st->mu);
+            auto pit = ctx->enc_pending.find(bp.pts_us);
+            if (pit != ctx->enc_pending.end()) {
+                const uint32_t buf_id = pit->second;
+                ctx->enc_pending.erase(pit);
+                auto bit = st->buffers.find(buf_id);
+                if (bit != st->buffers.end() && bit->second.coded &&
+                    data_len > 0) {
+                    Buffer& b = bit->second;
+                    b.coded_payload.insert(b.coded_payload.end(), data,
+                                           data + data_len);
+                    b.coded_ready = true;
+                    b.coded_error = false;
+                    b.coded_map_bytes.clear();
+                }
+            }
+            st->cv.notify_all();
+        } else if (hdr.type == VENC_MSG_ERROR) {
+            std::string msg = "u2604-vencd reported an error";
+            if (plen >= sizeof(struct u2604_venc_error_payload)) {
+                struct u2604_venc_error_payload ep;
+                std::memcpy(&ep, payload, sizeof(ep));
+                ep.message[sizeof(ep.message) - 1] = '\0';
+                if (ep.message[0] != '\0') {
+                    msg = ep.message;
+                }
+            }
+            std::lock_guard<std::mutex> lk(st->mu);
+            mark_encode_failed_locked(st, *ctx, msg);
+        } else if (hdr.type == VENC_MSG_EOS) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            st->cv.notify_all();
+        }
+        venc_free_msg(payload);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (!ctx->stop && !ctx->enc_failed) {
+            mark_encode_failed_locked(st, *ctx,
+                                      "u2604-vencd connection closed");
+        }
+        st->cv.notify_all();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Context teardown / open / send helpers
 // ---------------------------------------------------------------------------
 
@@ -1057,6 +1296,17 @@ void destroy_context_impl(DriverState* st, VAContextID context) {
         ctx = it->second;
         st->contexts.erase(it);
         ctx->stop = true;
+
+        if (ctx->is_encode) {
+            for (const auto& kv : ctx->enc_pending) {
+                auto bit = st->buffers.find(kv.second);
+                if (bit != st->buffers.end() && bit->second.coded) {
+                    bit->second.coded_error = true;
+                    bit->second.coded_ready = false;
+                }
+            }
+            ctx->enc_pending.clear();
+        }
 
         for (auto& kv : st->surfaces) {
             Surface& s = kv.second;
@@ -1673,6 +1923,558 @@ inline bool vaapi_trace_enabled() {
     return on;
 }
 
+// ---------------------------------------------------------------------------
+// Encode helpers (VAEntrypointEncSlice -> u2604-vencd)
+// ---------------------------------------------------------------------------
+
+bool venc_inline_mode() {
+    const char* env = std::getenv("U2604_VENC_INLINE");
+    return env != nullptr && std::strcmp(env, "1") == 0;
+}
+
+void parse_enc_misc(Context& c, const std::vector<uint8_t>& raw) {
+    if (raw.size() < sizeof(VAEncMiscParameterBuffer)) {
+        return;
+    }
+    VAEncMiscParameterType type = VAEncMiscParameterTypeFrameRate;
+    std::memcpy(&type, raw.data(), sizeof(type));
+    const uint8_t* payload = raw.data() + sizeof(VAEncMiscParameterBuffer);
+    const size_t plen = raw.size() - sizeof(VAEncMiscParameterBuffer);
+    if (type == VAEncMiscParameterTypeRateControl &&
+        plen >= sizeof(VAEncMiscParameterRateControl)) {
+        VAEncMiscParameterRateControl rc;
+        std::memcpy(&rc, payload, sizeof(rc));
+        c.enc_have_misc_rc = true;
+        if (rc.bits_per_second > 0) {
+            c.enc_bitrate_bps = rc.bits_per_second;
+        }
+        if (rc.initial_qp > 0) {
+            c.enc_rc_initial_qp = rc.initial_qp;
+        }
+    } else if (type == VAEncMiscParameterTypeFrameRate &&
+               plen >= sizeof(VAEncMiscParameterFrameRate)) {
+        VAEncMiscParameterFrameRate fr;
+        std::memcpy(&fr, payload, sizeof(fr));
+        const uint32_t num = fr.framerate & 0xffffu;
+        uint32_t den = (fr.framerate >> 16) & 0xffffu;
+        if (den == 0) {
+            den = 1;
+        }
+        if (num > 0) {
+            c.enc_fps_num = num;
+            c.enc_fps_den = den;
+            c.enc_have_misc_fps = true;
+        }
+    }
+}
+
+bool encode_picture_is_idr(const Context& c) {
+    if (c.codec == CodecKind::H264) {
+        if (!c.enc_have_pic ||
+            c.enc_pic_raw.size() < sizeof(VAEncPictureParameterBufferH264)) {
+            return false;
+        }
+        VAEncPictureParameterBufferH264 pic;
+        std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+        return pic.pic_fields.bits.idr_pic_flag != 0u;
+    }
+    if (c.codec == CodecKind::HEVC) {
+        if (!c.enc_have_pic ||
+            c.enc_pic_raw.size() < sizeof(VAEncPictureParameterBufferHEVC)) {
+            return false;
+        }
+        VAEncPictureParameterBufferHEVC pic;
+        std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+        return pic.pic_fields.bits.idr_pic_flag != 0u ||
+               pic.pic_fields.bits.coding_type == 1u;
+    }
+    return false;
+}
+
+bool build_encode_open_request(Context& c,
+                               struct u2604_venc_open_payload* op) {
+    if (op == nullptr) {
+        return false;
+    }
+    std::memset(op, 0, sizeof(*op));
+    if (c.codec != CodecKind::H264 && c.codec != CodecKind::HEVC) {
+        return false;
+    }
+    if (c.width == 0 || c.height == 0 || c.width > kMaxEncodeDim ||
+        c.height > kMaxEncodeDim || (c.width % VENC_ALIGN) != 0 ||
+        (c.height % VENC_ALIGN) != 0) {
+        return false;
+    }
+    op->codec = (c.codec == CodecKind::H264) ? VENC_CODEC_AVC : VENC_CODEC_HEVC;
+    op->width = c.width;
+    op->height = c.height;
+
+    uint32_t fps_num = 0;
+    uint32_t fps_den = 0;
+    uint32_t bitrate = c.enc_bitrate_bps;
+    uint32_t gop = 0;
+    uint32_t profile = 0;
+    uint32_t level = 0;
+    int32_t qp = -1;
+
+    if (c.codec == CodecKind::H264) {
+        VAEncSequenceParameterBufferH264 seq;
+        std::memset(&seq, 0, sizeof(seq));
+        const bool have_seq =
+            c.enc_have_seq &&
+            c.enc_seq_raw.size() >= sizeof(VAEncSequenceParameterBufferH264);
+        if (have_seq) {
+            std::memcpy(&seq, c.enc_seq_raw.data(), sizeof(seq));
+            if (bitrate == 0 && seq.bits_per_second > 0) {
+                bitrate = seq.bits_per_second;
+            }
+            if (seq.intra_period > 0) {
+                gop = seq.intra_period;
+            } else if (seq.intra_idr_period > 0) {
+                gop = seq.intra_idr_period;
+            }
+            level = seq.level_idc;
+            if (seq.vui_fields.bits.timing_info_present_flag &&
+                seq.num_units_in_tick > 0 && seq.time_scale > 0) {
+                fps_num = seq.time_scale;
+                fps_den = seq.num_units_in_tick * 2u;
+            }
+        }
+        switch (c.profile) {
+            case VAProfileH264ConstrainedBaseline:
+                profile = 66;
+                break;
+            case VAProfileH264Main:
+                profile = 77;
+                break;
+            case VAProfileH264High:
+            default:
+                profile = 100;
+                break;
+        }
+        int32_t pic_qp = -1;
+        if (c.enc_have_pic &&
+            c.enc_pic_raw.size() >= sizeof(VAEncPictureParameterBufferH264)) {
+            VAEncPictureParameterBufferH264 pic;
+            std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+            if (pic.pic_init_qp > 0) {
+                pic_qp = pic.pic_init_qp;
+            }
+        }
+        int32_t slice_delta = 0;
+        if (c.enc_have_slice &&
+            c.enc_slice_raw.size() >= sizeof(VAEncSliceParameterBufferH264)) {
+            VAEncSliceParameterBufferH264 sl;
+            std::memcpy(&sl, c.enc_slice_raw.data(), sizeof(sl));
+            slice_delta = sl.slice_qp_delta;
+        }
+        if (pic_qp >= 0) {
+            qp = pic_qp + slice_delta;
+        }
+    } else {
+        VAEncSequenceParameterBufferHEVC seq;
+        std::memset(&seq, 0, sizeof(seq));
+        if (c.enc_have_seq &&
+            c.enc_seq_raw.size() >= sizeof(VAEncSequenceParameterBufferHEVC)) {
+            std::memcpy(&seq, c.enc_seq_raw.data(), sizeof(seq));
+            if (bitrate == 0 && seq.bits_per_second > 0) {
+                bitrate = seq.bits_per_second;
+            }
+            if (seq.intra_period > 0) {
+                gop = seq.intra_period;
+            } else if (seq.intra_idr_period > 0) {
+                gop = seq.intra_idr_period;
+            }
+            level = seq.general_level_idc;
+            profile = seq.general_profile_idc != 0 ? seq.general_profile_idc : 1;
+            if (seq.vui_fields.bits.vui_timing_info_present_flag &&
+                seq.vui_num_units_in_tick > 0 && seq.vui_time_scale > 0) {
+                fps_num = seq.vui_time_scale;
+                fps_den = seq.vui_num_units_in_tick;
+            }
+        } else {
+            profile = 1;
+        }
+        int32_t pic_qp = -1;
+        if (c.enc_have_pic &&
+            c.enc_pic_raw.size() >= sizeof(VAEncPictureParameterBufferHEVC)) {
+            VAEncPictureParameterBufferHEVC pic;
+            std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+            if (pic.pic_init_qp > 0) {
+                pic_qp = pic.pic_init_qp;
+            }
+        }
+        int32_t slice_delta = 0;
+        if (c.enc_have_slice &&
+            c.enc_slice_raw.size() >= sizeof(VAEncSliceParameterBufferHEVC)) {
+            VAEncSliceParameterBufferHEVC sl;
+            std::memcpy(&sl, c.enc_slice_raw.data(), sizeof(sl));
+            slice_delta = sl.slice_qp_delta;
+        }
+        if (pic_qp >= 0) {
+            qp = pic_qp + slice_delta;
+        }
+    }
+
+    if (c.enc_have_misc_fps && c.enc_fps_num > 0 && c.enc_fps_den > 0) {
+        fps_num = c.enc_fps_num;
+        fps_den = c.enc_fps_den;
+    }
+    if (fps_num == 0 || fps_den == 0) {
+        fps_num = 30;
+        fps_den = 1;
+    }
+    if (bitrate == 0) {
+        bitrate = 4000000u;
+    }
+    if (bitrate > VENC_MAX_BITRATE_BPS) {
+        bitrate = VENC_MAX_BITRATE_BPS;
+    }
+    if (gop == 0) {
+        gop = 60;
+    }
+    if (gop > VENC_MAX_GOP_SIZE) {
+        gop = VENC_MAX_GOP_SIZE;
+    }
+    if (c.enc_have_misc_rc && c.enc_rc_initial_qp > 0) {
+        qp = static_cast<int32_t>(c.enc_rc_initial_qp);
+    }
+    if (qp < 0) {
+        qp = 26;
+    }
+    if (qp > static_cast<int32_t>(VENC_MAX_QP)) {
+        qp = static_cast<int32_t>(VENC_MAX_QP);
+    }
+
+    uint32_t rc_mode = VENC_RC_VBR;
+    if ((c.enc_rate_control & VA_RC_CQP) != 0) {
+        rc_mode = VENC_RC_CQP;
+    } else if ((c.enc_rate_control & VA_RC_CBR) != 0) {
+        rc_mode = VENC_RC_CBR;
+    } else if ((c.enc_rate_control & VA_RC_VBR) != 0) {
+        rc_mode = VENC_RC_VBR;
+    }
+
+    op->fps_num = fps_num;
+    op->fps_den = fps_den;
+    op->bitrate_bps = bitrate;
+    op->rc_mode = rc_mode;
+    op->qp = static_cast<uint32_t>(qp);
+    op->gop_size = gop;
+    op->profile = profile;
+    op->level = level;
+    return true;
+}
+
+bool venc_ensure_open(DriverState* st, const std::shared_ptr<Context>& ctx,
+                      const struct u2604_venc_open_payload& op) {
+    bool do_send = false;
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (ctx->enc_open_ok) {
+            return true;
+        }
+        if (ctx->enc_failed || ctx->stop) {
+            return false;
+        }
+        if (!ctx->enc_open_sent) {
+            ctx->enc_open_sent = true;
+            do_send = true;
+        }
+    }
+    if (do_send) {
+        if (ctx->sock_fd < 0) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            mark_encode_failed_locked(st, *ctx, "encode socket closed");
+            return false;
+        }
+        char errbuf[128] = {0};
+        int rc = 0;
+        {
+            std::lock_guard<std::mutex> slk(ctx->send_mu);
+            rc = venc_send_msg(ctx->sock_fd, VENC_MSG_OPEN, &op,
+                               static_cast<uint32_t>(sizeof(op)), -1, 0,
+                               errbuf, sizeof(errbuf));
+        }
+        if (rc != 0) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            mark_encode_failed_locked(
+                st, *ctx, std::string("send OPEN failed: ") + errbuf);
+            return false;
+        }
+        if (vaapi_trace_enabled()) {
+            std::fprintf(
+                stderr,
+                "[u2604_vaapi] venc OPEN codec=%u %ux%u fps=%u/%u bitrate=%u "
+                "rc=%u qp=%u gop=%u profile=%u level=%u\n",
+                op.codec, op.width, op.height, op.fps_num, op.fps_den,
+                op.bitrate_bps, op.rc_mode, op.qp, op.gop_size, op.profile,
+                op.level);
+        }
+    }
+    std::unique_lock<std::mutex> lk(st->mu);
+    st->cv.wait_for(lk, std::chrono::milliseconds(kSyncTimeoutMs), [&] {
+        return ctx->enc_open_ok || ctx->enc_failed || ctx->stop;
+    });
+    return ctx->enc_open_ok && !ctx->enc_failed && !ctx->stop;
+}
+
+VAStatus encode_end_picture_impl(DriverState* st,
+                                 const std::shared_ptr<Context>& ctx) {
+    struct u2604_venc_open_payload open_op;
+    std::memset(&open_op, 0, sizeof(open_op));
+    bool need_open = false;
+    bool force_idr = false;
+    uint64_t pts = 0;
+    uint32_t coded_id = VA_INVALID_ID;
+    VASurfaceID target = VA_INVALID_SURFACE;
+    int persistent_fd = -1;
+    void* persistent_map = nullptr;
+    size_t persistent_size = 0;
+    uint32_t stride = 0;
+    uint32_t slice_h = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        Context& c = *ctx;
+        if (!c.in_picture) {
+            return VA_STATUS_ERROR_INVALID_CONTEXT;
+        }
+        target = c.render_target;
+        auto sit = st->surfaces.find(target);
+        if (sit == st->surfaces.end()) {
+            clear_picture_state(c);
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+        Surface& s = sit->second;
+        if (!ensure_persistent_surface(s)) {
+            clear_picture_state(c);
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        if (!build_encode_open_request(c, &open_op)) {
+            clear_picture_state(c);
+            return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+        }
+        // The VA-API encode input surface carries the display dimensions
+        // (e.g. 1920x1080) while vaCreateContext may use the 16-aligned coded
+        // height (1920x1088) for HEVC.  Configure the hardware encoder with
+        // the input surface dimensions so its SPS includes the proper
+        // conformance window (1088 -> 1080) and decoded output is 1920x1080.
+        if (s.width > 0 && s.height > 0 && s.width <= c.width &&
+            s.height <= c.height && (s.width % VENC_ALIGN) == 0 &&
+            (s.height % VENC_ALIGN) == 0) {
+            open_op.width = s.width;
+            open_op.height = s.height;
+        }
+        if (c.width > s.persistent_stride ||
+            c.height > s.persistent_slice_h) {
+            clear_picture_state(c);
+            return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+        }
+        uint32_t coded = VA_INVALID_ID;
+        if (c.codec == CodecKind::H264 && c.enc_have_pic &&
+            c.enc_pic_raw.size() >= sizeof(VAEncPictureParameterBufferH264)) {
+            VAEncPictureParameterBufferH264 pic;
+            std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+            if (pic.coded_buf != VA_INVALID_ID) {
+                auto bit = st->buffers.find(pic.coded_buf);
+                if (bit != st->buffers.end() &&
+                    bit->second.type == VAEncCodedBufferType) {
+                    coded = pic.coded_buf;
+                }
+            }
+        } else if (c.codec == CodecKind::HEVC && c.enc_have_pic &&
+                   c.enc_pic_raw.size() >=
+                       sizeof(VAEncPictureParameterBufferHEVC)) {
+            VAEncPictureParameterBufferHEVC pic;
+            std::memcpy(&pic, c.enc_pic_raw.data(), sizeof(pic));
+            if (pic.coded_buf != VA_INVALID_ID) {
+                auto bit = st->buffers.find(pic.coded_buf);
+                if (bit != st->buffers.end() &&
+                    bit->second.type == VAEncCodedBufferType) {
+                    coded = pic.coded_buf;
+                }
+            }
+        }
+        if (coded == VA_INVALID_ID && c.enc_coded_buf_rendered != VA_INVALID_ID) {
+            auto bit = st->buffers.find(c.enc_coded_buf_rendered);
+            if (bit != st->buffers.end() &&
+                bit->second.type == VAEncCodedBufferType) {
+                coded = c.enc_coded_buf_rendered;
+            }
+        }
+        if (vaapi_trace_enabled()) {
+            std::fprintf(stderr,
+                         "[u2604_vaapi] encode resolve rendered=%u chosen=%u\n",
+                         c.enc_coded_buf_rendered, coded);
+        }
+        need_open = !c.enc_open_ok;
+        pts = c.enc_next_pts++;
+        force_idr = c.enc_first_frame || encode_picture_is_idr(c);
+        c.enc_first_frame = false;
+        persistent_fd = s.persistent_fd;
+        persistent_map = s.persistent_map;
+        persistent_size = s.persistent_size;
+        stride = s.persistent_stride;
+        slice_h = s.persistent_slice_h;
+        if (coded != VA_INVALID_ID) {
+            Buffer& cb = st->buffers[coded];
+            cb.coded = true;
+            cb.coded_ready = false;
+            cb.coded_error = false;
+            cb.coded_payload.clear();
+            cb.coded_map_bytes.clear();
+            cb.coded_pts = pts;
+            std::memset(&cb.coded_segment, 0, sizeof(cb.coded_segment));
+            coded_id = coded;
+            c.enc_pending[pts] = coded;
+        }
+        c.enc_coded_buf = coded;
+    }
+
+    if (need_open) {
+        if (!venc_ensure_open(st, ctx, open_op)) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            if (coded_id != VA_INVALID_ID) {
+                auto bit = st->buffers.find(coded_id);
+                if (bit != st->buffers.end()) {
+                    bit->second.coded_error = true;
+                }
+            }
+            ctx->enc_pending.erase(pts);
+            clear_picture_state(*ctx);
+            st->cv.notify_all();
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+    }
+
+    const uint32_t width = open_op.width;
+    const uint32_t height = open_op.height;
+    const uint64_t uv_off = static_cast<uint64_t>(stride) * slice_h;
+    const uint64_t uv_end =
+        uv_off + static_cast<uint64_t>(stride) * ((height + 1u) / 2u);
+    if (stride < width || slice_h < height || uv_end > persistent_size ||
+        uv_end > VENC_MAX_FRAME_BYTES) {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (coded_id != VA_INVALID_ID) {
+            auto bit = st->buffers.find(coded_id);
+            if (bit != st->buffers.end()) {
+                bit->second.coded_error = true;
+            }
+        }
+        ctx->enc_pending.erase(pts);
+        clear_picture_state(*ctx);
+        st->cv.notify_all();
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+
+    struct u2604_venc_encode_frame_payload fp;
+    std::memset(&fp, 0, sizeof(fp));
+    fp.pts_us = pts;
+    fp.width = width;
+    fp.height = height;
+    fp.y_stride = stride;
+    fp.uv_stride = stride;
+    fp.uv_offset = static_cast<uint32_t>(uv_off);
+    fp.flags = force_idr
+                   ? static_cast<uint32_t>(VENC_FRAME_FLAG_FORCE_IDR)
+                   : 0u;
+    char errbuf[128] = {0};
+    int rc = 0;
+    const bool use_inline = venc_inline_mode() || persistent_fd < 0;
+    if (!use_inline) {
+        fp.fd_size = persistent_size;
+        fp.inline_size = 0;
+        std::lock_guard<std::mutex> slk(ctx->send_mu);
+        rc = venc_send_msg(ctx->sock_fd, VENC_MSG_ENCODE_FRAME, &fp,
+                           static_cast<uint32_t>(sizeof(fp)), persistent_fd, 0,
+                           errbuf, sizeof(errbuf));
+    } else {
+        if (persistent_map == nullptr || uv_end > persistent_size) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            if (coded_id != VA_INVALID_ID) {
+                auto bit = st->buffers.find(coded_id);
+                if (bit != st->buffers.end()) {
+                    bit->second.coded_error = true;
+                }
+            }
+            ctx->enc_pending.erase(pts);
+            clear_picture_state(*ctx);
+            st->cv.notify_all();
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        fp.fd_size = 0;
+        fp.inline_size = static_cast<uint32_t>(uv_end);
+        std::vector<uint8_t> payload(sizeof(fp) + static_cast<size_t>(uv_end));
+        std::memcpy(payload.data(), &fp, sizeof(fp));
+        std::memcpy(payload.data() + sizeof(fp), persistent_map,
+                    static_cast<size_t>(uv_end));
+        std::lock_guard<std::mutex> slk(ctx->send_mu);
+        rc = venc_send_msg(ctx->sock_fd, VENC_MSG_ENCODE_FRAME, payload.data(),
+                           static_cast<uint32_t>(payload.size()), -1, 0,
+                           errbuf, sizeof(errbuf));
+    }
+    if (rc != 0) {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (coded_id != VA_INVALID_ID) {
+            auto bit = st->buffers.find(coded_id);
+            if (bit != st->buffers.end()) {
+                bit->second.coded_error = true;
+            }
+        }
+        ctx->enc_pending.erase(pts);
+        mark_encode_failed_locked(st, *ctx,
+                                  std::string("send ENCODE_FRAME failed: ") +
+                                      errbuf);
+        clear_picture_state(*ctx);
+        st->cv.notify_all();
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        ++ctx->enc_frame_index;
+        clear_picture_state(*ctx);
+    }
+    if (vaapi_trace_enabled()) {
+        std::fprintf(stderr,
+                     "[u2604_vaapi] encode ctx=%u pts=%llu %ux%u idr=%d "
+                     "coded=%u inline=%d\n",
+                     ctx->id, static_cast<unsigned long long>(pts), width,
+                     height, force_idr ? 1 : 0, coded_id,
+                     use_inline ? 1 : 0);
+    }
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus wait_coded_buffer_locked(DriverState* st,
+                                  std::unique_lock<std::mutex>& lk, Buffer& b,
+                                  int timeout_ms) {
+    if (!b.coded) {
+        return VA_STATUS_SUCCESS;
+    }
+    if (b.coded_ready) {
+        return VA_STATUS_SUCCESS;
+    }
+    if (b.coded_error) {
+        return VA_STATUS_ERROR_ENCODING_ERROR;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms
+                                                                   : 0);
+    while (!b.coded_ready && !b.coded_error) {
+        if (st->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+            break;
+        }
+    }
+    if (b.coded_ready) {
+        return VA_STATUS_SUCCESS;
+    }
+    if (b.coded_error) {
+        return VA_STATUS_ERROR_ENCODING_ERROR;
+    }
+    return VA_STATUS_ERROR_TIMEDOUT;
+}
+
 VAStatus vtable_vaTerminate(VADriverContextP ctx) {
     if (vaapi_trace_enabled()) {
         std::fprintf(stderr, "[u2604_vaapi] vaTerminate\n");
@@ -1723,7 +2525,9 @@ VAStatus vtable_vaTerminate(VADriverContextP ctx) {
             if (b.derived_image && b.mapped_ptr != nullptr) {
                 munmap(b.mapped_ptr, b.mapped_len);
                 b.mapped_ptr = nullptr;
-                (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+                const uint64_t sync_flag =
+                    b.writable ? kDmaBufSyncWrite : kDmaBufSyncRead;
+                (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | sync_flag);
             }
             if (b.image_fd >= 0) {
                 close(b.image_fd);
@@ -1782,8 +2586,12 @@ VAStatus vtable_vaQueryConfigEntrypoints(VADriverContextP ctx,
         *num_entrypoints = 0;
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     }
-    entrypoint_list[0] = VAEntrypointVLD;
-    *num_entrypoints = 1;
+    int count = 0;
+    entrypoint_list[count++] = VAEntrypointVLD;
+    if (venc_available() && encode_profile_supported(profile)) {
+        entrypoint_list[count++] = VAEntrypointEncSlice;
+    }
+    *num_entrypoints = count;
     return VA_STATUS_SUCCESS;
 }
 
@@ -1803,11 +2611,53 @@ VAStatus vtable_vaGetConfigAttributes(VADriverContextP ctx, VAProfile profile,
     if (!profile_supported(profile)) {
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     }
-    if (entrypoint != VAEntrypointVLD) {
-        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
-    }
     if (attrib_list == nullptr || num_attribs < 0) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    if (entrypoint == VAEntrypointEncSlice) {
+        if (!encode_profile_supported(profile) || !venc_available()) {
+            return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+        }
+        for (int i = 0; i < num_attribs; ++i) {
+            switch (attrib_list[i].type) {
+                case VAConfigAttribRTFormat:
+                    attrib_list[i].value = VA_RT_FORMAT_YUV420;
+                    break;
+                case VAConfigAttribRateControl:
+                    attrib_list[i].value =
+                        VA_RC_CQP | VA_RC_CBR | VA_RC_VBR;
+                    break;
+                case VAConfigAttribEncPackedHeaders:
+                    attrib_list[i].value = VA_ENC_PACKED_HEADER_NONE;
+                    break;
+                case VAConfigAttribEncMaxRefFrames:
+                    attrib_list[i].value = 1u;
+                    break;
+                case VAConfigAttribEncMaxSlices:
+                    attrib_list[i].value = 1u;
+                    break;
+                case VAConfigAttribEncSliceStructure:
+                    attrib_list[i].value =
+                        VA_ENC_SLICE_STRUCTURE_POWER_OF_TWO_ROWS;
+                    break;
+                case VAConfigAttribEncInterlaced:
+                    attrib_list[i].value = VA_ENC_INTERLACED_NONE;
+                    break;
+                case VAConfigAttribMaxPictureWidth:
+                    attrib_list[i].value = kMaxEncodeDim;
+                    break;
+                case VAConfigAttribMaxPictureHeight:
+                    attrib_list[i].value = kMaxEncodeDim;
+                    break;
+                default:
+                    attrib_list[i].value = VA_ATTRIB_NOT_SUPPORTED;
+                    break;
+            }
+        }
+        return VA_STATUS_SUCCESS;
+    }
+    if (entrypoint != VAEntrypointVLD) {
+        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
     }
     for (int i = 0; i < num_attribs; ++i) {
         switch (attrib_list[i].type) {
@@ -1858,7 +2708,11 @@ VAStatus vtable_vaCreateConfig(VADriverContextP ctx, VAProfile profile,
     if (!profile_supported(profile)) {
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     }
-    if (entrypoint != VAEntrypointVLD) {
+    if (entrypoint == VAEntrypointEncSlice) {
+        if (!encode_profile_supported(profile) || !venc_available()) {
+            return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+        }
+    } else if (entrypoint != VAEntrypointVLD) {
         return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
     }
     if (config_id == nullptr || num_attribs < 0 ||
@@ -1869,6 +2723,67 @@ VAStatus vtable_vaCreateConfig(VADriverContextP ctx, VAProfile profile,
     cfg.profile = profile;
     cfg.entrypoint = entrypoint;
     bool have_rt = false;
+    if (entrypoint == VAEntrypointEncSlice) {
+        uint32_t rc_bits = 0;
+        constexpr uint32_t kSupportedRc =
+            VA_RC_CQP | VA_RC_CBR | VA_RC_VBR;
+        for (int i = 0; i < num_attribs; ++i) {
+            const VAConfigAttrib& in = attrib_list[i];
+            if (in.type == VAConfigAttribRTFormat) {
+                if (in.value != 0 && (in.value & VA_RT_FORMAT_YUV420) == 0) {
+                    return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+                }
+                have_rt = true;
+            } else if (in.type == VAConfigAttribRateControl) {
+                if (in.value != 0) {
+                    if ((in.value & ~kSupportedRc) != 0 ||
+                        (in.value & kSupportedRc) == 0) {
+                        return VA_STATUS_ERROR_UNSUPPORTED_FILTER;
+                    }
+                    rc_bits = in.value;
+                }
+            } else if (in.type == VAConfigAttribEncPackedHeaders) {
+                if (in.value != VA_ENC_PACKED_HEADER_NONE) {
+                    return VA_STATUS_ERROR_UNSUPPORTED_FILTER;
+                }
+            } else if (in.type == VAConfigAttribEncInterlaced) {
+                if (in.value != 0 &&
+                    in.value != VA_ENC_INTERLACED_NONE) {
+                    return VA_STATUS_ERROR_UNSUPPORTED_FILTER;
+                }
+            }
+        }
+        uint32_t selected_rc = VA_RC_VBR;
+        if ((rc_bits & VA_RC_CQP) != 0) {
+            selected_rc = VA_RC_CQP;
+        } else if ((rc_bits & VA_RC_CBR) != 0) {
+            selected_rc = VA_RC_CBR;
+        } else if ((rc_bits & VA_RC_VBR) != 0) {
+            selected_rc = VA_RC_VBR;
+        }
+        cfg.rate_control = selected_rc;
+        auto add_attr = [&cfg](VAConfigAttribType type, uint32_t value) {
+            VAConfigAttrib a;
+            std::memset(&a, 0, sizeof(a));
+            a.type = type;
+            a.value = value;
+            cfg.attribs.push_back(a);
+        };
+        add_attr(VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420);
+        add_attr(VAConfigAttribRateControl, selected_rc);
+        add_attr(VAConfigAttribEncPackedHeaders, VA_ENC_PACKED_HEADER_NONE);
+        add_attr(VAConfigAttribEncMaxRefFrames, 1u);
+        add_attr(VAConfigAttribEncMaxSlices, 1u);
+        add_attr(VAConfigAttribEncSliceStructure,
+                 VA_ENC_SLICE_STRUCTURE_POWER_OF_TWO_ROWS);
+        add_attr(VAConfigAttribMaxPictureWidth, kMaxEncodeDim);
+        add_attr(VAConfigAttribMaxPictureHeight, kMaxEncodeDim);
+        std::lock_guard<std::mutex> lk(st->mu);
+        const uint32_t id = alloc_id_locked(st);
+        st->configs[id] = cfg;
+        *config_id = id;
+        return VA_STATUS_SUCCESS;
+    }
     for (int i = 0; i < num_attribs; ++i) {
         const VAConfigAttrib& in = attrib_list[i];
         if (in.type == VAConfigAttribRTFormat) {
@@ -2171,6 +3086,8 @@ VAStatus vtable_vaCreateContext(VADriverContextP ctx, VAConfigID config_id,
         return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
     }
     VAProfile profile = VAProfileNone;
+    VAEntrypoint cfg_entrypoint = VAEntrypointVLD;
+    uint32_t cfg_rate_control = VA_RC_VBR;
     {
         std::lock_guard<std::mutex> lk(st->mu);
         auto cit = st->configs.find(config_id);
@@ -2178,12 +3095,27 @@ VAStatus vtable_vaCreateContext(VADriverContextP ctx, VAConfigID config_id,
             return VA_STATUS_ERROR_INVALID_CONFIG;
         }
         profile = cit->second.profile;
+        cfg_entrypoint = cit->second.entrypoint;
+        cfg_rate_control = cit->second.rate_control;
+    }
+    const bool is_encode = (cfg_entrypoint == VAEntrypointEncSlice);
+    if (is_encode) {
+        if (!venc_available() || !encode_profile_supported(profile)) {
+            return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+        }
+        if (picture_width <= 0 || picture_height <= 0 ||
+            static_cast<uint32_t>(picture_width) > kMaxEncodeDim ||
+            static_cast<uint32_t>(picture_height) > kMaxEncodeDim ||
+            (static_cast<uint32_t>(picture_width) % VENC_ALIGN) != 0 ||
+            (static_cast<uint32_t>(picture_height) % VENC_ALIGN) != 0) {
+            return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
+        }
     }
     CodecKind codec = CodecKind::H264;
     if (!codec_for_profile(profile, &codec)) {
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     }
-    const int fd = connect_vdec_socket();
+    const int fd = is_encode ? connect_venc_socket() : connect_vdec_socket();
     if (fd < 0) {
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
@@ -2193,15 +3125,23 @@ VAStatus vtable_vaCreateContext(VADriverContextP ctx, VAConfigID config_id,
     ctx_sp->width = static_cast<uint32_t>(picture_width);
     ctx_sp->height = static_cast<uint32_t>(picture_height);
     ctx_sp->sock_fd = fd;
+    ctx_sp->is_encode = is_encode;
+    ctx_sp->enc_rate_control = cfg_rate_control;
     ctx_sp->open_width = ctx_sp->width;
     ctx_sp->open_height = ctx_sp->height;
+    ctx_sp->enc_open_width = ctx_sp->width;
+    ctx_sp->enc_open_height = ctx_sp->height;
     {
         std::lock_guard<std::mutex> lk(st->mu);
         ctx_sp->id = alloc_id_locked(st);
         st->contexts[ctx_sp->id] = ctx_sp;
     }
     try {
-        ctx_sp->rx_thread = std::thread(context_rx_loop, st, ctx_sp);
+        if (ctx_sp->is_encode) {
+            ctx_sp->rx_thread = std::thread(encode_rx_loop, st, ctx_sp);
+        } else {
+            ctx_sp->rx_thread = std::thread(context_rx_loop, st, ctx_sp);
+        }
         ctx_sp->rx_started = true;
     } catch (...) {
         {
@@ -2258,18 +3198,30 @@ VAStatus vtable_vaCreateBuffer(VADriverContextP ctx, VAContextID context,
     b.type = type;
     b.elem_size = size;
     b.num_elements = num_elements;
-    try {
-        b.data.assign(total, 0);
-    } catch (...) {
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
-    }
-    if (data != nullptr && total > 0) {
-        std::memcpy(b.data.data(), data, total);
+    if (type == VAEncCodedBufferType) {
+        b.coded = true;
+        if (vaapi_trace_enabled()) {
+            std::fprintf(stderr,
+                         "[u2604_vaapi] vaCreateBuffer coded size=%u n=%u\n",
+                         size, num_elements);
+        }
+    } else {
+        try {
+            b.data.assign(total, 0);
+        } catch (...) {
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        if (data != nullptr && total > 0) {
+            std::memcpy(b.data.data(), data, total);
+        }
     }
     std::lock_guard<std::mutex> lk(st->mu);
     const uint32_t id = alloc_id_locked(st);
     b.id = id;
     st->buffers[id] = std::move(b);
+    if (vaapi_trace_enabled() && type == VAEncCodedBufferType) {
+        std::fprintf(stderr, "[u2604_vaapi] coded buffer id=%u\n", id);
+    }
     *buf_id = id;
     return VA_STATUS_SUCCESS;
 }
@@ -2314,7 +3266,9 @@ void destroy_buffer_locked(DriverState* st, VABufferID buf_id) {
             munmap(b.mapped_ptr, b.mapped_len);
             b.mapped_ptr = nullptr;
             b.mapped_len = 0;
-            (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+            const uint64_t sync_flag =
+                b.writable ? kDmaBufSyncWrite : kDmaBufSyncRead;
+            (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | sync_flag);
         }
         if (b.image_fd >= 0) {
             close(b.image_fd);
@@ -2356,22 +3310,59 @@ VAStatus map_buffer_impl(DriverState* st, VABufferID buf_id, void** pbuf) {
     if (pbuf == nullptr) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
-    std::lock_guard<std::mutex> lk(st->mu);
+    std::unique_lock<std::mutex> lk(st->mu);
     auto it = st->buffers.find(buf_id);
     if (it == st->buffers.end()) {
         return VA_STATUS_ERROR_INVALID_BUFFER;
     }
     Buffer& b = it->second;
+    if (b.coded || b.type == VAEncCodedBufferType) {
+        b.coded = true;
+        if (vaapi_trace_enabled()) {
+            std::fprintf(stderr,
+                         "[u2604_vaapi] vaMapBuffer coded id=%u ready=%d err=%d\n",
+                         buf_id, b.coded_ready ? 1 : 0, b.coded_error ? 1 : 0);
+        }
+        if (!b.coded_ready && !b.coded_error) {
+            const VAStatus w =
+                wait_coded_buffer_locked(st, lk, b, kEncodeTimeoutMs);
+            if (w != VA_STATUS_SUCCESS) {
+                return w;
+            }
+        }
+        if (b.coded_error) {
+            return VA_STATUS_ERROR_ENCODING_ERROR;
+        }
+        if (b.coded_map_bytes.empty() && !b.coded_payload.empty()) {
+            b.coded_map_bytes = b.coded_payload;
+        }
+        VACodedBufferSegment* seg = &b.coded_segment;
+        std::memset(seg, 0, sizeof(*seg));
+        seg->size = static_cast<uint32_t>(b.coded_map_bytes.size());
+        seg->bit_offset = 0;
+        seg->status = 0;
+        seg->reserved = 0;
+        seg->buf =
+            b.coded_map_bytes.empty() ? nullptr : b.coded_map_bytes.data();
+        seg->next = nullptr;
+        ++b.map_count;
+        *pbuf = seg;
+        return VA_STATUS_SUCCESS;
+    }
     if (b.derived_image) {
         if (b.image_fd < 0) {
             return VA_STATUS_ERROR_INVALID_BUFFER;
         }
         if (b.mapped_ptr == nullptr) {
-            (void)dma_buf_sync(b.image_fd, kDmaBufSyncStart | kDmaBufSyncRead);
+            const uint64_t sync_flag =
+                b.writable ? kDmaBufSyncWrite : kDmaBufSyncRead;
+            const int prot = PROT_READ | (b.writable ? PROT_WRITE : 0);
+            (void)dma_buf_sync(b.image_fd, kDmaBufSyncStart | sync_flag);
             void* p = mmap(nullptr, static_cast<size_t>(b.image_size),
-                           PROT_READ, MAP_SHARED, b.image_fd, 0);
+                           prot, MAP_SHARED, b.image_fd, 0);
             if (p == MAP_FAILED) {
-                (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+                (void)dma_buf_sync(b.image_fd,
+                                   kDmaBufSyncEnd | sync_flag);
                 return VA_STATUS_ERROR_OPERATION_FAILED;
             }
             b.mapped_ptr = p;
@@ -2418,7 +3409,9 @@ VAStatus vtable_vaUnmapBuffer(VADriverContextP ctx, VABufferID buf_id) {
             munmap(b.mapped_ptr, b.mapped_len);
             b.mapped_ptr = nullptr;
             b.mapped_len = 0;
-            (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+            const uint64_t sync_flag =
+                b.writable ? kDmaBufSyncWrite : kDmaBufSyncRead;
+            (void)dma_buf_sync(b.image_fd, kDmaBufSyncEnd | sync_flag);
         }
     } else if (b.map_count > 0) {
         --b.map_count;
@@ -2462,6 +3455,14 @@ VAStatus vtable_vaBeginPicture(VADriverContextP ctx, VAContextID context,
             return VA_STATUS_ERROR_INVALID_SURFACE;
         }
         Surface& s = sit->second;
+        if (ctx_sp->is_encode) {
+            ++s.generation;
+            clear_picture_state(*ctx_sp);
+            ctx_sp->in_picture = true;
+            ctx_sp->render_target = render_target;
+            ctx_sp->render_gen = s.generation;
+            return VA_STATUS_SUCCESS;
+        }
         release_surface_lease_locked(st, s, releases);
         if (s.local_fd >= 0) {
             close(s.local_fd);
@@ -2514,6 +3515,48 @@ VAStatus vtable_vaRenderPicture(VADriverContextP ctx, VAContextID context,
     Context& c = *ctx_sp;
     if (!c.in_picture) {
         return VA_STATUS_ERROR_INVALID_CONTEXT;
+    }
+    if (c.is_encode) {
+        for (int i = 0; i < num_buffers; ++i) {
+            auto bit = st->buffers.find(buffers[i]);
+            if (bit == st->buffers.end()) {
+                return VA_STATUS_ERROR_INVALID_BUFFER;
+            }
+            Buffer& b = bit->second;
+            if (vaapi_trace_enabled()) {
+                std::fprintf(stderr,
+                             "[u2604_vaapi] enc render buf=%u type=%u size=%zu\n",
+                             buffers[i], static_cast<unsigned>(b.type),
+                             b.data.size());
+            }
+            switch (b.type) {
+                case VAEncSequenceParameterBufferType:
+                    c.enc_seq_raw = b.data;
+                    c.enc_have_seq = true;
+                    break;
+                case VAEncPictureParameterBufferType:
+                    c.enc_pic_raw = b.data;
+                    c.enc_have_pic = true;
+                    break;
+                case VAEncSliceParameterBufferType:
+                    c.enc_slice_raw = b.data;
+                    c.enc_have_slice = true;
+                    break;
+                case VAEncMiscParameterBufferType:
+                    parse_enc_misc(c, b.data);
+                    break;
+                case VAEncPackedHeaderParameterBufferType:
+                case VAEncPackedHeaderDataBufferType:
+                    break;
+                case VAEncCodedBufferType:
+                    c.enc_coded_buf_rendered = buffers[i];
+                    b.coded = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return VA_STATUS_SUCCESS;
     }
     for (int i = 0; i < num_buffers; ++i) {
         auto bit = st->buffers.find(buffers[i]);
@@ -2644,6 +3687,9 @@ VAStatus vtable_vaEndPicture(VADriverContextP ctx, VAContextID context) {
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         }
         need_reconnect = ctx_sp->eos_sent;
+    }
+    if (ctx_sp->is_encode) {
+        return encode_end_picture_impl(st, ctx_sp);
     }
     if (need_reconnect) {
         if (!reconnect_context_after_eos(st, ctx_sp)) {
@@ -2849,6 +3895,83 @@ void fill_p010_format(VAImageFormat* fmt) {
     fmt->bits_per_pixel = 24;
 }
 
+// Create a writable derived image backed by the surface's persistent
+// NV12/P010 CPU/GPU-shared buffer.  Used by encode input surfaces (uploaded
+// through vaDeriveImage + vaMapBuffer instead of vaPutImage).
+VAStatus derive_fresh_surface_image_locked(DriverState* st, Surface& s,
+                                           VAImage* image) {
+    if (!ensure_persistent_surface(s)) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    if (s.persistent_fd < 0 || s.persistent_size == 0) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    const uint32_t fw = s.width;
+    const uint32_t fh = s.height;
+    if (fw == 0 || fh == 0 || fw > 65535 || fh > 65535) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    const bool surf_p010 = s.is_p010;
+    const uint32_t stride = s.persistent_stride;
+    const uint32_t slice_h = s.persistent_slice_h;
+    const uint64_t y_bytes = static_cast<uint64_t>(stride) * slice_h;
+    const uint32_t uv_off = static_cast<uint32_t>(
+        std::min<uint64_t>(y_bytes, 0xffffffffull));
+    const uint64_t size = s.persistent_size;
+    if (size == 0 || size > 0xffffffffull) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    const int dup_fd = fcntl(s.persistent_fd, F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    Buffer b;
+    b.type = VAImageBufferType;
+    b.elem_size = static_cast<unsigned int>(size);
+    b.num_elements = 1;
+    b.derived_image = true;
+    b.writable = true;
+    b.image_fd = dup_fd;
+    b.image_size = size;
+    const uint32_t buf_id = alloc_id_locked(st);
+    b.id = buf_id;
+    st->buffers[buf_id] = std::move(b);
+
+    Image img;
+    img.id = alloc_id_locked(st);
+    img.buffer_id = buf_id;
+    img.derived = true;
+    img.fourcc = surf_p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+    img.width = fw;
+    img.height = fh;
+    img.num_planes = 2;
+    img.pitches[0] = stride;
+    img.pitches[1] = stride;
+    img.offsets[0] = 0;
+    img.offsets[1] = uv_off;
+    img.data_size = static_cast<uint32_t>(size);
+    const uint32_t image_id = img.id;
+    st->images[image_id] = img;
+
+    std::memset(image, 0, sizeof(*image));
+    image->image_id = image_id;
+    if (surf_p010) {
+        fill_p010_format(&image->format);
+    } else {
+        fill_nv12_format(&image->format);
+    }
+    image->buf = buf_id;
+    image->width = static_cast<uint16_t>(fw);
+    image->height = static_cast<uint16_t>(fh);
+    image->data_size = static_cast<uint32_t>(size);
+    image->num_planes = 2;
+    image->pitches[0] = stride;
+    image->pitches[1] = stride;
+    image->offsets[0] = 0;
+    image->offsets[1] = uv_off;
+    return VA_STATUS_SUCCESS;
+}
+
 VAStatus vtable_vaQueryImageFormats(VADriverContextP ctx,
                                     VAImageFormat* format_list,
                                     int* num_formats) {
@@ -2956,6 +4079,27 @@ VAStatus vtable_vaDeriveImage(VADriverContextP ctx, VASurfaceID surface,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     std::unique_lock<std::mutex> lk(st->mu, std::defer_lock);
+    {
+        lk.lock();
+        auto sit = st->surfaces.find(surface);
+        if (sit == st->surfaces.end()) {
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+        Surface& s = sit->second;
+        if (!s.has_frame && !s.waiting) {
+            if (vaapi_trace_enabled()) {
+                std::fprintf(stderr,
+                             "[u2604_vaapi] vaDeriveImage fresh surface=%u "
+                             "%ux%u writable\n",
+                             static_cast<unsigned>(surface), s.width,
+                             s.height);
+            }
+            const VAStatus r = derive_fresh_surface_image_locked(st, s, image);
+            lk.unlock();
+            return r;
+        }
+        lk.unlock();
+    }
     Surface* sp = nullptr;
     const VAStatus wr = lock_surface_ready(st, surface, kSyncTimeoutMs, lk, &sp);
     if (wr != VA_STATUS_SUCCESS) {
@@ -3238,18 +4382,251 @@ VAStatus vtable_vaPutImage(VADriverContextP ctx, VASurfaceID surface,
                            unsigned int src_width, unsigned int src_height,
                            int dest_x, int dest_y, unsigned int dest_width,
                            unsigned int dest_height) {
-    (void)ctx;
-    (void)surface;
-    (void)image;
-    (void)src_x;
-    (void)src_y;
-    (void)src_width;
-    (void)src_height;
-    (void)dest_x;
-    (void)dest_y;
-    (void)dest_width;
-    (void)dest_height;
-    return VA_STATUS_ERROR_UNIMPLEMENTED;
+    DriverState* st = get_state(ctx);
+    if (st == nullptr) {
+        return VA_STATUS_ERROR_INVALID_DISPLAY;
+    }
+    if (src_x < 0) {
+        src_x = 0;
+    }
+    if (src_y < 0) {
+        src_y = 0;
+    }
+    if (dest_x < 0) {
+        dest_x = 0;
+    }
+    if (dest_y < 0) {
+        dest_y = 0;
+    }
+    if (vaapi_trace_enabled()) {
+        std::fprintf(stderr,
+                     "[u2604_vaapi] vaPutImage surface=%u image=%u "
+                     "src=%ux%u@%d,%d dst=%ux%u@%d,%d\n",
+                     static_cast<unsigned>(surface),
+                     static_cast<unsigned>(image), src_width, src_height,
+                     src_x, src_y, dest_width, dest_height, dest_x, dest_y);
+    }
+    std::lock_guard<std::mutex> lk(st->mu);
+    auto sit = st->surfaces.find(surface);
+    if (sit == st->surfaces.end()) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+    Surface& s = sit->second;
+    if (s.waiting) {
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    }
+    auto iit = st->images.find(image);
+    if (iit == st->images.end()) {
+        return VA_STATUS_ERROR_INVALID_IMAGE;
+    }
+    const Image img = iit->second;
+    auto bit = st->buffers.find(img.buffer_id);
+    if (bit == st->buffers.end()) {
+        return VA_STATUS_ERROR_INVALID_IMAGE;
+    }
+    Buffer& sbuf = bit->second;
+    const bool img_p010 = (img.fourcc == VA_FOURCC_P010);
+    if (img_p010 != s.is_p010) {
+        return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
+    }
+    if (!ensure_persistent_surface(s)) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+    uint8_t* dst = static_cast<uint8_t*>(s.persistent_map);
+    if (dst == nullptr || s.persistent_size == 0) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+
+    const uint8_t* src = nullptr;
+    size_t src_size = 0;
+    int tmp_fd = -1;
+    void* tmp_map = MAP_FAILED;
+    if (sbuf.derived_image) {
+        if (sbuf.image_fd < 0 || sbuf.image_size == 0) {
+            return VA_STATUS_ERROR_INVALID_IMAGE;
+        }
+        tmp_fd = fcntl(sbuf.image_fd, F_DUPFD_CLOEXEC, 0);
+        if (tmp_fd < 0) {
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        (void)dma_buf_sync(tmp_fd, kDmaBufSyncStart | kDmaBufSyncRead);
+        tmp_map = mmap(nullptr, static_cast<size_t>(sbuf.image_size), PROT_READ,
+                       MAP_SHARED, tmp_fd, 0);
+        if (tmp_map == MAP_FAILED) {
+            (void)dma_buf_sync(tmp_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+            close(tmp_fd);
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        src = static_cast<const uint8_t*>(tmp_map);
+        src_size = static_cast<size_t>(sbuf.image_size);
+    } else {
+        if (sbuf.data.empty()) {
+            return VA_STATUS_ERROR_INVALID_IMAGE;
+        }
+        src = sbuf.data.data();
+        src_size = sbuf.data.size();
+    }
+    auto cleanup_src = [&]() {
+        if (tmp_map != MAP_FAILED && tmp_map != nullptr) {
+            munmap(tmp_map, static_cast<size_t>(sbuf.image_size));
+        }
+        if (tmp_fd >= 0) {
+            (void)dma_buf_sync(tmp_fd, kDmaBufSyncEnd | kDmaBufSyncRead);
+            close(tmp_fd);
+        }
+    };
+
+    const uint32_t bpp = s.is_p010 ? 2u : 1u;
+    const uint32_t src_w = img.width;
+    const uint32_t src_h = img.height;
+    const uint32_t sx = static_cast<uint32_t>(src_x);
+    const uint32_t sy = static_cast<uint32_t>(src_y);
+    const uint32_t dx = static_cast<uint32_t>(dest_x);
+    const uint32_t dy = static_cast<uint32_t>(dest_y);
+    if (src_width == 0) {
+        src_width = src_w;
+    }
+    if (src_height == 0) {
+        src_height = src_h;
+    }
+    if (dest_width == 0) {
+        dest_width = src_width;
+    }
+    if (dest_height == 0) {
+        dest_height = src_height;
+    }
+    if (sx >= src_w || sy >= src_h || dx >= s.width || dy >= s.height) {
+        cleanup_src();
+        return VA_STATUS_SUCCESS;
+    }
+    const uint32_t sw = std::min<uint32_t>(src_width, src_w - sx);
+    const uint32_t sh = std::min<uint32_t>(src_height, src_h - sy);
+    const uint32_t dw = std::min<uint32_t>(dest_width, s.width - dx);
+    const uint32_t dh = std::min<uint32_t>(dest_height, s.height - dy);
+    if (sw == 0 || sh == 0 || dw == 0 || dh == 0) {
+        cleanup_src();
+        return VA_STATUS_SUCCESS;
+    }
+    const uint32_t src_stride = img.pitches[0];
+    const uint32_t src_stride1 = img.pitches[1];
+    const uint32_t src_off0 = img.offsets[0];
+    const uint32_t src_off1 = img.offsets[1];
+    const uint32_t dst_stride = s.persistent_stride;
+    const uint32_t dst_slice_h = s.persistent_slice_h;
+    const uint64_t dst_uv_off =
+        static_cast<uint64_t>(dst_stride) * dst_slice_h;
+    if (s.persistent_fd >= 0) {
+        (void)dma_buf_sync(s.persistent_fd,
+                           kDmaBufSyncStart | kDmaBufSyncWrite);
+    }
+    bool ok = true;
+    if (sw == dw && sh == dh) {
+        const uint32_t row_bytes = sw * bpp;
+        for (uint32_t row = 0; row < sh && ok; ++row) {
+            const uint64_t so = static_cast<uint64_t>(src_off0) +
+                                static_cast<uint64_t>(sy + row) * src_stride +
+                                static_cast<uint64_t>(sx) * bpp;
+            const uint64_t doff =
+                static_cast<uint64_t>(dy + row) * dst_stride +
+                static_cast<uint64_t>(dx) * bpp;
+            if (so + row_bytes > src_size ||
+                doff + row_bytes > s.persistent_size) {
+                ok = false;
+                break;
+            }
+            nv12_copy_bytes(dst + doff, src + so, row_bytes);
+        }
+        if (ok) {
+            const uint32_t csx = sx / 2u;
+            const uint32_t csy = sy / 2u;
+            const uint32_t cdx = dx / 2u;
+            const uint32_t cdy = dy / 2u;
+            const uint32_t cw = (dw + 1u) / 2u;
+            const uint32_t ch = (dh + 1u) / 2u;
+            const uint32_t uv_row_bytes = cw * 2u * bpp;
+            for (uint32_t row = 0; row < ch && ok; ++row) {
+                const uint64_t so = static_cast<uint64_t>(src_off1) +
+                                    static_cast<uint64_t>(csy + row) *
+                                        src_stride1 +
+                                    static_cast<uint64_t>(csx) * 2u * bpp;
+                const uint64_t doff =
+                    dst_uv_off +
+                    static_cast<uint64_t>(cdy + row) * dst_stride +
+                    static_cast<uint64_t>(cdx) * 2u * bpp;
+                if (so + uv_row_bytes > src_size ||
+                    doff + uv_row_bytes > s.persistent_size) {
+                    ok = false;
+                    break;
+                }
+                nv12_copy_bytes(dst + doff, src + so, uv_row_bytes);
+            }
+        }
+    } else {
+        // Nearest-neighbour scaling fallback (clients normally use 1:1).
+        for (uint32_t row = 0; row < dh && ok; ++row) {
+            const uint32_t sr = std::min<uint32_t>(
+                sy + static_cast<uint32_t>(
+                         (static_cast<uint64_t>(row) * sh) / dh),
+                src_h - 1u);
+            for (uint32_t col = 0; col < dw; ++col) {
+                const uint32_t sc = std::min<uint32_t>(
+                    sx + static_cast<uint32_t>(
+                             (static_cast<uint64_t>(col) * sw) / dw),
+                    src_w - 1u);
+                const uint64_t so = static_cast<uint64_t>(src_off0) +
+                                    static_cast<uint64_t>(sr) * src_stride +
+                                    static_cast<uint64_t>(sc) * bpp;
+                const uint64_t doff =
+                    static_cast<uint64_t>(dy + row) * dst_stride +
+                    static_cast<uint64_t>(dx + col) * bpp;
+                if (so + bpp > src_size ||
+                    doff + bpp > s.persistent_size) {
+                    ok = false;
+                    break;
+                }
+                std::memcpy(dst + doff, src + so, bpp);
+            }
+        }
+        const uint32_t c_dw = (dw + 1u) / 2u;
+        const uint32_t c_dh = (dh + 1u) / 2u;
+        const uint32_t src_cw = (sw + 1u) / 2u;
+        const uint32_t src_ch = (sh + 1u) / 2u;
+        for (uint32_t row = 0; row < c_dh && ok; ++row) {
+            const uint32_t sr =
+                (sy / 2u) + std::min<uint32_t>(
+                                static_cast<uint32_t>(
+                                    (static_cast<uint64_t>(row) * src_ch) /
+                                    std::max<uint32_t>(c_dh, 1u)),
+                                std::max<uint32_t>(src_ch, 1u) - 1u);
+            for (uint32_t col = 0; col < c_dw; ++col) {
+                const uint32_t sc =
+                    (sx / 2u) + std::min<uint32_t>(
+                                    static_cast<uint32_t>(
+                                        (static_cast<uint64_t>(col) * src_cw) /
+                                        std::max<uint32_t>(c_dw, 1u)),
+                                    std::max<uint32_t>(src_cw, 1u) - 1u);
+                const uint64_t so = static_cast<uint64_t>(src_off1) +
+                                    static_cast<uint64_t>(sr) * src_stride1 +
+                                    static_cast<uint64_t>(sc) * 2u * bpp;
+                const uint64_t doff =
+                    dst_uv_off +
+                    static_cast<uint64_t>((dy / 2u) + row) * dst_stride +
+                    static_cast<uint64_t>((dx / 2u) + col) * 2u * bpp;
+                if (so + 2u * bpp > src_size ||
+                    doff + 2u * bpp > s.persistent_size) {
+                    ok = false;
+                    break;
+                }
+                std::memcpy(dst + doff, src + so, 2u * bpp);
+            }
+        }
+    }
+    if (s.persistent_fd >= 0) {
+        (void)dma_buf_sync(s.persistent_fd,
+                           kDmaBufSyncEnd | kDmaBufSyncWrite);
+    }
+    cleanup_src();
+    return ok ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_OPERATION_FAILED;
 }
 
 VAStatus fill_export_descriptor(Surface& s, bool use_separate,
@@ -3430,6 +4807,7 @@ VAStatus vtable_vaQuerySurfaceAttributes(VADriverContextP ctx,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     bool cfg_p010 = false;
+    bool cfg_encode = false;
     {
         std::lock_guard<std::mutex> lk(st->mu);
         auto cit = st->configs.find(config);
@@ -3438,7 +4816,9 @@ VAStatus vtable_vaQuerySurfaceAttributes(VADriverContextP ctx,
         }
         cfg_p010 = (cit->second.profile == VAProfileHEVCMain10) &&
                    p010_enabled();
+        cfg_encode = (cit->second.entrypoint == VAEntrypointEncSlice);
     }
+    const uint32_t max_dim = cfg_encode ? kMaxEncodeDim : kMaxPictureDim;
     VASurfaceAttrib attrs[6];
     std::memset(attrs, 0, sizeof(attrs));
     attrs[0].type = VASurfaceAttribPixelFormat;
@@ -3455,7 +4835,7 @@ VAStatus vtable_vaQuerySurfaceAttributes(VADriverContextP ctx,
     attrs[2].type = VASurfaceAttribMaxWidth;
     attrs[2].flags = VA_SURFACE_ATTRIB_GETTABLE;
     attrs[2].value.type = VAGenericValueTypeInteger;
-    attrs[2].value.value.i = static_cast<int32_t>(kMaxPictureDim);
+    attrs[2].value.value.i = static_cast<int32_t>(max_dim);
 
     attrs[3].type = VASurfaceAttribMinHeight;
     attrs[3].flags = VA_SURFACE_ATTRIB_GETTABLE;
@@ -3465,7 +4845,7 @@ VAStatus vtable_vaQuerySurfaceAttributes(VADriverContextP ctx,
     attrs[4].type = VASurfaceAttribMaxHeight;
     attrs[4].flags = VA_SURFACE_ATTRIB_GETTABLE;
     attrs[4].value.type = VAGenericValueTypeInteger;
-    attrs[4].value.value.i = static_cast<int32_t>(kMaxPictureDim);
+    attrs[4].value.value.i = static_cast<int32_t>(max_dim);
 
     attrs[5].type = VASurfaceAttribMemoryType;
     attrs[5].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
@@ -3725,14 +5105,35 @@ VAStatus vtable_vaQueryProcessingRate(VADriverContextP ctx,
 
 VAStatus vtable_vaSyncBuffer(VADriverContextP ctx, VABufferID buf_id,
                              uint64_t timeout_ns) {
-    (void)timeout_ns;
     DriverState* st = get_state(ctx);
     if (st == nullptr) {
         return VA_STATUS_ERROR_INVALID_DISPLAY;
     }
-    std::lock_guard<std::mutex> lk(st->mu);
-    if (st->buffers.find(buf_id) == st->buffers.end()) {
+    std::unique_lock<std::mutex> lk(st->mu);
+    auto it = st->buffers.find(buf_id);
+    if (it == st->buffers.end()) {
         return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    Buffer& b = it->second;
+    if (vaapi_trace_enabled()) {
+        std::fprintf(stderr,
+                     "[u2604_vaapi] vaSyncBuffer id=%u type=%u coded=%d ready=%d "
+                     "err=%d timeout_ns=%llu\n",
+                     buf_id, static_cast<unsigned>(b.type), b.coded ? 1 : 0,
+                     b.coded_ready ? 1 : 0, b.coded_error ? 1 : 0,
+                     static_cast<unsigned long long>(timeout_ns));
+    }
+    if (b.coded || b.type == VAEncCodedBufferType) {
+        int timeout_ms = kEncodeTimeoutMs;
+        if (timeout_ns == 0) {
+            timeout_ms = 0;
+        } else if (timeout_ns >= 60000000000ull) {
+            timeout_ms = 60000;
+        } else {
+            const uint64_t ms = (timeout_ns + 999999ull) / 1000000ull;
+            timeout_ms = static_cast<int>(ms);
+        }
+        return wait_coded_buffer_locked(st, lk, b, timeout_ms);
     }
     return VA_STATUS_SUCCESS;
 }

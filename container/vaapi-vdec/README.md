@@ -61,9 +61,30 @@ fd、stride、slice_height、`y_offset`/`uv_offset`，供 `ffmpeg -hwaccel vaapi
 | `av1_bitstream.h` | AV1 OBU 扫描与 Sequence Header OBU（`obu_type == 1`）合成：首帧/关键帧缺少 Sequence Header OBU 时按 `VADecPictureParameterBufferAV1` 生成最小合规 OBU 并前置，否则原样透传 |
 | `u2604_drv_video.cpp` | VA-API 1.23 驱动本体：H.264/HEVC/VP9/AV1 VLD profile、NV12、surface/context/buffer/vtable、DMA-BUF 分配与持久预导出、VA-API surface 导出/derive、`u2604-vdecd` socket 会话与 lease/flush、同步/EOS 恢复 |
 | `libu2604_dri_render.c` | 可选 `LD_PRELOAD` 垫片：`U2604_DRI_RENDER_SHIM=1` 时把 `/dev/dri/renderD128` 重定向到 `/dev/dri/card0`（或 `U2604_DRI_RENDER_TARGET`），包装 `open/open64/openat/openat64/access/stat/lstat`；XRING O1 无 `renderD*` |
-| `test_vaapi_host.cpp` | 单元测试（BitWriter/H.264/HEVC/AV1）与真实 `libva.so.2`/`libva-drm.so.2` 集成测试（H.264/HEVC/VP9/AV1/stress/持久预导出/同步与 EOS 恢复），共 87 项 |
+| `test_vaapi_host.cpp` | 单元测试（BitWriter/H.264/HEVC/AV1/nv12_copy）与真实 `libva.so.2`/`libva-drm.so.2` 集成测试（H.264/HEVC/VP9/AV1/stress/持久预导出/同步与 EOS 恢复 + T86 `VAEntrypointEncSlice` 编码/属性/FakeVencServer + 外部 `u2604-vencd` mock 验证），共 145 项 |
 | `build.sh` | 构建 host x86_64 与 ARM64 驱动/垫片/测试二进制 |
-| `test-vaapi-vdec.sh` | 对 Phase 1 mock 守护（`--isolate 1`）的端到端集成测试（8 项脚本检查 + 87 项驱动单测） |
+| `test-vaapi-vdec.sh` | 对 Phase 1 mock 守护（`--isolate 1`）与 T86 venc mock 守护的端到端集成测试（15 项脚本检查 + 145 项驱动单测，含真实 `ffmpeg` `h264_vaapi`/`hevc_vaapi` mock 编码） |
+
+## T86 硬件编码（`VAEntrypointEncSlice`）
+
+驱动同时导出 `VAEntrypointEncSlice`（H.264 `ConstrainedBaseline`/`Main`/`High`
+与 `VAProfileHEVCMain`，仅当 `/opt/mb-sock/venc.sock` 存在或
+`U2604_VENC_SOCK` 已设置时开放；`U2604_VAAPI_ENABLE_ENC=0` 可关闭）。
+`vaGetConfigAttributes` 返回 `VA_RT_FORMAT_YUV420`、
+`VA_RC_CQP|VA_RC_CBR|VA_RC_VBR`、`VA_ENC_PACKED_HEADER_NONE`、
+`EncMaxRefFrames=1`（P-only 低延迟）、`EncMaxSlices=1`、
+`EncSliceStructure` 与 `MaxPictureWidth/Height=8192`。
+
+- 输入 surface 通过可写 `vaDeriveImage` + `vaMapBuffer`（主要路径，ffmpeg
+  `hwupload`）或 `vaCreateImage` + `vaPutImage`（兼容路径）写入持久 NV12
+  DMA-BUF；`vaBeginPicture`/`vaRenderPicture`/`vaEndPicture` 接收
+  sequence/picture/slice/misc 参数，经 `VAEncPictureParameterBuffer::coded_buf`
+  关联 `VAEncCodedBufferType`，编码结果以 `VACodedBufferSegment` 返回；
+  `vaSyncBuffer`/`vaMapBuffer` 等待对应 PTS 的 Annex-B 码流（含自包含 SPS/PPS）。
+- 驱动通过 `AF_UNIX` + `SCM_RIGHTS` 把输入 NV12 DMA-BUF fd 送入
+  [`host/venc-bridge/`](../../host/venc-bridge/README.md) 的 `u2604-vencd`；
+  `U2604_VENC_INLINE=1` 可回退为内联 NV12 字节（CPU 拷贝）。
+- `U2604_VAAPI_ENABLE_P010` 与 `U2604_VAAPI_ENABLE_AV1` 默认仍保持关闭。
 
 ### 编解码专项路径
 
@@ -109,7 +130,8 @@ BUILD_DIR=/tmp/vdec-build \
 与 `$BUILD_DIR/arm64/{u2604_drv_video.so,libu2604_dri_render.so}`。
 `test-vaapi-vdec.sh` 若未找到 `${BUILD_DIR}/u2604-vdecd-host-mock` 会自动调用
 `host/vdec-bridge/build.sh`；`VDECD_MOCK` 可显式覆盖 mock 路径。预期结果：
-驱动单测 **87/87** + 脚本集成 **8/8** 全部 PASS（含 `u2604-vdecd` fd 精确回到基线、
+驱动单测 **145/145** + 脚本集成 **15/15** 全部 PASS（含 `u2604-vdecd` /
+`u2604-vencd` fd 精确回到基线、真实 `ffmpeg` `h264_vaapi`/`hevc_vaapi` mock 编码、
 `libu2604_dri_render.so` 重定向开关测试、零宿主 home 路径字符串检查）。
 
 ## 运行时部署

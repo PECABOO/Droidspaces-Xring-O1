@@ -192,6 +192,8 @@ socket_owner_alive() {
             _so_pat=u2604-mali-bridge; _so_pf=server.pid ;;
         vdec.sock)
             _so_pat=u2604-vdecd; _so_pf=vdec.pid ;;
+        venc.sock)
+            _so_pat=u2604-vencd; _so_pf=venc.pid ;;
     esac
     if [ -n "$_so_pat" ]; then
         _so_pid=$(cat "$PERSIST/$_so_pf" 2>/dev/null)
@@ -218,7 +220,7 @@ socket_owner_alive() {
 
 clean_stale_sockets() {
     for _cs in touchpad.sock touchpad-ctl.sock kbd.sock kbd-ctl.sock \
-               brightness.sock mali.sock kbd-caps.sock vdec.sock; do
+               brightness.sock mali.sock kbd-caps.sock vdec.sock venc.sock; do
         if [ -S "$SOCK_DIR/$_cs" ]; then
             socket_owner_alive "$_cs" && continue
             rm -f "$SOCK_DIR/$_cs" 2>/dev/null
@@ -409,6 +411,7 @@ stop_desktop_daemons() {
     stop_pidfile "u2604-mali-host/supervisor.sh" sup.pid
     stop_pidfile "u2604-mali-bridge" server.pid
     stop_pidfile "u2604-vdecd" vdec.pid
+    stop_pidfile "u2604-vencd" venc.pid
     rmdir "$PERSIST/gpufreq-boost.lock" 2>/dev/null || true
     rmdir "$PERSIST/gpufreq-boost-watchdog.lock" 2>/dev/null || true
     clean_stale_sockets
@@ -487,6 +490,21 @@ start_desktop_daemons() {
             setsid "$PERSIST/u2604-vdecd" \
                 --socket "$SOCK_DIR/vdec.sock" \
                 --pidfile "$PERSIST/vdec.pid" \
+                --allow-uid 0,1000 \
+                </dev/null >/dev/null 2>&1 &
+        fi
+    fi
+    if [ -x "$PERSIST/u2604-vencd" ] && \
+       [ ! -e "$PERSIST/no-venc" ]; then
+        _ve_pid=$(cat "$PERSIST/venc.pid" 2>/dev/null)
+        case "$_ve_pid" in
+            ''|*[!0-9]*) _ve_pid="" ;;
+        esac
+        if [ -z "$_ve_pid" ] || [ ! -d "/proc/$_ve_pid" ] || \
+           ! grep -q "u2604-vencd" "/proc/$_ve_pid/cmdline" 2>/dev/null; then
+            setsid "$PERSIST/u2604-vencd" \
+                --socket "$SOCK_DIR/venc.sock" \
+                --pidfile "$PERSIST/venc.pid" \
                 --allow-uid 0,1000 \
                 </dev/null >/dev/null 2>&1 &
         fi
