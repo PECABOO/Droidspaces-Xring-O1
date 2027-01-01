@@ -53,6 +53,10 @@ sudo rm -rf /opt/u2604-box64-next-exp
 `container/wine/bin/wine64-box` defaults to the PanVK kbase stack in
 `/opt/u2604-panvk` (`panfrost_icd.aarch64.json`, symlink to
 `share/vulkan/icd.d/panfrost_icd.aarch64.json`, and `/opt/u2604-panvk/lib`),
+keeps Vulkan/DXVK on PanVK Vulkan 1.4, and routes OpenGL (`winex11`/`wined3d`
+GL) to Native Panfrost GL 4.6 from the same unified prefix
+(`GALLIUM_DRIVER=panfrost`, `MESA_LOADER_DRIVER_OVERRIDE=panfrost`,
+`PANFROST_KBASE_GL_DEFAULT=panfrost`),
 enables `DXVK_STATE_CACHE=1` (cached under
 `${XDG_CACHE_HOME:-$HOME/.cache}/dxvk-state-cache`) and
 `MESA_SHADER_CACHE_MAX_SIZE=2G`, and prefers

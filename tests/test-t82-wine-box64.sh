@@ -108,6 +108,16 @@ assert_eq "default LD_LIBRARY_PATH is panvk lib" \
     "$(get_var "$OUT" LD_LIBRARY_PATH)" "$MOCK_PANVK/lib"
 assert_eq "default LIBGL_DRIVERS_PATH is panvk dri" \
     "$(get_var "$OUT" LIBGL_DRIVERS_PATH)" "$MOCK_PANVK/lib/dri"
+assert_eq "default OpenGL driver is Native Panfrost" \
+    "$(get_var "$OUT" GALLIUM_DRIVER)" "panfrost"
+assert_eq "default Mesa loader override is Native Panfrost" \
+    "$(get_var "$OUT" MESA_LOADER_DRIVER_OVERRIDE)" "panfrost"
+assert_eq "default PANFROST_KBASE_GL_DEFAULT is panfrost" \
+    "$(get_var "$OUT" PANFROST_KBASE_GL_DEFAULT)" "panfrost"
+assert_eq "default PANFROST_ROOT is PanVK unified root" \
+    "$(get_var "$OUT" PANFROST_ROOT)" "$MOCK_PANVK"
+assert_eq "default PANFROST_KBASE_DEVICE is /dev/mali0" \
+    "$(get_var "$OUT" PANFROST_KBASE_DEVICE)" "/dev/mali0"
 assert_eq "default DXVK_STATE_CACHE=1" "$(get_var "$OUT" DXVK_STATE_CACHE)" "1"
 assert_eq "default DXVK_STATE_CACHE_PATH" \
     "$(get_var "$OUT" DXVK_STATE_CACHE_PATH)" "$TMP/cache/dxvk-state-cache"
@@ -207,6 +217,15 @@ assert_eq "BOX64_DYNAREC_BIGBLOCK override wins over perf" \
     "$(get_var "$OUT_OVR" BOX64_DYNAREC_BIGBLOCK)" "1"
 assert_eq "U2604_BOX64_BIN override wins" "$(get_var "$OUT_OVR" BOX64_BIN_USED)" "$MOCK_BOX64_ALT"
 
+OUT_GL_OVR=$(run_mock GALLIUM_DRIVER=zink MESA_LOADER_DRIVER_OVERRIDE=zink \
+    PANFROST_KBASE_GL_DEFAULT=zink PANFROST_ROOT=/custom/panfrost)
+assert_eq "GALLIUM_DRIVER override wins" "$(get_var "$OUT_GL_OVR" GALLIUM_DRIVER)" "zink"
+assert_eq "MESA_LOADER_DRIVER_OVERRIDE override wins" \
+    "$(get_var "$OUT_GL_OVR" MESA_LOADER_DRIVER_OVERRIDE)" "zink"
+assert_eq "PANFROST_KBASE_GL_DEFAULT override wins" \
+    "$(get_var "$OUT_GL_OVR" PANFROST_KBASE_GL_DEFAULT)" "zink"
+assert_eq "PANFROST_ROOT override wins" "$(get_var "$OUT_GL_OVR" PANFROST_ROOT)" "/custom/panfrost"
+
 echo "== 4. fallback ICD path under share/vulkan/icd.d =="
 rm -f "$MOCK_PANVK/panfrost_icd.aarch64.json"
 OUT_FB=$(run_mock)
@@ -219,6 +238,11 @@ if grep -v '^[[:space:]]*#' "$WINE64_BOX" | grep -Eq '90-droidbridge|/opt/mali-s
     bad "wine64-box contains legacy default reference"
 else
     ok "wine64-box free of legacy 90-droidbridge / mali-stack / kopper / BOX64_SSE41 defaults"
+fi
+if grep -v '^[[:space:]]*#' "$WINE_MALI" | grep -Eq '90-droidbridge|/opt/mali-stack|kopper|GALLIUM_DRIVER=zink|MESA_LOADER_DRIVER_OVERRIDE=zink'; then
+    bad "wine-mali contains legacy bridge/Zink defaults"
+else
+    ok "wine-mali routes OpenGL to Native Panfrost while keeping PanVK Vulkan"
 fi
 
 echo "== Summary: $pass passed, $fail failed =="

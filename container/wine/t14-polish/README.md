@@ -1,6 +1,6 @@
 # `container/wine/t14-polish/` — Hangover / Wine 桌面体验完善包（T14）
 
-> 面向 Ubuntu 26.04 arm64 容器 + Hangover 11.16（ARM64 Wine + FEX/ARM64EC + DXVK + PanVK）：
+> 面向 Ubuntu 26.04 arm64 容器 + Hangover 11.16（ARM64 Wine + FEX/ARM64EC + DXVK + PanVK Vulkan 1.4 + Native Panfrost GL 4.6）：
 > 一键配置 CJK 字体回退、HiDPI（默认 144 DPI）、PulseAudio 音频后端、干净环境启动器与只读探针验证。
 > 设计保证：可备份、可幂等重跑、可一键回滚、绝不触碰现役 Steam 登录态。
 
@@ -9,7 +9,7 @@
 | 文件 | 说明 |
 |---|---|
 | [`u2604-wine-polish.sh`](u2604-wine-polish.sh) | 主配置脚本（`--check` / `--apply` / `--rollback` / `--render-reg`） |
-| [`wine-u2604`](wine-u2604) | 桌面环境变量隔离启动器（注入 Fcitx5/Wayland/PanVK/DXVK，不泄漏到宿主桌面 shell） |
+| [`wine-u2604`](wine-u2604) | 桌面环境变量隔离启动器（注入 Fcitx5/Wayland/Native Panfrost GL/PanVK Vulkan/DXVK，不泄漏到宿主桌面 shell） |
 | [`u2604-wine-smoke.sh`](u2604-wine-smoke.sh) | 容器内真机冒烟验证套件（校验注册表与探针输出） |
 | [`u2604-probe.c`](u2604-probe.c) | 无外部依赖的 Windows PE 综合探针源码（DPI / CJK 字形 / 剪贴板 / DirectSound & WASAPI 枚举 / D3D11 DXVK 链路） |
 | [`cjk-fonts.reg`](cjk-fonts.reg) | CJK 字体替换模板（Noto Sans/Serif CJK SC/TC/JP/KR） |

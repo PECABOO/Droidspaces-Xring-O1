@@ -6,11 +6,12 @@
 #  1) SDL_VIDEODRIVER=x11 必须显式覆盖：桌面会话导出的是 wayland，而 Steam 自带
 #     SDL 不支持本机 wayland -> steamwebhelper 报 "SDL_Init failed: wayland not
 #     available" 并每 10 s 重启一次。
-#  2) 必须把 PanVK / Mali-bridge 的 Mesa 注入从 Steam 客户端进程环境中剔除：
-#     桌面会话（GPU_STACK=panvk）导出 LD_LIBRARY_PATH=/opt/u2604-panvk/lib 等，
-#     Steam 自身的 CEF UI 跑在这套栈上会崩溃（无窗口 + webhelper 循环重启）。
-#     Steam UI 不需要 PanVK —— 实际运行 Windows 游戏时由兼容工具
-#     u2604-hangover-11.16/proton -> wine-mali -> panvk-run 自动启用 PanVK。
+#  2) 必须把 PanVK / Panfrost / Mali-bridge 的 Mesa 注入从 Steam 客户端进程环境中
+#     剔除：桌面会话导出 LD_LIBRARY_PATH=/opt/u2604-panvk/lib 等，Steam 自身的
+#     CEF UI 跑在这套栈上会崩溃（无窗口 + webhelper 循环重启）。Steam UI 继续走
+#     软件 CEF（-cef-disable-gpu）；实际运行 Windows 游戏时由兼容工具
+#     u2604-hangover-11.16/proton -> wine-mali -> panfrost-run 自动启用
+#     Native Panfrost GL 4.6（OpenGL）+ PanVK Vulkan 1.4（DXVK）。
 #  3) -nobigpicture：Big Picture（-gamepadui）在 GLX 下会触发 GLXBadPixmap 无画面。
 
 set -euo pipefail

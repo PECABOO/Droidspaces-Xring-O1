@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # u2604-gpu-stack — 切换 ubuntu2604 桌面的 GPU 栈
 #   status    查看当前配置与 gnome-shell 实际加载的图形库
-#   panvk     PanVK d840285 + Zink/kopper（GL 经 Zink，Vulkan 直连 PanVK）
-#   panfrost  Native Gallium Panfrost 7e6aeeb（GL/GLES 直驱 kbase）+ PanVK d840285（Vulkan）
+#   panvk     PanVK Vulkan 1.4 + Zink/kopper（GL 经 Zink，统一前缀 /opt/u2604-panvk）
+#   panfrost  Native Panfrost OpenGL 4.6（GL/GLES 直驱 kbase）+ PanVK Vulkan 1.4
+#             （优先统一前缀 /opt/u2604-panvk，兼容旧 /opt/u2604-panfrost-exp 回退）
 #   bridge    MaliBridge（/opt/mali-stack）回退栈
 set -euo pipefail
 CONF="/etc/ubuntu2604-desktop.conf"
@@ -15,7 +16,7 @@ show_status() {
     GPID="$(pgrep -x gnome-shell | head -n 1 || true)"
     if [ -n "$GPID" ]; then
         echo "PID: $GPID"
-        tr '\0' '\n' < "/proc/$GPID/environ" 2>/dev/null | grep -E '^(U2604_ACTIVE_GPU_STACK|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|MESA_SHADER_CACHE_MAX_SIZE|MESA_LOADER_DRIVER_OVERRIDE|GALLIUM_DRIVER|ANLAND_PRESENT_BACKEND)=' | sort || true
+        tr '\0' '\n' < "/proc/$GPID/environ" 2>/dev/null | grep -E '^(U2604_ACTIVE_GPU_STACK|PANFROST_ROOT|PANVK_ROOT|PANFROST_KBASE_GL_DEFAULT|VK_DRIVER_FILES|VK_ICD_FILENAMES|LD_LIBRARY_PATH|__EGL_VENDOR_LIBRARY_FILENAMES|MESA_SHADER_CACHE_MAX_SIZE|MESA_LOADER_DRIVER_OVERRIDE|GALLIUM_DRIVER|ANLAND_PRESENT_BACKEND)=' | sort || true
         echo "Loaded Vulkan/EGL libs:"
         grep -oE '/[^ ]*(libvulkan_panfrost|libvulkan_droidbridge|libEGL_mesa|libgallium)[^ ]*' "/proc/$GPID/maps" 2>/dev/null | sort -u || true
         echo "llvmpipe/swrast mappings: $(grep -cE 'llvmpipe|swrast' "/proc/$GPID/maps" 2>/dev/null || true)"
@@ -47,8 +48,16 @@ write_gpu_stack() {
         exit 1
     fi
     if [ "$target" = "panfrost" ]; then
-        if [ ! -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ]; then
-            echo "ERROR: /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so not found" >&2
+        local pf_ok=0
+        if [ -f /opt/u2604-panvk/lib/libgallium-26.3.0-devel.so ] && \
+           [ -f /opt/u2604-panvk/lib/dri/panfrost_dri.so ]; then
+            pf_ok=1
+        elif [ -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] && \
+             [ -f /opt/u2604-panfrost-exp/lib/dri/panfrost_dri.so ]; then
+            pf_ok=1
+        fi
+        if [ "$pf_ok" -ne 1 ]; then
+            echo "ERROR: Native Panfrost GL libs not found in /opt/u2604-panvk (unified) or /opt/u2604-panfrost-exp (legacy)" >&2
             exit 1
         fi
         if [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then

@@ -4,9 +4,11 @@
 # Modes:
 #   - U2604_XWAYLAND_SHM=1 : force software SHM (-shm), no glamor/Vulkan
 #   - U2604_XWAYLAND_SHM=0 : force glamor (do not inject -shm)
-#   - unset / "auto"       : enable glamor automatically on the PanVK direct-drive
-#                            desktop (U2604_ACTIVE_GPU_STACK=panvk), and keep -shm
-#                            on MaliBridge (bridge) to avoid the vkbridge pNext-47
+#   - unset / "auto"       : enable glamor automatically on the direct-drive
+#                            desktop stacks: panvk (PanVK/Zink) and panfrost
+#                            (Native Panfrost GL 4.6 via unified /opt/u2604-panvk
+#                            or legacy /opt/u2604-panfrost-exp). Keep -shm on
+#                            MaliBridge (bridge) to avoid the vkbridge pNext-47
 #                            0x0 segfault.
 #
 # Anti-deadlock note:
@@ -39,12 +41,24 @@ case "${U2604_XWAYLAND_SHM:-auto}" in
         USE_SHM=1
         ;;
     auto|*)
-        if [ "${U2604_ACTIVE_GPU_STACK:-}" = "panvk" ] && \
-           [ -r /opt/u2604-panvk/lib/libvulkan_panfrost.so ]; then
-            USE_SHM=0
-        else
-            USE_SHM=1
-        fi
+        case "${U2604_ACTIVE_GPU_STACK:-}" in
+            panvk)
+                if [ -r /opt/u2604-panvk/lib/libvulkan_panfrost.so ]; then
+                    USE_SHM=0
+                fi
+                ;;
+            panfrost)
+                if { [ -r /opt/u2604-panvk/lib/libgallium-26.3.0-devel.so ] && \
+                     [ -r /opt/u2604-panvk/lib/dri/panfrost_dri.so ]; } || \
+                   { [ -r /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] && \
+                     [ -r /opt/u2604-panfrost-exp/lib/dri/panfrost_dri.so ]; }; then
+                    USE_SHM=0
+                fi
+                ;;
+            *)
+                USE_SHM=1
+                ;;
+        esac
         ;;
 esac
 

@@ -183,12 +183,14 @@ su - "$DESKTOP_USER" -c '
     export WINEPREFIX="$HOME/.wine"
     export WINEDEBUG="-all"
     export WINEDLLOVERRIDES="mscoree,mshtml="
-    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/90-droidbridge.json
-    export VKBRIDGE_SOCKET=/opt/mb-sock/mali.sock
-    export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
-    export GALLIUM_DRIVER=zink
-    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export VK_ICD_FILENAMES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="/opt/u2604-panvk/lib/dri"
+    export PANFROST_ROOT=/opt/u2604-panvk
+    export PANFROST_KBASE_GL_DEFAULT=panfrost
+    export GALLIUM_DRIVER=panfrost
+    export MESA_LOADER_DRIVER_OVERRIDE=panfrost
 
     wineserver -k 2>/dev/null || true
     rm -rf "$WINEPREFIX"
@@ -228,12 +230,14 @@ su - "$DESKTOP_USER" -c '
     export WINEDLLOVERRIDES="mscoree,mshtml="
     export BOX64_DYNAREC=1
     export BOX64_NOBANNER=1
-    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/90-droidbridge.json
-    export VKBRIDGE_SOCKET=/opt/mb-sock/mali.sock
-    export LD_LIBRARY_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export LIBGL_DRIVERS_PATH="/opt/mali-stack/current/mesa/kopper/usr/lib/dri"
-    export GALLIUM_DRIVER=zink
-    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export VK_ICD_FILENAMES=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="/opt/u2604-panvk/lib/dri"
+    export PANFROST_ROOT=/opt/u2604-panvk
+    export PANFROST_KBASE_GL_DEFAULT=panfrost
+    export GALLIUM_DRIVER=panfrost
+    export MESA_LOADER_DRIVER_OVERRIDE=panfrost
     export PATH="/opt/wine-x64/bin:$PATH"
 
     /opt/wine-x64/bin/wineserver-box -k 2>/dev/null || true

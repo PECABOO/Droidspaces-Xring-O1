@@ -1,18 +1,19 @@
 #!/bin/sh
 # =============================================================================
-# wine-u2604 — Hangover 11.16 / DXVK 2.7.1 / PanVK 启动封装器
+# wine-u2604 — Hangover 11.16 / DXVK 2.7.1 / Native Panfrost GL + PanVK 启动封装器
 #
-#   作用：把「中文环境 + 输入法 + 音频后端 + PanVK/DXVK 隔离变量」只注入到
+#   作用：把「中文环境 + 输入法 + 音频后端 + Panfrost GL/PanVK Vulkan 隔离变量」只注入到
 #         wine 子进程，绝不写桌面会话（不碰 systemctl --user import-environment、
 #         不写 environment.d、不修改全局 profile）。
 #
 #   与桌面会话的关系：
-#     - 桌面会话（panvk 栈）会把 MESA_LOADER_DRIVER_OVERRIDE / GALLIUM_DRIVER /
+#     - 桌面会话会把 MESA_LOADER_DRIVER_OVERRIDE / GALLIUM_DRIVER /
 #       LIBGL_DRIVERS_PATH / __EGL_VENDOR_LIBRARY_FILENAMES / GBM_BACKENDS_PATH /
 #       SDL_VIDEODRIVER=wayland 泄漏给所有 GUI 子进程 —— 这正是 steam-ui-fix
 #       报告定位的 webhelper 重启循环根因。本脚本先 unset 再重建干净环境。
 #     - Steam 客户端应继续用 /usr/local/bin/steam-panvk（不套 PanVK）；
-#       只有跑 Windows 游戏时才用本脚本（proton/wine-mali 自己会再注入 PanVK）。
+#       只有跑 Windows 游戏时才用本脚本（proton/wine-mali 自己会再注入
+#       Native Panfrost GL 4.6 + PanVK Vulkan 1.4）。
 #
 # 用法:
 #   wine-u2604 --print-env            打印将注入子进程的环境（不启动 wine）
@@ -26,7 +27,7 @@
 #   U2604_IME         fcitx5|fcitx|ibus|none（默认自动探测）
 #   U2604_SDL_VIDEODRIVER  默认 x11（覆盖会话泄漏的 wayland）
 #   U2604_WINE        wine 可执行（默认 /usr/bin/wine，其次 wine-mali）
-#   U2604_SKIP_PANVK  设为 1 则不套 panvk-run、不注入 PanVK 变量
+#   U2604_SKIP_PANVK  设为 1 则不套 panfrost-run、不注入 GPU 变量
 # =============================================================================
 set -u
 
@@ -201,24 +202,31 @@ export PULSE_LATENCY_MSEC=${U2604_PULSE_LATENCY:-60}
 export PULSE_PROP=${PULSE_PROP:-application.name=wine-u2604 media.role=Game}
 
 # =============================================================================
-# 7) PanVK + DXVK（隔离在 wine 子进程树内）
+# 7) Native Panfrost GL 4.6 + PanVK Vulkan 1.4 + DXVK（隔离在 wine 子进程树内）
 # =============================================================================
-PANVK_RUN=
+GPU_RUN=
 if [ "${U2604_SKIP_PANVK:-0}" != "1" ]; then
-    if [ -x /opt/u2604-panvk/panvk-run ]; then
-        PANVK_RUN=/opt/u2604-panvk/panvk-run
-    elif [ -x /usr/local/bin/panvk-run ]; then
-        PANVK_RUN=/usr/local/bin/panvk-run
+    _panvk_icd=/opt/u2604-panvk/panfrost_icd.aarch64.json
+    if [ -f "$_panvk_icd" ]; then
+        export VK_DRIVER_FILES=$_panvk_icd
+        export VK_ICD_FILENAMES=$_panvk_icd
     fi
-    if [ -z "$PANVK_RUN" ]; then
-        if [ -f /opt/u2604-panvk/panfrost_icd.aarch64.json ]; then
-            export VK_DRIVER_FILES=/opt/u2604-panvk/panfrost_icd.aarch64.json
-            export VK_ICD_FILENAMES=/opt/u2604-panvk/panfrost_icd.aarch64.json
-        fi
-        if [ -e /dev/mali0 ]; then
-            export PANVK_KBASE_DEVICE=/dev/mali0
-        fi
-        export GALLIUM_DRIVER=zink
+    if [ -e /dev/mali0 ]; then
+        export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+        export PANFROST_KBASE_DEVICE="${PANFROST_KBASE_DEVICE:-/dev/mali0}"
+    fi
+    export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+    export PANFROST_ROOT="${PANFROST_ROOT:-/opt/u2604-panvk}"
+    export PANFROST_KBASE_GL_DEFAULT=panfrost
+    if [ -x /opt/u2604-panvk/panfrost-run ]; then
+        GPU_RUN=/opt/u2604-panvk/panfrost-run
+    elif [ -x /usr/local/bin/panfrost-run ]; then
+        GPU_RUN=/usr/local/bin/panfrost-run
+    else
+        export GALLIUM_DRIVER=panfrost
+        export MESA_LOADER_DRIVER_OVERRIDE=panfrost
+        export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LIBGL_DRIVERS_PATH="/opt/u2604-panvk/lib/dri"
     fi
 fi
 
@@ -334,7 +342,7 @@ PANVK_KBASE_DEVICE=${PANVK_KBASE_DEVICE-}
 WINEDLLOVERRIDES=$WINEDLLOVERRIDES
 HODLL=${HODLL-}
 DXVK_STATE_CACHE_PATH=$DXVK_STATE_CACHE_PATH
-PANVK_RUN=$PANVK_RUN
+PANFROST_RUN=$GPU_RUN
 WINE_BIN=$WINE_BIN
 GALLIUM_DRIVER=${GALLIUM_DRIVER-}
 MESA_LOADER_DRIVER_OVERRIDE=${MESA_LOADER_DRIVER_OVERRIDE-}
@@ -352,8 +360,8 @@ case $MODE in
         print_env
         printf '# ---- 命令行 ----\n'
         _cmd="$WINE_BIN"
-        if [ -n "$PANVK_RUN" ]; then
-            _cmd="$PANVK_RUN $WINE_BIN"
+        if [ -n "$GPU_RUN" ]; then
+            _cmd="$GPU_RUN $WINE_BIN"
         fi
         printf '%s' "$_cmd"
         for _a in "$@"; do
@@ -368,8 +376,8 @@ case $MODE in
             printf 'ERROR 未找到 wine（Hangover 11.16）\n' >&2
             exit 4
         fi
-        if [ -n "$PANVK_RUN" ]; then
-            exec "$PANVK_RUN" "$WINE_BIN" "$@"
+        if [ -n "$GPU_RUN" ]; then
+            exec "$GPU_RUN" "$WINE_BIN" "$@"
         else
             exec "$WINE_BIN" "$@"
         fi

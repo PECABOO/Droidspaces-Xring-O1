@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # wine64-box — run 64-bit Windows binaries through Box64 v0.4.5 + portable
-# Wine 11.23 + DXVK (x64) on Mali-G925-Immortalis (PanVK kbase + Zink).
+# Wine 11.23 + DXVK (x64) on XRING O1 (PanVK Vulkan 1.4 + Native Panfrost GL 4.6).
 #
 # WHY THIS EXISTS SEPARATELY FROM wine-mali
 # -----------------------------------------
@@ -88,8 +88,13 @@ else
 fi
 export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-$PANVK_ROOT/lib/dri}"
 
-export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
-export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+# OpenGL (winex11/wined3d GL) uses Native Panfrost GL 4.6; DXVK keeps using
+# PanVK Vulkan 1.4 through the ICD above.
+export PANFROST_ROOT="${PANFROST_ROOT:-$PANVK_ROOT}"
+export PANFROST_KBASE_DEVICE="${PANFROST_KBASE_DEVICE:-/dev/mali0}"
+export PANFROST_KBASE_GL_DEFAULT="${PANFROST_KBASE_GL_DEFAULT:-panfrost}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-panfrost}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-panfrost}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 
 # ------------------------------------------------------------------ DXVK cache

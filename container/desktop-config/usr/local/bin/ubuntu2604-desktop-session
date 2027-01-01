@@ -34,10 +34,23 @@ if { [ ! -c /dev/mali0 ] || [ ! -c /dev/dri/card0 ]; } && [ -x /usr/local/sbin/x
     /usr/local/sbin/xring-card0.sh || true
 fi
 
+# Native Panfrost prefix resolution: prefer the unified Mesa 26.3.0-devel
+# prefix (/opt/u2604-panvk, Native Panfrost GL 4.6 + PanVK Vulkan 1.4) and
+# fall back to the legacy /opt/u2604-panfrost-exp only when the unified prefix
+# lacks the Panfrost GL libraries.
+PANFROST_PREFIX=""
+if [ -f /opt/u2604-panvk/lib/libgallium-26.3.0-devel.so ] && \
+   [ -f /opt/u2604-panvk/lib/dri/panfrost_dri.so ]; then
+    PANFROST_PREFIX="/opt/u2604-panvk"
+elif [ -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] && \
+     [ -f /opt/u2604-panfrost-exp/lib/dri/panfrost_dri.so ]; then
+    PANFROST_PREFIX="/opt/u2604-panfrost-exp"
+fi
+
 # Degrade in dependency order: panfrost -> panvk -> bridge. The panfrost check must
 # run first so a missing panfrost stack can still fall through to bridge when
 # panvk is unavailable as well.
-if [ "$GPU_STACK" = "panfrost" ] && { [ ! -f /opt/u2604-panfrost-exp/lib/libgallium-26.3.0-devel.so ] || [ ! -c /dev/mali0 ]; }; then
+if [ "$GPU_STACK" = "panfrost" ] && { [ -z "$PANFROST_PREFIX" ] || [ ! -c /dev/mali0 ]; }; then
     GPU_STACK="panvk"
 fi
 if [ "$GPU_STACK" = "panvk" ] && { [ ! -f /opt/u2604-panvk/panfrost_icd.aarch64.json ] || [ ! -c /dev/mali0 ]; }; then
@@ -92,14 +105,16 @@ if [ "$GPU_STACK" = "panvk" ]; then
     unset PANVK_KBASE_POWERD PANVK_KBASE_POWERD_SOCKET PANVK_KBASE_POWERD_VERBOSE || true
     # panfrost-only variables must not leak into a panfrost -> panvk fallback
     unset PANFROST_ROOT PANFROST_KBASE_DEVICE || true
+    systemctl --user unset-environment PANFROST_ROOT PANFROST_KBASE_DEVICE 2>/dev/null || true
 elif [ "$GPU_STACK" = "panfrost" ]; then
-    export PANFROST_ROOT="/opt/u2604-panfrost-exp"
-    export LD_LIBRARY_PATH="/opt/u2604-panfrost-exp/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export LIBGL_DRIVERS_PATH="/opt/u2604-panfrost-exp/lib/dri"
-    export GBM_BACKENDS_PATH="/opt/u2604-panfrost-exp/lib/gbm"
-    export __EGL_VENDOR_LIBRARY_FILENAMES="/opt/u2604-panfrost-exp/share/glvnd/egl_vendor.d/50_mesa.json"
+    export PANFROST_ROOT="${PANFROST_PREFIX:-/opt/u2604-panvk}"
+    export PANVK_ROOT="/opt/u2604-panvk"
+    export LD_LIBRARY_PATH="${PANFROST_ROOT}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="${PANFROST_ROOT}/lib/dri"
+    export GBM_BACKENDS_PATH="${PANFROST_ROOT}/lib/gbm"
+    export __EGL_VENDOR_LIBRARY_FILENAMES="${PANFROST_ROOT}/share/glvnd/egl_vendor.d/50_mesa.json"
     export __GLX_VENDOR_LIBRARY_NAME="mesa"
-    unset GALLIUM_DRIVER || true
+    export GALLIUM_DRIVER="panfrost"
     export MESA_LOADER_DRIVER_OVERRIDE="panfrost"
     export PANFROST_KBASE_GL_DEFAULT="panfrost"
     export PANFROST_KBASE_DEVICE="/dev/mali0"
@@ -131,6 +146,13 @@ else
     export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/90-droidbridge.json"
     export VKBRIDGE_SOCKET="/opt/mb-sock/mali.sock"
 fi
+
+# GTK 4.22 defaults to the GSK Vulkan renderer on Wayland, which routes GTK4
+# apps through PanVK Vulkan (descriptor-pool warnings) instead of the faster
+# Native Panfrost GL 4.6 path.  Force the GSK GL renderer so GTK4 apps use the
+# active Mesa GL stack (Native Panfrost on GPU_STACK=panfrost, Zink on
+# panvk/bridge); callers may still override with GSK_RENDERER=vulkan.
+export GSK_RENDERER="${GSK_RENDERER:-gl}"
 
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export ANLAND=1
@@ -177,6 +199,7 @@ ENV_VARS=(
   ANLAND_INVERT_HSCROLL ANLAND_INVERT_VSCROLL
   ANLAND_SOCKET ANLAND_DRM_DEVICE XWAYLAND_GBM_DEVICE
   QT_QPA_PLATFORM GDK_BACKEND SDL_VIDEODRIVER CLUTTER_BACKEND ELECTRON_OZONE_PLATFORM_HINT
+  GSK_RENDERER
   XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GNOME_SHELL_SESSION_MODE
   WAYLAND_DISPLAY GNOME_WAYLAND_DISPLAY LANG LANGUAGE XDG_RUNTIME_DIR
 )
@@ -191,14 +214,13 @@ if [ "$GPU_STACK" = "panvk" ]; then
     )
 elif [ "$GPU_STACK" = "panfrost" ]; then
     ENV_VARS+=(
-      PANFROST_ROOT PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT
+      PANFROST_ROOT PANVK_ROOT PANFROST_KBASE_DEVICE PANFROST_KBASE_GL_DEFAULT
       VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES
       __GLX_VENDOR_LIBRARY_NAME GBM_BACKENDS_PATH
       PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS PANVK_KBASE_DRI3_IDLE_FENCE
       PANVK_KBASE_MTK_PROFILE PANVK_KBASE_MTK_BOOST PANVK_KBASE_DDR_BOOST
       PANVK_KBASE_MEM_GROUP
     )
-    systemctl --user unset-environment PANVK_ROOT GALLIUM_DRIVER 2>/dev/null || true
 else
     systemctl --user unset-environment \
       PANVK_ROOT VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES \

@@ -23,10 +23,12 @@ set -euo pipefail
 # but crashes under DXVK on this SoC.
 export HODLL="${HODLL:-wowbox64.dll}"
 
-# ------------------------------------------------------------- PanVK GPU stack
-# Side-by-side PanVK kbase stack in /opt/u2604-panvk (same layout as
-# container/panvk/panvk-run and container/steam/u2604-install-steam). The
+# ------------------------------------------------- PanVK Vulkan + Panfrost GL
+# Side-by-side unified Mesa stack in /opt/u2604-panvk (same layout as
+# container/panvk/panfrost-run and container/steam/u2604-install-steam). The
 # obsolete /opt/mali-stack + 90-droidbridge.json bridge stack is NOT used.
+# Vulkan (DXVK) uses PanVK Vulkan 1.4; OpenGL (winex11/wined3d GL) uses Native
+# Panfrost GL 4.6 from the same unified prefix.
 # Absolute-path ICD, and forced (never inherit a stale bridge ICD from the
 # caller): the Vulkan loader prefers VK_DRIVER_FILES over VK_ICD_FILENAMES.
 PANVK_ROOT="${PANVK_ROOT:-/opt/u2604-panvk}"
@@ -39,12 +41,16 @@ unset VKBRIDGE_SOCKET
 export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
 export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
 
-# PanVK Mesa must precede the distro Mesa, or Zink falls back to llvmpipe.
+# Unified Mesa must precede the distro Mesa, or Panfrost/Zink falls back to
+# llvmpipe.
 export LD_LIBRARY_PATH="$PANVK_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LIBGL_DRIVERS_PATH="${LIBGL_DRIVERS_PATH:-$PANVK_ROOT/lib/dri}"
 
-export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
-export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+export PANFROST_ROOT="${PANFROST_ROOT:-$PANVK_ROOT}"
+export PANFROST_KBASE_DEVICE="${PANFROST_KBASE_DEVICE:-/dev/mali0}"
+export PANFROST_KBASE_GL_DEFAULT="${PANFROST_KBASE_GL_DEFAULT:-panfrost}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-panfrost}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-panfrost}"
 
 # Force DXVK's native d3d8/9/10/11/dxgi over Wine's builtin implementations.
 # Without this, Wine's own d3d11 wins and you get the software rasteriser.

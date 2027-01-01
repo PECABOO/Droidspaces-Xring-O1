@@ -1194,7 +1194,7 @@ write_panvk_wine_mali() {
   cat >"$target" <<'WINEMALI_EOF'
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# wine-mali — 通过 Hangover 11.16 + PanVK + DXVK 2.7.1 运行 Windows 程序
+# wine-mali — 通过 Hangover 11.16 + Native Panfrost GL 4.6 + PanVK Vulkan 1.4 + DXVK 2.7.1 运行 Windows 程序
 set -euo pipefail
 
 export HODLL="${HODLL:-wowbox64.dll}"
@@ -1202,9 +1202,28 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n;ms
 _hard_nofile=$(ulimit -Hn 2>/dev/null || true)
 [ -n "$_hard_nofile" ] && ulimit -Sn "$_hard_nofile" 2>/dev/null || true
 
-if [ -x /opt/u2604-panvk/panvk-run ]; then
-  exec /opt/u2604-panvk/panvk-run /usr/bin/wine "$@"
+_panvk_icd=/opt/u2604-panvk/panfrost_icd.aarch64.json
+if [ -f "$_panvk_icd" ]; then
+  export VK_DRIVER_FILES="$_panvk_icd"
+  export VK_ICD_FILENAMES="$_panvk_icd"
 fi
+if [ -e /dev/mali0 ]; then
+  export PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}"
+  export PANFROST_KBASE_DEVICE="${PANFROST_KBASE_DEVICE:-/dev/mali0}"
+fi
+export PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
+export PANFROST_ROOT="${PANFROST_ROOT:-/opt/u2604-panvk}"
+export PANFROST_KBASE_GL_DEFAULT=panfrost
+if [ -x /opt/u2604-panvk/panfrost-run ]; then
+  exec /opt/u2604-panvk/panfrost-run /usr/bin/wine "$@"
+fi
+if [ -x /usr/local/bin/panfrost-run ]; then
+  exec /usr/local/bin/panfrost-run /usr/bin/wine "$@"
+fi
+export GALLIUM_DRIVER=panfrost
+export MESA_LOADER_DRIVER_OVERRIDE=panfrost
+export LD_LIBRARY_PATH="/opt/u2604-panvk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="/opt/u2604-panvk/lib/dri"
 exec /usr/bin/wine "$@"
 WINEMALI_EOF
   chmod 0755 "$target"
@@ -1358,7 +1377,8 @@ ${C_BOLD}如何打开 Steam${C_RESET}
   2) 命令行（推荐）：
        steam-panvk
   （说明：客户端 UI 走 X11/CEF + -nobigpicture；Windows 游戏经兼容工具
-    u2604-hangover-${HANGOVER_VERSION}/proton -> wine-mali -> panvk-run 自动启用 PanVK。）
+    u2604-hangover-${HANGOVER_VERSION}/proton -> wine-mali -> panfrost-run
+    自动启用 Native Panfrost GL 4.6 + PanVK Vulkan 1.4。）
 
 ${C_BOLD}首次登录后启用兼容层（玩 Windows 游戏）${C_RESET}
   Steam → 设置 → 兼容性

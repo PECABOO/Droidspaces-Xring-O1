@@ -55,7 +55,7 @@ u2604-install-steam --hangover-tar FILE  # 离线指定已下载的 hangover_11.
 ## 为什么 Steam 客户端 UI 需要 `steam-panvk`
 
 1. **`SDL_VIDEODRIVER=x11`**：桌面会话导出 `wayland`，Steam 自带 SDL 无原生 Wayland 后端，`steamwebhelper` 会断言失败并每 10 s 重启循环。
-2. **剔除 PanVK / Mali-bridge 环境变量**：桌面会话导出的 `LD_LIBRARY_PATH=/opt/u2604-panvk/lib` 等会导致 Steam 自身的 CEF UI 崩溃；剔除仅作用于客户端 UI 进程，启动 Windows 游戏时由 `u2604-hangover-11.16/proton` → `/usr/local/bin/wine-mali` → `/opt/u2604-panvk/panvk-run` 自动走 PanVK + DXVK 2.7.1 arm64ec 硬件渲染。
+2. **剔除 PanVK / Panfrost / Mali-bridge 环境变量**：桌面会话导出的 `LD_LIBRARY_PATH=/opt/u2604-panvk/lib` 等会导致 Steam 自身的 CEF UI 崩溃；剔除仅作用于客户端 UI 进程，启动 Windows 游戏时由 `u2604-hangover-11.16/proton` → `/usr/local/bin/wine-mali` → `panfrost-run` 自动启用 Native Panfrost GL 4.6（OpenGL）与 PanVK Vulkan 1.4（DXVK 2.7.1 arm64ec 硬件渲染）。
 3. **`-nobigpicture`**：Big Picture（`-gamepadui`）在当前 Xwayland GLX 路径下会报 `GLXBadPixmap` 导致无画面，默认使用桌面模式登录窗口。
 
 ## 打包下一版公开 rootfs 时的桌面预置清单

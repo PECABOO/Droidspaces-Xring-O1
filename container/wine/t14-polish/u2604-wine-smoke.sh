@@ -701,11 +701,11 @@ if [ -x "$LAUNCHER" ]; then
             emit WARN T11/ime-impl "输入法探测为 none（容器内可能没跑 IME）"
         fi
     fi
-    # PanVK 就绪检查（隔离在子进程内；PC 侧无 /opt/u2604-panvk 时为 WARN）
-    if grep -q '^PANVK_RUN=' "$_env" || grep -q '^VK_DRIVER_FILES=/opt/u2604-panvk' "$_env"; then
-        emit PASS T11/panvk "PanVK 变量已就绪（隔离在子进程内）"
+    # PanVK Vulkan + Native Panfrost GL 就绪检查（隔离在子进程内；PC 侧无 /opt/u2604-panvk 时为 WARN）
+    if grep -q '^PANFROST_RUN=' "$_env" || grep -q '^PANVK_RUN=' "$_env" || grep -q '^VK_DRIVER_FILES=/opt/u2604-panvk' "$_env"; then
+        emit PASS T11/panvk "PanVK Vulkan + Native Panfrost GL 变量已就绪（隔离在子进程内）"
     else
-        emit WARN T11/panvk "PanVK 未注入（本机无 /opt/u2604-panvk，PC 侧正常）"
+        emit WARN T11/panvk "GPU 变量未注入（本机无 /opt/u2604-panvk，PC 侧正常）"
     fi
 else
     emit SKIP T11/ime-env "wine-u2604 未安装"
